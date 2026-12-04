@@ -121,7 +121,7 @@ namespace Wyvern
             if (!string.IsNullOrEmpty(hangarName))
                 SelectDiagnosticHangar(baseName, hangarName);
             var candidates = FindObjectsOfType<Airbase>().Where(airbase => airbase.CurrentHQ != null &&
-                    (string.IsNullOrEmpty(baseName) || airbase.name == baseName))
+                    (string.IsNullOrEmpty(baseName) || airbase.name == baseName || airbase.name.Contains(baseName)))
                 .Select(airbase => new { Base = airbase, Choices = airbase.GetAvailableAircraft().ToArray() })
                 .Where(candidate => candidate.Choices.Any(plane => plane.jsonKey == aircraftId))
                 .OrderByDescending(candidate => candidate.Base.CurrentHQ == player.HQ)

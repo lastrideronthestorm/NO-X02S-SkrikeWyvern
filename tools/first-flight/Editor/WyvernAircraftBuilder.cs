@@ -17,7 +17,13 @@ public static partial class WyvernFirstFlight
     private const string PrefabPath = Generated + "/X02S_Strike_Wyvern.prefab";
     private const string DefinitionPath = Generated + "/X02S_Strike_Wyvern.asset";
     private const string HangarOpPath = Generated + "/AddWyvernToHangars.asset";
-    private static readonly string[] GroundHangars = { "revetment1", "hangar_med" };
+    private static readonly (string UnitKey, string[] Hangars)[] HangarRegistrations =
+    {
+        ("revetment1", new[] { "revetment1" }),
+        ("hangar_med", new[] { "hangar_med" }),
+        ("shelter1", new[] { "shelter1" }),
+        ("FleetCarrier1", new[] { "hangar_R1", "hangar_R2", "hangar_R3" }),
+    };
     private const int AircraftLayer = 14;
 
     // Fit the visual to the reference mass center without scaling the physics hierarchy.
@@ -99,7 +105,7 @@ public static partial class WyvernFirstFlight
         properties.FindProperty("width").floatValue = dimensions.size.x;
         properties.FindProperty("height").floatValue = dimensions.size.y;
         properties.FindProperty("unitPrefab").objectReferenceValue = RequireAsset<GameObject>(PrefabPath);
-        properties.FindProperty("spawnOffset").vector3Value = new Vector3(0, spawnHeight, 0.3f);
+        properties.FindProperty("spawnOffset").vector3Value = new Vector3(0, spawnHeight, -1.0f);
         properties.FindProperty("restRotation").vector3Value = new Vector3(restPitch, 0, 0);
         properties.ApplyModifiedPropertiesWithoutUndo();
         Debug.Log($"[Wyvern fit] Length {dimensions.size.z:F2}m, deployed span {dimensions.size.x:F2}m, " +
@@ -120,6 +126,7 @@ public static partial class WyvernFirstFlight
         clips[1].SampleAnimation(visual, 0); // Canopy closed.
         clips[2].SampleAnimation(visual, clips[2].length); // Wings spread.
         clips[3].SampleAnimation(visual, clips[3].length); // Nozzles constricted at idle.
+        clips[4].SampleAnimation(visual, 0); // Arresting hook stowed.
 
         foreach (var node in visual.GetComponentsInChildren<Transform>(true))
             node.gameObject.layer = AircraftLayer;
@@ -323,16 +330,21 @@ public static partial class WyvernFirstFlight
 
         var operation = ScriptableObject.CreateInstance<OpAddAircraftToHangars>();
         operation.aircraftJsonKey = AircraftId;
-        foreach (var hangarKey in GroundHangars)
+        foreach (var registration in HangarRegistrations)
         {
-            var stockHangar = references.HangarUnits.SingleOrDefault(hangar => hangar.jsonKey == hangarKey);
-            if (stockHangar == null || !stockHangar.hangarNames.Contains(hangarKey))
-                throw new InvalidOperationException($"Cannot find stock hangar {hangarKey}/{hangarKey}.");
+            var stockHangar = references.HangarUnits.SingleOrDefault(hangar => hangar.jsonKey == registration.UnitKey);
+            if (stockHangar == null)
+                throw new InvalidOperationException($"Cannot find stock hangar unit {registration.UnitKey}.");
+            foreach (var name in registration.Hangars)
+            {
+                if (!stockHangar.hangarNames.Contains(name))
+                    throw new InvalidOperationException($"Cannot find stock hangar {registration.UnitKey}/{name}.");
+            }
 
             operation.hangars.Add(new OpAddAircraftToHangars.HangarTarget
             {
-                hangarUnitJsonKey = hangarKey,
-                hangarNames = new List<string> { hangarKey },
+                hangarUnitJsonKey = registration.UnitKey,
+                hangarNames = new List<string>(registration.Hangars),
             });
         }
         StoreAsset(operation, HangarOpPath);

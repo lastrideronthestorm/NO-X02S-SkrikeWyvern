@@ -20,8 +20,10 @@ public static partial class WyvernFirstFlight
                 node.Contains("CanardTip") || node.Contains("Elevon") || node.Contains("PressureReliefDoor"));
         var nozzles = SliceTrack(showcase, Bindings.NozzleClip, 0, 80,
             node => node.Contains("Nozzle"));
-        VerifyMotion(gear, canopy, wings, nozzles);
-        return new[] { gear, canopy, wings, nozzles };
+        var hook = SliceTrack(showcase, Bindings.HookClip, 95, 120,
+            node => node.IndexOf("Hook", StringComparison.OrdinalIgnoreCase) >= 0);
+        VerifyMotion(gear, canopy, wings, nozzles, hook);
+        return new[] { gear, canopy, wings, nozzles, hook };
     }
 
     private static AnimationClip SliceTrack(AnimationClip source, string name, int startFrame, int endFrame,
@@ -57,7 +59,8 @@ public static partial class WyvernFirstFlight
         return StoreAsset(clip, $"{Generated}/{name}.anim");
     }
 
-    private static void VerifyMotion(AnimationClip gear, AnimationClip canopy, AnimationClip wings, AnimationClip nozzles)
+    private static void VerifyMotion(AnimationClip gear, AnimationClip canopy, AnimationClip wings,
+        AnimationClip nozzles, AnimationClip hook)
     {
         RequirePivots(gear, "NoseGearMain_214", "PortGearMain_232", "StarGearMain_222", "NoseGearDoor3_192",
             "PortNoseGearDoor_193", "RearGearPortDoorMain_200", "RearGearStarDoorMain_197", "NoseGearHydraulics1_212",
@@ -70,13 +73,14 @@ public static partial class WyvernFirstFlight
         RequirePivots(nozzles, "PortNozzleRing_136", "StarNozzleRing_188",
             "PortOutsideNozzleFlap1_124", "StarOutsideNozzleFlap1_170",
             "PortInsideNozzleBlade1_92", "StarInsideNozzleBlade1_172");
+        RequirePivots(hook, "LandingHookDoor_83", "landingHook_81");
 
-        var allPaths = new[] { gear, canopy, wings, nozzles }.SelectMany(track => AnimationUtility.GetCurveBindings(track)
+        var allPaths = new[] { gear, canopy, wings, nozzles, hook }.SelectMany(track => AnimationUtility.GetCurveBindings(track)
             .Select(binding => binding.path).Distinct()).ToArray();
         var liveSurfaces = Bindings.Surfaces.Select(surface => surface.ModelPivot).ToArray();
         var nonComposingSurfaces = Bindings.Surfaces.Where(surface => !surface.ComposesWithWings)
             .Select(surface => surface.ModelPivot).ToArray();
-        var nonWingPaths = new[] { gear, canopy, nozzles }.SelectMany(track => AnimationUtility.GetCurveBindings(track)
+        var nonWingPaths = new[] { gear, canopy, nozzles, hook }.SelectMany(track => AnimationUtility.GetCurveBindings(track)
             .Select(binding => LeafName(binding.path)).Distinct()).ToArray();
         var wingPivots = AnimationUtility.GetCurveBindings(wings).Select(binding => LeafName(binding.path)).Distinct().ToArray();
         if (allPaths.Distinct().Count() != allPaths.Length ||
@@ -101,11 +105,27 @@ public static partial class WyvernFirstFlight
 
             VerifyWingTrack(model, nodes, wings);
             VerifyNozzleTrack(model, nodes, nozzles);
+            VerifyHookTrack(model, nodes, hook);
         }
         finally
         {
             Object.DestroyImmediate(model);
         }
+    }
+
+    private static void VerifyHookTrack(GameObject model, Transform[] nodes, AnimationClip hook)
+    {
+        var door = FindNode(nodes, "LandingHookDoor_83");
+        var arm = FindNode(nodes, "landingHook_81");
+        hook.SampleAnimation(model, 0f);
+        var stowedDoor = door.localRotation;
+        var stowedArm = arm.localPosition;
+        hook.SampleAnimation(model, hook.length);
+        var doorTravel = Quaternion.Angle(stowedDoor, door.localRotation);
+        var armTravel = Vector3.Distance(stowedArm, arm.localPosition);
+        if (doorTravel < 40f || armTravel < 0.005f)
+            throw new InvalidOperationException($"Arresting hook did not deploy cleanly (door {doorTravel:F1} deg, arm {armTravel:F4}).");
+        Debug.Log($"[Wyvern motion] Verified arresting hook deployment (door {doorTravel:F1} deg, arm extension {armTravel * ModelScale:F2}m).");
     }
 
     private static void VerifyNozzleTrack(GameObject model, Transform[] nodes, AnimationClip nozzles)

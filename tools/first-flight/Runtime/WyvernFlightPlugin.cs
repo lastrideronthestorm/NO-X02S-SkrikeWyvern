@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Wyvern
 {
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.3.0")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.4.0")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -80,17 +80,23 @@ namespace Wyvern
             AccessTools.FieldRefAccess<Turbojet, float>("thrustRatio");
         private static readonly AccessTools.FieldRef<AeroPart, float> PartDragArea =
             AccessTools.FieldRefAccess<AeroPart, float>("dragArea");
+        private static readonly AccessTools.FieldRef<TailHook, float> HookDeployedAmount =
+            AccessTools.FieldRefAccess<TailHook, float>("deployedAmount");
 
         private Aircraft aircraft;
         private GameObject visual;
         private AnimationClip gearTrack;
         private AnimationClip nozzleTrack;
+        private AnimationClip hookTrack;
         private CosmeticTrack canopy;
         private CosmeticTrack wingtips;
         private bool localCosmetics;
         private Surface[] surfaces;
         private Wheel[] wheels;
         private Turbojet[] engines;
+        private TailHook tailHook;
+        private float nextHookSearch;
+        private float lastHookAmount = -1f;
         private AeroPart[] wingAeroParts;
         private float[] baseWingDrag;
         private float baseRcs;
@@ -122,6 +128,7 @@ namespace Wyvern
             var canopyClip = animation.GetClip(Bindings.CanopyClip);
             var wingtipClip = animation.GetClip(Bindings.WingClip);
             nozzleTrack = animation.GetClip(Bindings.NozzleClip);
+            hookTrack = animation.GetClip(Bindings.HookClip);
             if (canopyClip != null && wingtipClip != null)
             {
                 canopy = new CosmeticTrack(canopyClip, "canopy", "closed", "open", 0f);
@@ -141,6 +148,8 @@ namespace Wyvern
             baseRcs = owner.RCS;
             if (nozzleTrack != null)
                 nozzleTrack.SampleAnimation(visual, nozzleTrack.length);
+            if (hookTrack != null)
+                hookTrack.SampleAnimation(visual, 0f);
             var gear = owner.GetComponentsInChildren<LandingGear>(true);
             wheels = new[]
             {
@@ -177,6 +186,7 @@ namespace Wyvern
                 wheel.Update(aircraft.transform.up, speed, compressionEnabled);
 
             UpdateNozzles();
+            UpdateHook();
             UpdateCosmetics();
             var largestDeflection = 0f;
             foreach (var surface in surfaces)
@@ -200,6 +210,28 @@ namespace Wyvern
             var target = count > 0 ? sum / count : 0f;
             nozzleOpen = Mathf.MoveTowards(nozzleOpen, target, Time.deltaTime * 2.5f);
             nozzleTrack.SampleAnimation(visual, (1f - nozzleOpen) * nozzleTrack.length);
+        }
+
+        private void UpdateHook()
+        {
+            if (hookTrack == null)
+                return;
+            if (tailHook == null && Time.time >= nextHookSearch)
+            {
+                nextHookSearch = Time.time + 0.5f;
+                tailHook = aircraft.GetComponentInChildren<TailHook>(true);
+                if (tailHook != null)
+                {
+                    foreach (var renderer in tailHook.GetComponentsInChildren<Renderer>(true))
+                        renderer.enabled = false;
+                }
+            }
+            var amount = tailHook == null ? 0f : Mathf.Clamp01(HookDeployedAmount(tailHook));
+            if (Mathf.Abs(amount - lastHookAmount) > 0.001f)
+            {
+                lastHookAmount = amount;
+                hookTrack.SampleAnimation(visual, amount * hookTrack.length);
+            }
         }
 
         private void UpdateAutoWingGeometry()
