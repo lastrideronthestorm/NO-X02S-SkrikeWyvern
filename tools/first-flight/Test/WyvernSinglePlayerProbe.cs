@@ -153,9 +153,11 @@ namespace Wyvern
                 yield break;
             }
 
+            var weaponsOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_WEAPONS"));
+            var spawnLoadout = weaponsOnly ? BuildWeaponsLoadout(definition) : null;
             if (player.Aircraft != null)
                 player.Aircraft.ReturnToInventory();
-            foreach (var step in Spawn(player, staging.Base, definition))
+            foreach (var step in Spawn(player, staging.Base, definition, spawnLoadout))
                 yield return step;
             var plane = observed;
             Logger.LogInfo("Local player spawned " + plane.definition.jsonKey + " id=" + plane.persistentID + ".");
@@ -192,6 +194,12 @@ namespace Wyvern
                 throw new InvalidOperationException("The three wheels did not settle on the surface.");
             if (engines.Length == 0 || engines.Any(engine => engine == null || engine.engineFire || engine.damageFactor < 0.99f))
                 throw new InvalidOperationException("The engines did not survive the spawn intact.");
+            if (weaponsOnly)
+            {
+                foreach (var step in CheckWeaponsAndRailgun(plane))
+                    yield return step;
+                yield break;
+            }
             if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_RESPAWN_ONLY")))
             {
                 foreach (var step in RecoverAndRespawn(plane, player, staging.Base, definition))
@@ -492,7 +500,68 @@ namespace Wyvern
             yield return null;
         }
 
-        private static IEnumerable<object> Spawn(Player player, Airbase airbase, AircraftDefinition definition)
+        private static string WeaponMountKey(AircraftDefinition definition, string setName, string jsonKey)
+        {
+            var manager = definition.unitPrefab.GetComponentInChildren<WeaponManager>(true);
+            var set = manager.hardpointSets.Single(item => item.name == setName);
+            var mount = set.weaponOptions.Single(option => option != null && option.jsonKey == jsonKey);
+            return mount.jsonKey;
+        }
+
+        private static Loadout BuildWeaponsLoadout(AircraftDefinition definition)
+        {
+            var manager = definition.unitPrefab.GetComponentInChildren<WeaponManager>(true);
+            var loadout = new Loadout();
+            foreach (var set in manager.hardpointSets)
+            {
+                WeaponMount chosen = null;
+                if (set.name == "Internal Cannon")
+                    chosen = set.weaponOptions.FirstOrDefault(option => option != null);
+                else if (set.name == "Forward Weapon Bay")
+                    chosen = set.weaponOptions.Single(option => option != null && option.jsonKey == Bindings.RailgunMountKey);
+                loadout.weapons.Add(chosen);
+            }
+            return loadout;
+        }
+
+        private IEnumerable<object> CheckWeaponsAndRailgun(Aircraft plane)
+        {
+            var manager = plane.weaponManager;
+            var stations = plane.weaponStations;
+            var emlIndex = stations.FindIndex(station => station.WeaponInfo != null &&
+                station.WeaponInfo.shortName == Bindings.RailgunShortName);
+            var gunIndex = stations.FindIndex(station => station.WeaponInfo != null &&
+                station.WeaponInfo.gun && station.WeaponInfo.shortName != Bindings.RailgunShortName);
+            if (emlIndex < 0 || gunIndex < 0)
+                throw new InvalidOperationException($"Missing expected weapon stations: EML={emlIndex}, Gun={gunIndex}.");
+            if (stations[emlIndex].Ammo != 20)
+                throw new InvalidOperationException($"Unexpected EML ammo count: {stations[emlIndex].Ammo}.");
+
+            var podDoor = FindNode(plane, "RailgunPodDoor1_1");
+            var barrel = FindNode(plane, "RailgunBarrel1_5");
+            var gunHatch = FindNode(plane, "GunHatch_85");
+            var stowedDoor = podDoor.localRotation;
+            var stowedBarrel = barrel.localPosition;
+
+            manager.SetActiveStation((byte)emlIndex);
+            yield return new WaitForSeconds(1.7f);
+            var doorAngle = Quaternion.Angle(stowedDoor, podDoor.localRotation);
+            var barrelShift = Vector3.Distance(stowedBarrel, barrel.localPosition);
+            var closedHatch = gunHatch.localRotation;
+            if (doorAngle < 70f || barrelShift < 0.01f)
+                throw new InvalidOperationException($"EML railgun did not deploy on selection (door={doorAngle:F1} deg, barrel={barrelShift:F4}).");
+
+            manager.SetActiveStation((byte)gunIndex);
+            yield return new WaitForSeconds(1.7f);
+            var hatchAngle = Quaternion.Angle(closedHatch, gunHatch.localRotation);
+            var restowedDoor = Quaternion.Angle(stowedDoor, podDoor.localRotation);
+            if (hatchAngle < 60f || restowedDoor > 2f)
+                throw new InvalidOperationException($"Gun hatch / railgun stow check failed (hatch={hatchAngle:F1} deg, door={restowedDoor:F1} deg).");
+
+            Logger.LogInfo($"Weapons verified: EML equipped (ammo={stations[emlIndex].Ammo}), deployed (door={doorAngle:F1} deg), gun hatch opened ({hatchAngle:F1} deg), railgun stowed.");
+        }
+
+        private static IEnumerable<object> Spawn(Player player, Airbase airbase, AircraftDefinition definition, Loadout loadout = null)
         {
             if (!player.OwnsAirframe(definition, true))
                 player.CmdRequestReserveAirframe(definition);
@@ -501,7 +570,7 @@ namespace Wyvern
             if (!player.OwnsAirframe(definition, true))
                 throw new InvalidOperationException($"The stock reserve and purchase actions did not provide {definition.jsonKey}.");
             observed = null;
-            var request = Spawner.i.RequestSpawnAtAirbase(airbase, definition, new LiveryKey(0), new Loadout(), 0.55f);
+            var request = Spawner.i.RequestSpawnAtAirbase(airbase, definition, new LiveryKey(0), loadout ?? new Loadout(), 0.55f);
             var deadline = Time.realtimeSinceStartup + 50f;
             while (request.Status == UniTaskStatus.Pending)
             {

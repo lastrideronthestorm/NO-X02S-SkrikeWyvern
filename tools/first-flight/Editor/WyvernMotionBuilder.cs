@@ -22,8 +22,16 @@ public static partial class WyvernFirstFlight
             node => node.Contains("Nozzle"));
         var hook = SliceTrack(showcase, Bindings.HookClip, 95, 120,
             node => node.IndexOf("Hook", StringComparison.OrdinalIgnoreCase) >= 0);
-        VerifyMotion(gear, canopy, wings, nozzles, hook);
-        return new[] { gear, canopy, wings, nozzles, hook };
+        var bayDoors = SliceTrack(showcase, Bindings.BayDoorsClip, 80, 100,
+            node => node.StartsWith("BarDoor", StringComparison.Ordinal));
+        var sidePylons = SliceTrack(showcase, Bindings.SidePylonsClip, 90, 100,
+            node => node.Contains("OuterPylon") || node.Contains("CMDoor"));
+        var gunHatch = SliceTrack(showcase, Bindings.GunHatchClip, 165, 170,
+            node => node.StartsWith("GunHatch", StringComparison.Ordinal));
+        var railgun = SliceTrack(showcase, Bindings.RailgunClip, 120, 155,
+            node => node.StartsWith("Railgun", StringComparison.Ordinal));
+        VerifyMotion(gear, canopy, wings, nozzles, hook, bayDoors, sidePylons, gunHatch, railgun);
+        return new[] { gear, canopy, wings, nozzles, hook, bayDoors, sidePylons, gunHatch, railgun };
     }
 
     private static AnimationClip SliceTrack(AnimationClip source, string name, int startFrame, int endFrame,
@@ -60,7 +68,8 @@ public static partial class WyvernFirstFlight
     }
 
     private static void VerifyMotion(AnimationClip gear, AnimationClip canopy, AnimationClip wings,
-        AnimationClip nozzles, AnimationClip hook)
+        AnimationClip nozzles, AnimationClip hook, AnimationClip bayDoors, AnimationClip sidePylons,
+        AnimationClip gunHatch, AnimationClip railgun)
     {
         RequirePivots(gear, "NoseGearMain_214", "PortGearMain_232", "StarGearMain_222", "NoseGearDoor3_192",
             "PortNoseGearDoor_193", "RearGearPortDoorMain_200", "RearGearStarDoorMain_197", "NoseGearHydraulics1_212",
@@ -74,13 +83,20 @@ public static partial class WyvernFirstFlight
             "PortOutsideNozzleFlap1_124", "StarOutsideNozzleFlap1_170",
             "PortInsideNozzleBlade1_92", "StarInsideNozzleBlade1_172");
         RequirePivots(hook, "LandingHookDoor_83", "landingHook_81");
+        RequirePivots(bayDoors, "BarDoor1_250", "BarDoor2_248", "BarDoor3_254", "BarDoor4_252");
+        RequirePivots(sidePylons, "PortOuterPylon_262", "StarOuterPylon_259", "PortCMDoor_273", "StarCMDoor_271");
+        RequirePivots(gunHatch, "GunHatch_85");
+        RequirePivots(railgun, "RailgunPodDoor1_1", "RailgunPodDoor2_0", "RailgunArm1_10", "Railgun_9",
+            "RailgunArm2_4", "RailgunPowerCable_3", "RailgunPowerCableEnd_2", "RailgunROT_7",
+            "Railgunsight_8", "RailgunBarrel1_5", "RailgunBarrel2_6");
 
-        var allPaths = new[] { gear, canopy, wings, nozzles, hook }.SelectMany(track => AnimationUtility.GetCurveBindings(track)
+        var allTracks = new[] { gear, canopy, wings, nozzles, hook, bayDoors, sidePylons, gunHatch, railgun };
+        var allPaths = allTracks.SelectMany(track => AnimationUtility.GetCurveBindings(track)
             .Select(binding => binding.path).Distinct()).ToArray();
         var liveSurfaces = Bindings.Surfaces.Select(surface => surface.ModelPivot).ToArray();
         var nonComposingSurfaces = Bindings.Surfaces.Where(surface => !surface.ComposesWithWings)
             .Select(surface => surface.ModelPivot).ToArray();
-        var nonWingPaths = new[] { gear, canopy, nozzles, hook }.SelectMany(track => AnimationUtility.GetCurveBindings(track)
+        var nonWingPaths = allTracks.Where(track => track != wings).SelectMany(track => AnimationUtility.GetCurveBindings(track)
             .Select(binding => LeafName(binding.path)).Distinct()).ToArray();
         var wingPivots = AnimationUtility.GetCurveBindings(wings).Select(binding => LeafName(binding.path)).Distinct().ToArray();
         if (allPaths.Distinct().Count() != allPaths.Length ||
@@ -106,11 +122,53 @@ public static partial class WyvernFirstFlight
             VerifyWingTrack(model, nodes, wings);
             VerifyNozzleTrack(model, nodes, nozzles);
             VerifyHookTrack(model, nodes, hook);
+            VerifyWeaponTracks(model, nodes, bayDoors, sidePylons, gunHatch, railgun);
         }
         finally
         {
             Object.DestroyImmediate(model);
         }
+    }
+
+    private static void VerifyWeaponTracks(GameObject model, Transform[] nodes, AnimationClip bayDoors,
+        AnimationClip sidePylons, AnimationClip gunHatch, AnimationClip railgun)
+    {
+        var barDoor = FindNode(nodes, "BarDoor1_250");
+        bayDoors.SampleAnimation(model, 0f);
+        var closedBay = barDoor.localRotation;
+        bayDoors.SampleAnimation(model, bayDoors.length);
+        var bayTravel = Quaternion.Angle(closedBay, barDoor.localRotation);
+        if (bayTravel < 30f)
+            throw new InvalidOperationException($"Ventral bay doors did not open cleanly ({bayTravel:F1} deg).");
+
+        var sidePylon = FindNode(nodes, "PortOuterPylon_262");
+        sidePylons.SampleAnimation(model, 0f);
+        var stowedPylon = sidePylon.localPosition;
+        sidePylons.SampleAnimation(model, sidePylons.length);
+        var pylonTravel = Vector3.Distance(stowedPylon, sidePylon.localPosition);
+        if (pylonTravel < 0.001f)
+            throw new InvalidOperationException($"Retractable under-intake pylon did not extend ({pylonTravel:F4}).");
+
+        var hatch = FindNode(nodes, "GunHatch_85");
+        gunHatch.SampleAnimation(model, 0f);
+        var closedHatch = hatch.localRotation;
+        gunHatch.SampleAnimation(model, gunHatch.length);
+        var hatchTravel = Quaternion.Angle(closedHatch, hatch.localRotation);
+        if (hatchTravel < 60f)
+            throw new InvalidOperationException($"Gun hatch did not open cleanly ({hatchTravel:F1} deg).");
+
+        var podDoor = FindNode(nodes, "RailgunPodDoor1_1");
+        var barrel = FindNode(nodes, "RailgunBarrel1_5");
+        railgun.SampleAnimation(model, 0f);
+        var closedPod = podDoor.localRotation;
+        var stowedBarrel = barrel.localPosition;
+        railgun.SampleAnimation(model, railgun.length);
+        var podTravel = Quaternion.Angle(closedPod, podDoor.localRotation);
+        var barrelTravel = Vector3.Distance(stowedBarrel, barrel.localPosition);
+        if (podTravel < 80f || barrelTravel < 0.01f)
+            throw new InvalidOperationException($"Railgun did not deploy cleanly (door {podTravel:F1} deg, barrel {barrelTravel:F4}).");
+
+        Debug.Log($"[Wyvern motion] Verified weapon tracks: bay {bayTravel:F1} deg, hatch {hatchTravel:F1} deg, railgun door {podTravel:F1} deg.");
     }
 
     private static void VerifyHookTrack(GameObject model, Transform[] nodes, AnimationClip hook)

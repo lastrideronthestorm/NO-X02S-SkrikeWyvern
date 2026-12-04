@@ -9,6 +9,12 @@ namespace Wyvern
         internal const string WingClip = "WyvernWingtips";
         internal const string NozzleClip = "WyvernNozzles";
         internal const string HookClip = "WyvernHook";
+        internal const string BayDoorsClip = "WyvernBayDoors";
+        internal const string SidePylonsClip = "WyvernSidePylons";
+        internal const string GunHatchClip = "WyvernGunHatch";
+        internal const string RailgunClip = "WyvernRailgun";
+        internal const string RailgunMountKey = "X02S_EML_Railgun";
+        internal const string RailgunShortName = "EML";
 
         internal static readonly SurfaceBinding[] Surfaces =
         {

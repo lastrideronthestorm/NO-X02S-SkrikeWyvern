@@ -17,6 +17,13 @@ public static partial class WyvernFirstFlight
     private const string PrefabPath = Generated + "/X02S_Strike_Wyvern.prefab";
     private const string DefinitionPath = Generated + "/X02S_Strike_Wyvern.asset";
     private const string HangarOpPath = Generated + "/AddWyvernToHangars.asset";
+    private const string RailgunInfoPath = Generated + "/X02S_EML_Info.asset";
+    private const string RailgunPrefabPath = Generated + "/X02S_EML_Railgun.prefab";
+    private const string RailgunMountPath = Generated + "/X02S_EML_Railgun_Mount.asset";
+    private const string StockRailgunInfo = Stock + "MonoBehaviour/Railgun1_PLACEHOLDER.asset";
+    private const string StockGun27Info = Stock + "MonoBehaviour/Gun27mm_Autocannon_PLACEHOLDER.asset";
+    private const string StockGun27Mount = Stock + "MonoBehaviour/gun_27mm_internal_PLACEHOLDER.asset";
+    private const string StockGun27Prefab = Stock + "GameObject/gun_27mm_internal_PLACEHOLDER.prefab";
     private static readonly (string UnitKey, string[] Hangars)[] HangarRegistrations =
     {
         ("revetment1", new[] { "revetment1" }),
@@ -64,6 +71,7 @@ public static partial class WyvernFirstFlight
         var clone = Object.Instantiate(stockDefinition);
         clone.name = AircraftId;
         var definition = StoreAsset(clone, DefinitionPath);
+        var railgunMount = CreateRailgunWeaponMount();
         var root = PrefabUtility.LoadPrefabContents(PrefabPath + ".source.prefab");
         float restPitch;
         float spawnHeight;
@@ -82,6 +90,7 @@ public static partial class WyvernFirstFlight
             FitCockpit(root, visualNodes);
             FitAirframeColliders(root);
             TunePropulsionAndFuel(root);
+            AttachRailgunOption(root, railgunMount);
             ValidateSurfaceBindings(root, visualNodes);
             dimensions = BoundsOf(visual.GetComponentsInChildren<Renderer>(true));
             PrefabUtility.SaveAsPrefabAsset(root, PrefabPath, out var saved);
@@ -127,6 +136,10 @@ public static partial class WyvernFirstFlight
         clips[2].SampleAnimation(visual, clips[2].length); // Wings spread.
         clips[3].SampleAnimation(visual, clips[3].length); // Nozzles constricted at idle.
         clips[4].SampleAnimation(visual, 0); // Arresting hook stowed.
+        clips[5].SampleAnimation(visual, 0); // Ventral bay doors closed.
+        clips[6].SampleAnimation(visual, 0); // Under-intake missile pylons stowed.
+        clips[7].SampleAnimation(visual, 0); // Internal gun hatch closed.
+        clips[8].SampleAnimation(visual, 0); // EML railgun stowed.
 
         foreach (var node in visual.GetComponentsInChildren<Transform>(true))
             node.gameObject.layer = AircraftLayer;
@@ -275,6 +288,131 @@ public static partial class WyvernFirstFlight
             serialized.ApplyModifiedPropertiesWithoutUndo();
         }
         Debug.Log($"[Wyvern fit] Tuned {engines.Length} ERG-1000 engines (Mach 2.5 envelope) and {tanks.Length} fuel tanks.");
+    }
+
+    private static WeaponMount CreateRailgunWeaponMount()
+    {
+        var stockRailInfo = RequireAsset<WeaponInfo>(StockRailgunInfo);
+        var stockGunInfo = RequireAsset<WeaponInfo>(StockGun27Info);
+        var infoClone = Object.Instantiate(stockRailInfo);
+        infoClone.name = "X02S_EML_Info";
+        var info = StoreAsset(infoClone, RailgunInfoPath);
+        var infoProps = new SerializedObject(info);
+        infoProps.FindProperty("weaponName").stringValue = "EML Railgun";
+        infoProps.FindProperty("shortName").stringValue = Bindings.RailgunShortName;
+        infoProps.FindProperty("description").stringValue =
+            "Ventral electromagnetic railgun firing Mach 7 hypervelocity kinetic penetrators.";
+        infoProps.FindProperty("fireInterval").floatValue = 3.5f;
+        infoProps.FindProperty("muzzleVelocity").floatValue = 2380f;
+        infoProps.FindProperty("pierceDamage").floatValue = 3000f;
+        infoProps.FindProperty("blastDamage").floatValue = 20f;
+        infoProps.FindProperty("armorTierEffectiveness").floatValue = 9f;
+        infoProps.FindProperty("dragCoef").floatValue = 0.025f;
+        infoProps.FindProperty("useWeaponDoors").boolValue = true;
+        infoProps.FindProperty("weaponIcon").objectReferenceValue = stockGunInfo.weaponIcon;
+        var req = infoProps.FindProperty("targetRequirements");
+        req.FindPropertyRelative("maxSpeed").floatValue = 100000f;
+        req.FindPropertyRelative("minAlignment").floatValue = 15f;
+        req.FindPropertyRelative("maxRange").floatValue = 15000f;
+        infoProps.ApplyModifiedPropertiesWithoutUndo();
+
+        if (!AssetDatabase.CopyAsset(StockGun27Prefab, RailgunPrefabPath + ".source.prefab"))
+            throw new InvalidOperationException("Could not stage the stock gun prefab for the EML railgun.");
+        var gunRoot = PrefabUtility.LoadPrefabContents(RailgunPrefabPath + ".source.prefab");
+        try
+        {
+            gunRoot.name = Bindings.RailgunMountKey;
+            foreach (var filter in gunRoot.GetComponentsInChildren<MeshFilter>(true))
+                filter.sharedMesh = null;
+            var gun = gunRoot.GetComponentInChildren<Gun>(true);
+            var gunProps = new SerializedObject(gun);
+            gunProps.FindProperty("info").objectReferenceValue = info;
+            gunProps.FindProperty("ammo").intValue = 20;
+            gunProps.FindProperty("magazineCapacity").intValue = 20;
+            gunProps.FindProperty("fireRate").floatValue = 17f;
+            gunProps.FindProperty("bulletSelfDestruct").floatValue = 12f;
+            gunProps.FindProperty("bulletSpread").floatValue = 0.05f;
+            gunProps.FindProperty("recoilImpulse").floatValue = 2500f;
+            gunProps.FindProperty("fireStart").objectReferenceValue = null;
+            gunProps.FindProperty("fireSustained").objectReferenceValue = null;
+            gunProps.FindProperty("fireEnd").objectReferenceValue = null;
+            var fireSounds = gunProps.FindProperty("fireSounds");
+            fireSounds.arraySize = 4;
+            for (var index = 0; index < 4; index++)
+            {
+                fireSounds.GetArrayElementAtIndex(index).objectReferenceValue =
+                    RequireAsset<AudioClip>($"{Stock}AudioClip/railgun{index + 1}_PLACEHOLDER.ogg");
+            }
+            gunProps.FindProperty("reloadSound").objectReferenceValue =
+                RequireAsset<AudioClip>(Stock + "AudioClip/railgun_reload_PLACEHOLDER.ogg");
+            gunProps.FindProperty("impactEffectArmor").objectReferenceValue =
+                RequireAsset<GameObject>(Stock + "GameObject/railgunHit_armor_PLACEHOLDER.prefab");
+            gunProps.FindProperty("impactEffectGround").objectReferenceValue =
+                RequireAsset<GameObject>(Stock + "GameObject/railgunHit_dusty_PLACEHOLDER.prefab");
+            var muzzle = gunRoot.GetComponentsInChildren<Transform>(true).FirstOrDefault(node => node.name == "muzzle");
+            if (muzzle != null)
+                muzzle.localPosition = new Vector3(0f, -0.55f, 2.2f);
+            gunProps.ApplyModifiedPropertiesWithoutUndo();
+            PrefabUtility.SaveAsPrefabAsset(gunRoot, RailgunPrefabPath, out var saved);
+            if (!saved)
+                throw new InvalidOperationException("Could not save the EML railgun prefab.");
+        }
+        finally
+        {
+            PrefabUtility.UnloadPrefabContents(gunRoot);
+            AssetDatabase.DeleteAsset(RailgunPrefabPath + ".source.prefab");
+        }
+
+        var stockMount = RequireAsset<WeaponMount>(StockGun27Mount);
+        var mountClone = Object.Instantiate(stockMount);
+        mountClone.name = Bindings.RailgunMountKey;
+        var mount = StoreAsset(mountClone, RailgunMountPath);
+        var mountProps = new SerializedObject(mount);
+        mountProps.FindProperty("prefab").objectReferenceValue = RequireAsset<GameObject>(RailgunPrefabPath);
+        mountProps.FindProperty("jsonKey").stringValue = Bindings.RailgunMountKey;
+        mountProps.FindProperty("info").objectReferenceValue = info;
+        mountProps.FindProperty("mountName").stringValue = "EML Railgun (20 rounds)";
+        mountProps.FindProperty("ammo").intValue = 20;
+        mountProps.FindProperty("mass").floatValue = 950f;
+        mountProps.FindProperty("drag").floatValue = 0.02f;
+        mountProps.FindProperty("RCS").floatValue = 0f;
+        mountProps.FindProperty("GearSafety").boolValue = true;
+        mountProps.FindProperty("GroundSafety").boolValue = true;
+        mountProps.ApplyModifiedPropertiesWithoutUndo();
+        Debug.Log("[Wyvern weapons] Created EML Railgun WeaponInfo, Gun prefab, and WeaponMount.");
+        return mount;
+    }
+
+    private static void AttachRailgunOption(GameObject root, WeaponMount railgunMount)
+    {
+        var weaponManager = root.GetComponentInChildren<WeaponManager>(true);
+        var serialized = new SerializedObject(weaponManager);
+        var sets = serialized.FindProperty("hardpointSets");
+        var attached = false;
+        for (var index = 0; index < sets.arraySize; index++)
+        {
+            var set = sets.GetArrayElementAtIndex(index);
+            if (set.FindPropertyRelative("name").stringValue != "Forward Weapon Bay")
+                continue;
+            var options = set.FindPropertyRelative("weaponOptions");
+            var exists = false;
+            for (var opt = 0; opt < options.arraySize; opt++)
+            {
+                if (options.GetArrayElementAtIndex(opt).objectReferenceValue == railgunMount)
+                    exists = true;
+            }
+            if (!exists)
+            {
+                options.InsertArrayElementAtIndex(options.arraySize);
+                options.GetArrayElementAtIndex(options.arraySize - 1).objectReferenceValue = railgunMount;
+            }
+            attached = true;
+            break;
+        }
+        if (!attached)
+            throw new InvalidOperationException("Could not find Forward Weapon Bay hardpoint set for the EML railgun.");
+        serialized.ApplyModifiedPropertiesWithoutUndo();
+        Debug.Log("[Wyvern weapons] Added EML Railgun option to Forward Weapon Bay.");
     }
 
     private static void FitAirframeColliders(GameObject root)

@@ -22,7 +22,7 @@ $loaderLog = Join-Path $Output "bepinex-$runName.log"
 if ($StartupOnly -and ($AutomatedFlight -or $Cosmetics)) { throw 'Choose either -StartupOnly or a flight probe.' }
 if ($Cosmetics) {
     $AutomatedFlight = $true
-    foreach ($override in @('X02S_PROBE_AIRCRAFT', 'X02S_PROBE_SPAWN_ONLY', 'X02S_PROBE_RESPAWN_ONLY', 'X02S_PROBE_MENU_ONLY')) {
+    foreach ($override in @('X02S_PROBE_AIRCRAFT', 'X02S_PROBE_SPAWN_ONLY', 'X02S_PROBE_RESPAWN_ONLY', 'X02S_PROBE_MENU_ONLY', 'X02S_PROBE_WEAPONS')) {
         if ([Environment]::GetEnvironmentVariable($override)) {
             throw "Clear $override before using -Cosmetics."
         }
@@ -97,6 +97,7 @@ try {
         }
         Select-String -LiteralPath $clientLog -Pattern 'X-02S single-player test|X-02S Wyvern flight visuals' | ForEach-Object Line
         $result = if ($env:X02S_PROBE_MENU_ONLY) { 'Stock aircraft selection verified:' }
+            elseif ($env:X02S_PROBE_WEAPONS) { 'Weapons verified:' }
             elseif ($env:X02S_PROBE_SPAWN_ONLY) { 'Spawn state:' }
             else { 'Respawn verified:' }
         if ($client.ExitCode -ne 0 -or !(Select-String -LiteralPath $clientLog -SimpleMatch $result -Quiet)) {
