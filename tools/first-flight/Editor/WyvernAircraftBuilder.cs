@@ -52,6 +52,8 @@ public static partial class WyvernFirstFlight
         if (!AssetDatabase.CopyAsset(StockPrefab, PrefabPath + ".source.prefab"))
             throw new InvalidOperationException("Could not stage the Ifrit reference prefab.");
 
+        if (AssetDatabase.LoadAssetAtPath<Object>(Generated + "/X02S_Strike_Wyvern_parameters.asset") != null)
+            AssetDatabase.DeleteAsset(Generated + "/X02S_Strike_Wyvern_parameters.asset");
         var stockDefinition = RequireAsset<AircraftDefinition>(StockDefinition);
         var clone = Object.Instantiate(stockDefinition);
         clone.name = AircraftId;
@@ -73,6 +75,7 @@ public static partial class WyvernFirstFlight
             restPitch = FitLandingGear(root, visualNodes, out spawnHeight);
             FitCockpit(root, visualNodes);
             FitAirframeColliders(root);
+            TunePropulsionAndFuel(root);
             ValidateSurfaceBindings(root, visualNodes);
             dimensions = BoundsOf(visual.GetComponentsInChildren<Renderer>(true));
             PrefabUtility.SaveAsPrefabAsset(root, PrefabPath, out var saved);
@@ -116,6 +119,7 @@ public static partial class WyvernFirstFlight
         clips[0].SampleAnimation(visual, clips[0].length); // Gear down.
         clips[1].SampleAnimation(visual, 0); // Canopy closed.
         clips[2].SampleAnimation(visual, clips[2].length); // Wings spread.
+        clips[3].SampleAnimation(visual, clips[3].length); // Nozzles constricted at idle.
 
         foreach (var node in visual.GetComponentsInChildren<Transform>(true))
             node.gameObject.layer = AircraftLayer;
@@ -234,9 +238,36 @@ public static partial class WyvernFirstFlight
         var stock = root.GetComponentsInChildren<Transform>(true);
         var camera = FindNode(stock, "helmetCamPoint");
         var seat = FindNode(visualNodes, "pasted__pasted__acesSeat1_21");
-        var eyePosition = seat.position + root.transform.TransformVector(new Vector3(0, 0.98f, 0.05f));
+        // Balance pilot eye height beneath the sloping windscreen bow while keeping over-the-nose runway visibility clear.
+        var eyePosition = seat.position + root.transform.TransformVector(new Vector3(0, 0.96f, 0.05f));
         camera.position = eyePosition;
+        var tacScreen = stock.FirstOrDefault(node => node.name == "tacScreen");
+        if (tacScreen != null)
+            tacScreen.position += root.transform.TransformVector(new Vector3(0, -0.10f, 0));
         Debug.Log($"[Wyvern fit] Pilot camera {camera.position:F3}, forward {camera.forward:F3}");
+    }
+
+    private static void TunePropulsionAndFuel(GameObject root)
+    {
+        var engines = root.GetComponentsInChildren<Turbojet>(true);
+        foreach (var engine in engines)
+        {
+            var serialized = new SerializedObject(engine);
+            serialized.FindProperty("maxSpeed").floatValue = 850f;
+            var thrust = serialized.FindProperty("maxThrust");
+            thrust.floatValue *= 1.10f;
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+        }
+        var tanks = root.GetComponentsInChildren<FuelTank>(true);
+        foreach (var tank in tanks)
+        {
+            var serialized = new SerializedObject(tank);
+            var capacity = serialized.FindProperty("fuelCapacity");
+            if (capacity != null)
+                capacity.floatValue *= 0.85f;
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+        }
+        Debug.Log($"[Wyvern fit] Tuned {engines.Length} ERG-1000 engines (Mach 2.5 envelope) and {tanks.Length} fuel tanks.");
     }
 
     private static void FitAirframeColliders(GameObject root)

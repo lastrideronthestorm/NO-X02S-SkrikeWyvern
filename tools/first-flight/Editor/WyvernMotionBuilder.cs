@@ -18,8 +18,10 @@ public static partial class WyvernFirstFlight
         var wings = SliceTrack(showcase, Bindings.WingClip, 0, 50,
             node => node.Contains("Wingtip") || node.Contains("Winglet") || node.Contains("LeadingEdge") ||
                 node.Contains("CanardTip") || node.Contains("Elevon") || node.Contains("PressureReliefDoor"));
-        VerifyMotion(gear, canopy, wings);
-        return new[] { gear, canopy, wings };
+        var nozzles = SliceTrack(showcase, Bindings.NozzleClip, 0, 80,
+            node => node.Contains("Nozzle"));
+        VerifyMotion(gear, canopy, wings, nozzles);
+        return new[] { gear, canopy, wings, nozzles };
     }
 
     private static AnimationClip SliceTrack(AnimationClip source, string name, int startFrame, int endFrame,
@@ -55,7 +57,7 @@ public static partial class WyvernFirstFlight
         return StoreAsset(clip, $"{Generated}/{name}.anim");
     }
 
-    private static void VerifyMotion(AnimationClip gear, AnimationClip canopy, AnimationClip wings)
+    private static void VerifyMotion(AnimationClip gear, AnimationClip canopy, AnimationClip wings, AnimationClip nozzles)
     {
         RequirePivots(gear, "NoseGearMain_214", "PortGearMain_232", "StarGearMain_222", "NoseGearDoor3_192",
             "PortNoseGearDoor_193", "RearGearPortDoorMain_200", "RearGearStarDoorMain_197", "NoseGearHydraulics1_212",
@@ -65,13 +67,16 @@ public static partial class WyvernFirstFlight
             "PortLeadingEdgeTop_36", "PortLeadingEdgeBtm_37", "StarLeadingEdgeTop_64", "StarLeadingEdgeBtm_65",
             "PortCanardTip_54", "StarCanardTip_57", "PortElevon_52", "StarElevon_49",
             "PortPressureReliefDoor_77", "StarPressureReliefDoor_79");
+        RequirePivots(nozzles, "PortNozzleRing_136", "StarNozzleRing_188",
+            "PortOutsideNozzleFlap1_124", "StarOutsideNozzleFlap1_170",
+            "PortInsideNozzleBlade1_92", "StarInsideNozzleBlade1_172");
 
-        var allPaths = new[] { gear, canopy, wings }.SelectMany(track => AnimationUtility.GetCurveBindings(track)
+        var allPaths = new[] { gear, canopy, wings, nozzles }.SelectMany(track => AnimationUtility.GetCurveBindings(track)
             .Select(binding => binding.path).Distinct()).ToArray();
         var liveSurfaces = Bindings.Surfaces.Select(surface => surface.ModelPivot).ToArray();
         var nonComposingSurfaces = Bindings.Surfaces.Where(surface => !surface.ComposesWithWings)
             .Select(surface => surface.ModelPivot).ToArray();
-        var nonWingPaths = new[] { gear, canopy }.SelectMany(track => AnimationUtility.GetCurveBindings(track)
+        var nonWingPaths = new[] { gear, canopy, nozzles }.SelectMany(track => AnimationUtility.GetCurveBindings(track)
             .Select(binding => LeafName(binding.path)).Distinct()).ToArray();
         var wingPivots = AnimationUtility.GetCurveBindings(wings).Select(binding => LeafName(binding.path)).Distinct().ToArray();
         if (allPaths.Distinct().Count() != allPaths.Length ||
@@ -95,11 +100,27 @@ public static partial class WyvernFirstFlight
             Debug.Log("[Wyvern motion] All three wheels descend from the gear track's first frame to its last frame.");
 
             VerifyWingTrack(model, nodes, wings);
+            VerifyNozzleTrack(model, nodes, nozzles);
         }
         finally
         {
             Object.DestroyImmediate(model);
         }
+    }
+
+    private static void VerifyNozzleTrack(GameObject model, Transform[] nodes, AnimationClip nozzles)
+    {
+        var portFlap = FindNode(nodes, "PortOutsideNozzleFlap1_124");
+        var starFlap = FindNode(nodes, "StarOutsideNozzleFlap1_170");
+        nozzles.SampleAnimation(model, 0f);
+        var openPort = portFlap.localRotation;
+        var openStar = starFlap.localRotation;
+        nozzles.SampleAnimation(model, nozzles.length);
+        var portTravel = Quaternion.Angle(openPort, portFlap.localRotation);
+        var starTravel = Quaternion.Angle(openStar, starFlap.localRotation);
+        if (portTravel < 10f || starTravel < 10f)
+            throw new InvalidOperationException($"Nozzle flaps did not travel cleanly ({portTravel:F1}/{starTravel:F1} deg).");
+        Debug.Log($"[Wyvern motion] Verified engine nozzle travel ({portTravel:F1} deg).");
     }
 
     private static void VerifyWingTrack(GameObject model, Transform[] nodes, AnimationClip wings)

@@ -31,6 +31,9 @@ namespace Wyvern
         private Harmony harmony;
         private bool testCosmetics;
         private Quaternion[] parkedPose;
+        private Quaternion parkedNozzle;
+        private bool nozzleMoved;
+        private bool autoFoldObserved;
 
         private void Awake()
         {
@@ -198,6 +201,7 @@ namespace Wyvern
             if (testCosmetics)
             {
                 parkedPose = CosmeticPose(plane);
+                parkedNozzle = FindNode(plane, "PortOutsideNozzleFlap1_124").localRotation;
                 foreach (var step in CheckParkedCosmetics(plane))
                     yield return step;
                 Logger.LogInfo("Parked cosmetics verified before taxi.");
@@ -246,10 +250,31 @@ namespace Wyvern
             {
                 pilot.SwitchState(pilot.playerState);
                 CheckCosmeticRejection(plane, "airborne with player pilot state");
+                plane.SetGear(false);
             }
             pilot.SwitchState(pilot.AILandingState);
+            var wingtipNode = testCosmetics ? FindNode(plane, "PortWingtip_41") : null;
+            var nozzleNode = testCosmetics ? FindNode(plane, "PortOutsideNozzleFlap1_124") : null;
             foreach (var step in WaitForFlight(plane, pilot, "Touchdown", 220f,
-                () => plane.gearDeployed && OnWheels(wheels) && plane.radarAlt < 5f))
+                () =>
+                {
+                    if (testCosmetics)
+                    {
+                        if (!nozzleMoved && Quaternion.Angle(parkedNozzle, nozzleNode.localRotation) > 3f)
+                        {
+                            nozzleMoved = true;
+                            Logger.LogInfo("Live engine nozzle deflection verified in flight.");
+                        }
+                        if (!autoFoldObserved && plane.speed >= 220f &&
+                            Quaternion.Angle(parkedPose[1], wingtipNode.localRotation) > 45f)
+                        {
+                            autoFoldObserved = true;
+                            Logger.LogInfo($"High-speed auto wing fold verified at {plane.speed:F1} m/s.");
+                            Capture("highspeed-folded");
+                        }
+                    }
+                    return plane.gearDeployed && OnWheels(wheels) && plane.radarAlt < 5f;
+                }))
                 yield return step;
             Capture("touchdown");
             foreach (var step in WaitForFlight(plane, pilot, "All wheels on runway", 12f,
@@ -271,6 +296,10 @@ namespace Wyvern
 
             if (testCosmetics)
             {
+                if (!nozzleMoved)
+                    throw new InvalidOperationException("Engine nozzle animation did not respond to throttle in flight.");
+                if (!autoFoldObserved)
+                    throw new InvalidOperationException("Speed-driven high-speed wing fold did not trigger in flight.");
                 foreach (var step in WaitForFlight(plane, pilot, "Stationary after landing", 10f, () => plane.rb.velocity.magnitude < 0.4f))
                     yield return step;
                 var landedPose = CosmeticPose(plane);
@@ -402,6 +431,9 @@ namespace Wyvern
             "PortPressureReliefDoor_77",
             "StarPressureReliefDoor_79",
         };
+
+        private static Transform FindNode(Aircraft plane, string name) =>
+            plane.GetComponentsInChildren<Transform>(true).Single(node => node.name == name);
 
         private static Quaternion[] CosmeticPose(Aircraft plane)
         {

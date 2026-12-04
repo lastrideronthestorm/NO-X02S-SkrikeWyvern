@@ -7,6 +7,7 @@ namespace Wyvern
         internal const string GearClip = "WyvernGear";
         internal const string CanopyClip = "WyvernCanopy";
         internal const string WingClip = "WyvernWingtips";
+        internal const string NozzleClip = "WyvernNozzles";
 
         internal static readonly SurfaceBinding[] Surfaces =
         {

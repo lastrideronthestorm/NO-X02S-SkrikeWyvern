@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Wyvern
 {
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.2.0")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.3.0")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -46,6 +46,14 @@ namespace Wyvern
 
             try
             {
+                if (__instance.definition.aircraftParameters != null &&
+                    __instance.definition.aircraftParameters.name != Bindings.AircraftId + "_parameters")
+                {
+                    var tuned = UnityEngine.Object.Instantiate(__instance.definition.aircraftParameters);
+                    tuned.name = Bindings.AircraftId + "_parameters";
+                    tuned.maxSpeed = 850f;
+                    __instance.definition.aircraftParameters = tuned;
+                }
                 var motion = __instance.gameObject.AddComponent<WyvernMotion>();
                 motion.Bind(__instance);
             }
@@ -60,19 +68,35 @@ namespace Wyvern
     {
         private const float GearTravelTime = 4.5f;
         private const float StationarySpeed = 0.5f;
+        private const float WingFoldSpeed = 220f;
+        private const float WingUnfoldSpeed = 185f;
+        private const float FoldedRcsReduction = 0.25f;
+        private const float FoldedWingDragReduction = 0.15f;
         private static readonly AccessTools.FieldRef<LandingGear, float> GearCompression =
             AccessTools.FieldRefAccess<LandingGear, float>("compressionDistance");
         private static readonly AccessTools.FieldRef<LandingGear, float> GearSteering =
             AccessTools.FieldRefAccess<LandingGear, float>("steeringAngle");
+        private static readonly AccessTools.FieldRef<Turbojet, float> EngineThrustRatio =
+            AccessTools.FieldRefAccess<Turbojet, float>("thrustRatio");
+        private static readonly AccessTools.FieldRef<AeroPart, float> PartDragArea =
+            AccessTools.FieldRefAccess<AeroPart, float>("dragArea");
 
         private Aircraft aircraft;
         private GameObject visual;
         private AnimationClip gearTrack;
+        private AnimationClip nozzleTrack;
         private CosmeticTrack canopy;
         private CosmeticTrack wingtips;
         private bool localCosmetics;
         private Surface[] surfaces;
         private Wheel[] wheels;
+        private Turbojet[] engines;
+        private AeroPart[] wingAeroParts;
+        private float[] baseWingDrag;
+        private float baseRcs;
+        private float appliedRcsDelta;
+        private float nozzleOpen;
+        private bool autoWingFold;
         private Transform noseSteering;
         private Quaternion steeringRest;
         private float extension = 1f;
@@ -97,6 +121,7 @@ namespace Wyvern
 
             var canopyClip = animation.GetClip(Bindings.CanopyClip);
             var wingtipClip = animation.GetClip(Bindings.WingClip);
+            nozzleTrack = animation.GetClip(Bindings.NozzleClip);
             if (canopyClip != null && wingtipClip != null)
             {
                 canopy = new CosmeticTrack(canopyClip, "canopy", "closed", "open", 0f);
@@ -109,6 +134,13 @@ namespace Wyvern
             var model = visual.GetComponentsInChildren<Transform>(true);
             surfaces = Bindings.Surfaces.Select(binding => new Surface(Find(allNodes, binding.FlightHinge),
                 Find(model, binding.ModelPivot), binding.ComposesWithWings && wingtips != null)).ToArray();
+            engines = owner.GetComponentsInChildren<Turbojet>(true);
+            wingAeroParts = owner.GetComponentsInChildren<AeroPart>(true)
+                .Where(part => part.name == "wing1_L" || part.name == "wing1_R").ToArray();
+            baseWingDrag = wingAeroParts.Select(part => PartDragArea(part)).ToArray();
+            baseRcs = owner.RCS;
+            if (nozzleTrack != null)
+                nozzleTrack.SampleAnimation(visual, nozzleTrack.length);
             var gear = owner.GetComponentsInChildren<LandingGear>(true);
             wheels = new[]
             {
@@ -144,11 +176,71 @@ namespace Wyvern
             foreach (var wheel in wheels)
                 wheel.Update(aircraft.transform.up, speed, compressionEnabled);
 
+            UpdateNozzles();
             UpdateCosmetics();
             var largestDeflection = 0f;
             foreach (var surface in surfaces)
                 largestDeflection = Mathf.Max(largestDeflection, surface.Update());
             RecordFlight(state, speed, largestDeflection);
+        }
+
+        private void UpdateNozzles()
+        {
+            if (nozzleTrack == null || engines == null || engines.Length == 0)
+                return;
+            var sum = 0f;
+            var count = 0;
+            foreach (var engine in engines)
+            {
+                if (engine == null)
+                    continue;
+                sum += Mathf.Clamp01(EngineThrustRatio(engine));
+                count++;
+            }
+            var target = count > 0 ? sum / count : 0f;
+            nozzleOpen = Mathf.MoveTowards(nozzleOpen, target, Time.deltaTime * 2.5f);
+            nozzleTrack.SampleAnimation(visual, (1f - nozzleOpen) * nozzleTrack.length);
+        }
+
+        private void UpdateAutoWingGeometry()
+        {
+            var onWheels = Array.Exists(wheels, wheel => wheel.Gear != null && wheel.Gear.WeightOnWheel(0.02f));
+            var airborneClean = !onWheels && aircraft.gearState == LandingGear.GearState.LockedRetracted;
+            if (airborneClean && aircraft.speed >= WingFoldSpeed)
+            {
+                if (!autoWingFold)
+                {
+                    autoWingFold = true;
+                    wingtips.SetTarget(0f, Log, "auto high-speed");
+                }
+            }
+            else if (autoWingFold && (!airborneClean || aircraft.speed <= WingUnfoldSpeed))
+            {
+                autoWingFold = false;
+                wingtips.SetTarget(1f, Log, "auto low-speed");
+            }
+            else if (!airborneClean && aircraft.speed >= 5f && wingtips.Target < 0.5f)
+            {
+                wingtips.SetTarget(1f, Log, "auto takeoff");
+            }
+        }
+
+        private void ApplyFoldAeroAndStealth()
+        {
+            var folded = 1f - wingtips.Position;
+            var desiredRcsDelta = -baseRcs * FoldedRcsReduction * folded;
+            var step = desiredRcsDelta - appliedRcsDelta;
+            if (Mathf.Abs(step) > 1e-6f)
+            {
+                aircraft.ModifyRCS(step);
+                appliedRcsDelta = desiredRcsDelta;
+            }
+            for (var index = 0; index < wingAeroParts.Length; index++)
+            {
+                var part = wingAeroParts[index];
+                if (part != null)
+                    PartDragArea(part) = baseWingDrag[index] * (1f - FoldedWingDragReduction * folded);
+            }
         }
 
         private bool IsLocalSinglePlayer() =>
@@ -166,9 +258,11 @@ namespace Wyvern
                 if (local)
                     Log("cosmetics reset: canopy closed, wingtips spread");
             }
+            UpdateAutoWingGeometry();
             if (!local)
             {
-                wingtips.Sample(visual);
+                wingtips.AdvanceAndSample(visual, Time.deltaTime, Log);
+                ApplyFoldAeroAndStealth();
                 return;
             }
 
@@ -184,12 +278,16 @@ namespace Wyvern
             }
             canopy.Advance(visual, Time.deltaTime, Log);
             wingtips.AdvanceAndSample(visual, Time.deltaTime, Log);
+            ApplyFoldAeroAndStealth();
         }
 
         private void ResetCosmetics()
         {
+            autoWingFold = false;
             canopy.Reset(visual);
             wingtips.Reset(visual);
+            if (wingAeroParts != null)
+                ApplyFoldAeroAndStealth();
         }
 
         internal bool TryToggleCosmetic(bool isCanopy)
@@ -229,6 +327,9 @@ namespace Wyvern
                 this.defaultEndpoint = defaultEndpoint;
             }
 
+            internal float Position => position;
+            internal float Target => target;
+
             internal void Reset(GameObject visual)
             {
                 position = target = defaultEndpoint;
@@ -239,6 +340,14 @@ namespace Wyvern
             {
                 target = 1f - target;
                 log(name + " moving toward " + TargetPose + " from " + position.ToString("F2"));
+            }
+
+            internal void SetTarget(float desired, Action<string> log, string reason)
+            {
+                if (Mathf.Approximately(target, desired))
+                    return;
+                target = desired;
+                log(name + " " + reason + " moving toward " + TargetPose + " from " + position.ToString("F2"));
             }
 
             internal void Sample(GameObject visual)
