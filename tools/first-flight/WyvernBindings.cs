@@ -1,0 +1,33 @@
+namespace Wyvern
+{
+    internal static class Bindings
+    {
+        internal const string AircraftId = "X02S_Strike_Wyvern";
+        internal const string VisualRoot = "WyvernVisual";
+        internal const string GearClip = "WyvernGear";
+        internal const string CanopyClip = "WyvernCanopy";
+        internal const string WingClip = "WyvernWingtips";
+
+        internal static readonly SurfaceBinding[] Surfaces =
+        {
+            new SurfaceBinding("elevatorHinge_L", "PortElevon_52"),
+            new SurfaceBinding("elevatorHinge_R", "StarElevon_49"),
+            new SurfaceBinding("aileron_hinge_L", "PortFlapSub_32"),
+            new SurfaceBinding("aileron_hinge_R", "StarFlapSub_60"),
+            new SurfaceBinding("flap_hinge_L1", "PortFlapMain_34"),
+            new SurfaceBinding("flap_hinge_R1", "StarFlapMain_62"),
+        };
+
+        internal struct SurfaceBinding
+        {
+            internal readonly string FlightHinge;
+            internal readonly string ModelPivot;
+
+            internal SurfaceBinding(string flightHinge, string modelPivot)
+            {
+                FlightHinge = flightHinge;
+                ModelPivot = modelPivot;
+            }
+        }
+    }
+}

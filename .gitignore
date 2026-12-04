@@ -136,3 +136,17 @@ crashlytics-build.properties
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# Blueprinter generated and local game files
+/BlueprinterCache/
+/Assets/Blueprinter/_donotship/
+/Assets/Blueprinter/_donotship.meta
+/Assets/Blueprinter/Generated/
+/Assets/Blueprinter/Generated.meta
+/Packages/nuclearoption/
+
+/Assets/Blueprinter/_donotshipcustom/
+/Assets/Blueprinter/_donotshipcustom.meta
+*.nobp
+*.glb
+*.glb.meta

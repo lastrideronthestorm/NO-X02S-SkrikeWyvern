@@ -1,0 +1,372 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using BepInEx;
+using BepInEx.Configuration;
+using BepInEx.Logging;
+using HarmonyLib;
+using Rewired;
+using UnityEngine;
+
+namespace Wyvern
+{
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.2.0")]
+    public sealed class WyvernFlightPlugin : BaseUnityPlugin
+    {
+        private const string PluginId = "local.x02s.wyvern.flight";
+        private Harmony harmony;
+        internal static ManualLogSource FlightLog;
+        internal static ConfigEntry<KeyCode> CanopyKey;
+        internal static ConfigEntry<KeyCode> WingtipKey;
+
+        private void Awake()
+        {
+            FlightLog = Logger;
+            CanopyKey = Config.Bind("Controls", "Canopy", KeyCode.F7,
+                "Toggle the canopy in a parked single-player Wyvern. None disables the binding.");
+            WingtipKey = Config.Bind("Controls", "Wingtips", KeyCode.F8,
+                "Toggle the wingtips in a parked single-player Wyvern. None disables the binding.");
+            if (CanopyKey.Value == WingtipKey.Value && CanopyKey.Value != KeyCode.None)
+                Logger.LogWarning("Canopy and wingtips share a key. Set distinct keys to enable these controls.");
+            harmony = new Harmony(PluginId);
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Aircraft), "Awake"),
+                postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnAircraftAwake)));
+        }
+
+        private void OnDestroy()
+        {
+            if (harmony != null)
+                harmony.UnpatchSelf();
+        }
+
+        private static void OnAircraftAwake(Aircraft __instance)
+        {
+            if (__instance.definition == null || __instance.definition.jsonKey != Bindings.AircraftId)
+                return;
+
+            try
+            {
+                var motion = __instance.gameObject.AddComponent<WyvernMotion>();
+                motion.Bind(__instance);
+            }
+            catch (Exception error)
+            {
+                FlightLog.LogError("Could not bind X-02S motion: " + error);
+            }
+        }
+    }
+
+    internal sealed class WyvernMotion : MonoBehaviour
+    {
+        private const float GearTravelTime = 4.5f;
+        private const float StationarySpeed = 0.5f;
+        private static readonly AccessTools.FieldRef<LandingGear, float> GearCompression =
+            AccessTools.FieldRefAccess<LandingGear, float>("compressionDistance");
+        private static readonly AccessTools.FieldRef<LandingGear, float> GearSteering =
+            AccessTools.FieldRefAccess<LandingGear, float>("steeringAngle");
+
+        private Aircraft aircraft;
+        private GameObject visual;
+        private AnimationClip gearTrack;
+        private CosmeticTrack canopy;
+        private CosmeticTrack wingtips;
+        private bool localCosmetics;
+        private Surface[] surfaces;
+        private Wheel[] wheels;
+        private Transform noseSteering;
+        private Quaternion steeringRest;
+        private float extension = 1f;
+        private LandingGear.GearState lastState;
+        private bool ready;
+        private bool playerSeen;
+        private bool taxiSeen;
+        private bool airborneSeen;
+        private bool? grounded;
+        private float groundStateChanged;
+        private float lastLoggedDeflection;
+
+        internal void Bind(Aircraft owner)
+        {
+            aircraft = owner;
+            var allNodes = aircraft.GetComponentsInChildren<Transform>(true);
+            visual = Find(allNodes, Bindings.VisualRoot).gameObject;
+            var animation = visual.GetComponent<Animation>();
+            gearTrack = animation.GetClip(Bindings.GearClip);
+            if (gearTrack == null)
+                throw new InvalidOperationException("The serialized aircraft has no independent gear clip.");
+
+            var canopyClip = animation.GetClip(Bindings.CanopyClip);
+            var wingtipClip = animation.GetClip(Bindings.WingClip);
+            if (canopyClip != null && wingtipClip != null)
+            {
+                canopy = new CosmeticTrack(canopyClip, "canopy", "closed", "open", 0f);
+                wingtips = new CosmeticTrack(wingtipClip, "wingtips", "spread", "folded", 1f);
+                ResetCosmetics();
+            }
+            else
+                WyvernFlightPlugin.FlightLog.LogWarning("The serialized aircraft is missing a canopy or wingtip clip.");
+
+            var model = visual.GetComponentsInChildren<Transform>(true);
+            surfaces = Bindings.Surfaces.Select(binding => new Surface(Find(allNodes, binding.FlightHinge),
+                Find(model, binding.ModelPivot))).ToArray();
+            var gear = owner.GetComponentsInChildren<LandingGear>(true);
+            wheels = new[]
+            {
+                new Wheel(FindGear(gear, "F"), Find(model, "NoseGearSuspension_207"), Find(model, "NoseGearWheel_206"), 0.370f),
+                new Wheel(FindGear(gear, "L"), Find(model, "PortGearSuspension_227"), Find(model, "PortGearWheel_226"), 0.516f),
+                new Wheel(FindGear(gear, "R"), Find(model, "StarGearSuspension_217"), Find(model, "StarGearWheel_216"), 0.516f),
+            };
+            noseSteering = Find(model, "NoseGearSteering_211");
+            steeringRest = noseSteering.localRotation;
+            ready = true;
+            WyvernFlightPlugin.FlightLog.LogInfo("Bound X-02S gear and " + surfaces.Length + " flight hinges.");
+        }
+
+        private void LateUpdate()
+        {
+            if (!ready)
+                return;
+
+            var state = aircraft.gearState;
+            if (state == LandingGear.GearState.LockedExtended)
+                extension = 1f;
+            else if (state == LandingGear.GearState.LockedRetracted)
+                extension = 0f;
+            else if (state == LandingGear.GearState.Extending || state == LandingGear.GearState.Retracting)
+                extension = Mathf.MoveTowards(extension, state == LandingGear.GearState.Extending ? 1f : 0f,
+                    Time.deltaTime / GearTravelTime);
+
+            gearTrack.SampleAnimation(visual, extension * gearTrack.length);
+            var compressionEnabled = state == LandingGear.GearState.LockedExtended;
+            noseSteering.localRotation = steeringRest * Quaternion.Euler(0,
+                compressionEnabled ? GearSteering(wheels[0].Gear) : 0f, 0);
+            var speed = aircraft.rb == null ? 0f : Vector3.Dot(aircraft.rb.velocity, aircraft.transform.forward);
+            foreach (var wheel in wheels)
+                wheel.Update(aircraft.transform.up, speed, compressionEnabled);
+
+            var largestDeflection = 0f;
+            foreach (var surface in surfaces)
+                largestDeflection = Mathf.Max(largestDeflection, surface.Update());
+            UpdateCosmetics();
+            RecordFlight(state, speed, largestDeflection);
+        }
+
+        private bool IsLocalSinglePlayer() =>
+            GameManager.gameState == GameState.SinglePlayer && GameManager.IsLocalAircraft(aircraft);
+
+        private void UpdateCosmetics()
+        {
+            if (canopy == null)
+                return;
+            var local = IsLocalSinglePlayer();
+            if (local != localCosmetics)
+            {
+                localCosmetics = local;
+                ResetCosmetics();
+                if (local)
+                    Log("cosmetics reset: canopy closed, wingtips spread");
+            }
+            if (!local)
+                return;
+
+            var canopyKey = WyvernFlightPlugin.CanopyKey.Value;
+            var wingtipKey = WyvernFlightPlugin.WingtipKey.Value;
+            if (canopyKey != wingtipKey && ReInput.isReady && ReInput.controllers.Keyboard.enabled)
+            {
+                var keyboard = ReInput.controllers.Keyboard;
+                if (canopyKey != KeyCode.None && keyboard.GetKeyDown(canopyKey))
+                    TryToggleCosmetic(true);
+                if (wingtipKey != KeyCode.None && keyboard.GetKeyDown(wingtipKey))
+                    TryToggleCosmetic(false);
+            }
+            canopy.Advance(visual, Time.deltaTime, Log);
+            wingtips.Advance(visual, Time.deltaTime, Log);
+        }
+
+        private void ResetCosmetics()
+        {
+            canopy.Reset(visual);
+            wingtips.Reset(visual);
+        }
+
+        internal bool TryToggleCosmetic(bool isCanopy)
+        {
+            if (!ready || canopy == null || !IsLocalSinglePlayer() || !Application.isFocused ||
+                !GameManager.flightControlsEnabled || GameplayUI.GameIsPaused || Time.timeScale <= 0f ||
+                CursorManager.GetFlags() != CursorFlags.None ||
+                !aircraft.pilots.Any(pilot => pilot != null && !pilot.dead &&
+                    !pilot.ejected && pilot.currentState == pilot.playerState) ||
+                aircraft.rb == null || aircraft.rb.velocity.sqrMagnitude >= StationarySpeed * StationarySpeed ||
+                aircraft.gearState != LandingGear.GearState.LockedExtended ||
+                !wheels.All(wheel => wheel.Gear != null && wheel.Gear.WeightOnWheel(0.02f)))
+                return false;
+
+            var track = isCanopy ? canopy : wingtips;
+            track.Toggle(Log);
+            return true;
+        }
+
+        private sealed class CosmeticTrack
+        {
+            private readonly AnimationClip clip;
+            private readonly string name;
+            private readonly string defaultPose;
+            private readonly string alternatePose;
+            private readonly float defaultEndpoint;
+            private float position;
+            private float target;
+
+            internal CosmeticTrack(AnimationClip clip, string name, string defaultPose, string alternatePose,
+                float defaultEndpoint)
+            {
+                this.clip = clip;
+                this.name = name;
+                this.defaultPose = defaultPose;
+                this.alternatePose = alternatePose;
+                this.defaultEndpoint = defaultEndpoint;
+            }
+
+            internal void Reset(GameObject visual)
+            {
+                position = target = defaultEndpoint;
+                clip.SampleAnimation(visual, position * clip.length);
+            }
+
+            internal void Toggle(Action<string> log)
+            {
+                target = 1f - target;
+                log(name + " moving toward " + TargetPose + " from " + position.ToString("F2"));
+            }
+
+            internal void Advance(GameObject visual, float elapsed, Action<string> log)
+            {
+                if (position == target || elapsed <= 0f)
+                    return;
+                position = Mathf.MoveTowards(position, target, elapsed / clip.length);
+                clip.SampleAnimation(visual, position * clip.length);
+                if (position == target)
+                    log(name + " reached " + TargetPose);
+            }
+
+            private string TargetPose => target == defaultEndpoint ? defaultPose : alternatePose;
+        }
+
+        private void RecordFlight(LandingGear.GearState state, float speed, float deflection)
+        {
+            if (!GameManager.IsLocalAircraft(aircraft))
+                return;
+            if (!playerSeen)
+            {
+                playerSeen = true;
+                Log("local player spawned");
+            }
+
+            if (lastState != state)
+            {
+                lastState = state;
+                Log("gear=" + state + ", visual extension=" + extension.ToString("F2"));
+            }
+            var onWheels = Array.Exists(wheels, wheel => wheel.Gear != null && wheel.Gear.WeightOnWheel(0.02f));
+            if (onWheels != grounded && Time.time >= groundStateChanged + 0.5f)
+            {
+                grounded = onWheels;
+                groundStateChanged = Time.time;
+                if (onWheels)
+                    Log(airborneSeen ? "touchdown" : "weight on wheels");
+            }
+            if (grounded == false && taxiSeen && !airborneSeen && aircraft.radarAlt > 3f && speed > 35f)
+            {
+                airborneSeen = true;
+                Log("airborne");
+            }
+            if (grounded == true && !taxiSeen && speed > 3f)
+            {
+                taxiSeen = true;
+                Log("rolling with weight on wheels");
+            }
+            if (lastLoggedDeflection == 0f && deflection > 3f)
+            {
+                lastLoggedDeflection = deflection;
+                Log("live surface deflection " + deflection.ToString("F1") + " degrees");
+            }
+        }
+
+        private void Log(string message)
+        {
+            WyvernFlightPlugin.FlightLog.LogInfo("X-02S " + aircraft.GetInstanceID() + " " + message +
+                ", speed=" + aircraft.speed.ToString("F1") + " m/s, radar alt=" + aircraft.radarAlt.ToString("F1") + " m");
+        }
+
+        private static LandingGear FindGear(IEnumerable<LandingGear> gear, string suffix)
+        {
+            return gear.Single(part => part.name == "gear_" + suffix + "_sprung");
+        }
+
+        private static Transform Find(IEnumerable<Transform> nodes, string name)
+        {
+            return nodes.Single(node => node.name == name);
+        }
+
+        private sealed class Surface
+        {
+            private readonly Transform hinge;
+            private readonly Transform pivot;
+            private readonly Quaternion reverseRest;
+            private readonly Quaternion pivotRest;
+
+            internal Surface(Transform hinge, Transform pivot)
+            {
+                this.hinge = hinge;
+                this.pivot = pivot;
+                reverseRest = Quaternion.Inverse(hinge.localRotation);
+                pivotRest = pivot.localRotation;
+            }
+
+            internal float Update()
+            {
+                if (hinge == null || pivot == null)
+                    return 0f;
+                var deflection = reverseRest * hinge.localRotation;
+                pivot.localRotation = pivotRest * deflection;
+                return Quaternion.Angle(Quaternion.identity, deflection);
+            }
+        }
+
+        private sealed class Wheel
+        {
+            internal readonly LandingGear Gear;
+            private readonly Transform suspension;
+            private readonly Transform wheel;
+            private readonly Quaternion wheelRest;
+            private readonly float radius;
+            private readonly Vector3 suspensionRest;
+            private float roll;
+
+            internal Wheel(LandingGear gear, Transform suspension, Transform wheel, float radius)
+            {
+                Gear = gear;
+                this.suspension = suspension;
+                this.wheel = wheel;
+                this.radius = radius;
+                wheelRest = wheel.localRotation;
+                suspensionRest = suspension.localPosition;
+            }
+
+            internal void Update(Vector3 up, float speed, bool extended)
+            {
+                if (Gear == null || wheel == null || suspension == null)
+                    return;
+                if (extended)
+                {
+                    var displacement = suspension.parent.InverseTransformVector(up * GearCompression(Gear));
+                    suspension.localPosition = suspensionRest + displacement;
+                    if (Gear.WeightOnWheel(0.02f))
+                        roll = Mathf.Repeat(roll + speed * Mathf.Rad2Deg / radius * Time.deltaTime, 360f);
+                }
+                else if (Gear.name == "gear_F_sprung")
+                    suspension.localPosition = suspensionRest; // The source has no nose suspension translation curve.
+                wheel.localRotation = wheelRest * Quaternion.Euler(roll, 0, 0);
+            }
+        }
+    }
+}

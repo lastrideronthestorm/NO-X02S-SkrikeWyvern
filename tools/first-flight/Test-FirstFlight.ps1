@@ -1,0 +1,122 @@
+param(
+    [Parameter(Mandatory)][string]$Output,
+    [string]$Game = 'C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option',
+    [string]$Unity = 'C:\Program Files\Unity 2022.3.62f2\Editor\Unity.exe',
+    [switch]$StartupOnly,
+    [switch]$AutomatedFlight,
+    [switch]$Cosmetics
+)
+
+$ErrorActionPreference = 'Stop'
+$Output = (Resolve-Path -LiteralPath $Output).Path
+$Game = (Resolve-Path -LiteralPath $Game).Path
+$bundle = Join-Path $Output 'X-02S Strike Wyvern_0.1.0.nobp'
+$companion = Join-Path $Output 'WyvernFlight.dll'
+$artifacts = @($bundle, $companion)
+$pluginPath = Join-Path $Game 'BepInEx/plugins'
+$gameLog = Join-Path $Game 'BepInEx/LogOutput.log'
+$runName = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+$clientLog = Join-Path $Output "client-$runName.log"
+$loaderLog = Join-Path $Output "bepinex-$runName.log"
+
+if ($StartupOnly -and ($AutomatedFlight -or $Cosmetics)) { throw 'Choose either -StartupOnly or a flight probe.' }
+if ($Cosmetics) {
+    $AutomatedFlight = $true
+    foreach ($override in @('X02S_PROBE_AIRCRAFT', 'X02S_PROBE_SPAWN_ONLY', 'X02S_PROBE_RESPAWN_ONLY')) {
+        if ([Environment]::GetEnvironmentVariable($override)) {
+            throw "Clear $override before using -Cosmetics."
+        }
+    }
+}
+
+if (Get-Process NuclearOption -ErrorAction SilentlyContinue) {
+    throw 'Close the existing Nuclear Option client before starting an isolated test.'
+}
+if (!(Test-Path -LiteralPath (Join-Path $pluginPath 'Blueprinter_2.1.2.dll') -PathType Leaf)) {
+    throw 'This test requires the Blueprinter 2.1.2 runtime in BepInEx/plugins.'
+}
+if ($AutomatedFlight) {
+    & (Join-Path $PSScriptRoot 'Compile-FlightPlugin.ps1') -Output $Output -Unity $Unity -Game $Game -Probe
+    $artifacts += Join-Path $Output 'WyvernSinglePlayerProbe.dll'
+}
+$installed = @()
+$staged = @()
+$client = $null
+$started = Get-Date
+$previousEvidence = $env:X02S_FIRST_FLIGHT_EVIDENCE
+try {
+    foreach ($asset in $artifacts) {
+        $file = Get-Item -LiteralPath $asset
+        $target = Join-Path $pluginPath $file.Name
+        if (Test-Path -LiteralPath $target) { throw "A test artifact is already installed at $target" }
+        $expectedHash = (Get-FileHash -LiteralPath $file.FullName).Hash
+        $pending = Join-Path $pluginPath ('.x02s-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+        $staged += $pending
+        [IO.File]::Copy($file.FullName, $pending)
+        if ((Get-FileHash -LiteralPath $pending).Hash -ne $expectedHash) { throw "Staged file differs: $pending" }
+        [IO.File]::Move($pending, $target)
+        $installed += $target
+        Write-Output "$($file.Name) SHA-256 $expectedHash"
+    }
+
+    $windowStyle = if ($StartupOnly) { 'Hidden' } else { 'Normal' }
+    $clientArgs = @('-screen-fullscreen', '0', '-screen-width', '1280', '-screen-height', '800',
+        '-logFile', ('"' + $clientLog + '"'))
+    if ($AutomatedFlight) {
+        $clientArgs += '-x02s-single-player-probe'
+        if ($Cosmetics) { $clientArgs += '-x02s-cosmetics-probe' }
+        $env:X02S_FIRST_FLIGHT_EVIDENCE = Join-Path $Output "probe-$runName"
+    }
+    $client = Start-Process -FilePath (Join-Path $Game 'NuclearOption.exe') -WorkingDirectory $Game `
+        -ArgumentList $clientArgs -WindowStyle $windowStyle -PassThru
+    Write-Output "PID $($client.Id), client log $clientLog"
+    $timeout = (Get-Date).AddSeconds(120)
+    do {
+        Start-Sleep -Seconds 2
+        $client.Refresh()
+        $ready = (Test-Path -LiteralPath $clientLog) -and
+            (Select-String -LiteralPath $clientLog -SimpleMatch 'ApplyingOps -> Ready' -Quiet)
+    } until ($ready -or $client.HasExited -or (Get-Date) -ge $timeout)
+
+    if (!(Test-Path -LiteralPath $clientLog)) { throw 'The fresh client did not write its log.' }
+    $log = Get-Content -LiteralPath $clientLog -Raw
+    $fileName = [regex]::Escape((Split-Path -Leaf $bundle))
+    $patches = [regex]::Match($log, '(?m)X-02S Strike Wyvern (\d+)/(\d+) locations applied')
+    Select-String -LiteralPath $clientLog -Pattern 'BundleRegistry|Wyvern|ApplyingOps -> Ready' | ForEach-Object Line
+    if (!$ready -or $log -notmatch "(?m)BundleRegistry.*Loaded.*$fileName" -or
+        $log -notmatch '(?m)Applying ops.*X-02S Strike Wyvern' -or
+        !$patches.Success -or $patches.Groups[1].Value -ne $patches.Groups[2].Value -or
+        $log -match '(?m)\[Error\s*:\s*(Blueprinter|X-02S Wyvern flight visuals)\]') {
+        throw "Startup verification failed. See $clientLog"
+    }
+    Write-Output "Fresh client reached Ready."
+    if ($AutomatedFlight) {
+        $probeDeadline = (Get-Date).AddMinutes(8)
+        while (!$client.WaitForExit(2000)) {
+            if ((Get-Date) -ge $probeDeadline) { throw "The single-player probe timed out. See $clientLog" }
+        }
+        Select-String -LiteralPath $clientLog -Pattern 'X-02S single-player test|X-02S Wyvern flight visuals' | ForEach-Object Line
+        $result = if ($env:X02S_PROBE_SPAWN_ONLY) { 'Spawn state:' } else { 'Respawn verified:' }
+        if ($client.ExitCode -ne 0 -or !(Select-String -LiteralPath $clientLog -SimpleMatch $result -Quiet)) {
+            throw "The single-player probe failed. See $clientLog"
+        }
+        if ($Cosmetics -and !(Select-String -LiteralPath $clientLog -SimpleMatch 'Cosmetics probe passed' -Quiet)) {
+            throw "The canopy and wingtip probe failed. See $clientLog"
+        }
+    } elseif (!$StartupOnly) {
+        $client.WaitForExit()
+    }
+} finally {
+    $env:X02S_FIRST_FLIGHT_EVIDENCE = $previousEvidence
+    if ($client -and !$client.HasExited) {
+        if ($client.CloseMainWindow()) { $null = $client.WaitForExit(5000) }
+        if (!$client.HasExited) { Stop-Process -Id $client.Id }
+    }
+    if ((Test-Path -LiteralPath $gameLog) -and (Get-Item -LiteralPath $gameLog).LastWriteTime -ge $started) {
+        Copy-Item -LiteralPath $gameLog -Destination $loaderLog
+        Write-Output "Loader log $loaderLog"
+    }
+    foreach ($target in ($installed + $staged)) {
+        if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target }
+    }
+}
