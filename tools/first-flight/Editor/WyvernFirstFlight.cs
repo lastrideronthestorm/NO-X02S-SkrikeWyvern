@@ -88,6 +88,56 @@ public static partial class WyvernFirstFlight
                 Debug.Log($"[Wyvern inspect] stock surface {surface.name} hinge={hinge.name} " +
                     $"world={hinge.transform.rotation.eulerAngles:F1} local={hinge.transform.localEulerAngles:F1}");
             }
+
+            Debug.Log("[Wyvern inspect] --- STOCK COLLIDERS & UNITPARTS ---");
+            foreach (var col in reference.GetComponentsInChildren<Collider>(true))
+            {
+                var part = col.GetComponentInParent<UnitPart>();
+                var hp = part != null ? new SerializedObject(part).FindProperty("hitPoints")?.floatValue ?? -1f : -1f;
+                var st = part != null ? new SerializedObject(part).FindProperty("structuralThreshold")?.floatValue ?? -1f : -1f;
+                var crit = part != null && (new SerializedObject(part).FindProperty("criticalPart")?.boolValue ?? false);
+                var b = col.bounds;
+                Debug.Log($"[Wyvern inspect] collider {col.name} ({col.GetType().Name}) part={part?.name} hp={hp:F1} st={st:F1} crit={crit} " +
+                    $"min={b.min:F2} max={b.max:F2} center={b.center:F2} size={b.size:F2}");
+            }
+
+            visual.transform.localPosition = VisualOffset;
+            clip.SampleAnimation(visual, 155f / 24f);
+            var railNodes = nodes.Where(n => n.name.IndexOf("Railgun", StringComparison.OrdinalIgnoreCase) >= 0);
+            var railRenderers = railNodes.SelectMany(n => n.GetComponentsInChildren<Renderer>(true)).Distinct().ToArray();
+            if (railRenderers.Length > 0)
+            {
+                var rb = BoundsOf(railRenderers);
+                Debug.Log($"[Wyvern inspect] deployed Railgun bounds min={rb.min:F3} max={rb.max:F3} center={rb.center:F3} size={rb.size:F3}");
+            }
+            clip.SampleAnimation(visual, 0f);
+            foreach (var pattern in new[] { "MainBody", "Wingtip", "LeadingEdge", "Canard", "Elevon", "Flap", "Aileron", "Intake", "Canopy" })
+            {
+                var matched = nodes.Where(n => n.name.IndexOf(pattern, StringComparison.OrdinalIgnoreCase) >= 0)
+                    .SelectMany(n => n.GetComponentsInChildren<Renderer>(true)).Distinct().ToArray();
+                if (matched.Length > 0)
+                {
+                    var mb = BoundsOf(matched);
+                    Debug.Log($"[Wyvern inspect] visual[{pattern}] ({matched.Length}) min={mb.min:F2} max={mb.max:F2} center={mb.center:F2} size={mb.size:F2}");
+                }
+            }
+            var stockBay = reference.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t.name.IndexOf("weaponBay", StringComparison.OrdinalIgnoreCase) >= 0 || t.name == "hardpoint_F");
+            foreach (var wm in reference.GetComponentsInChildren<WeaponManager>(true))
+            {
+                var so = new SerializedObject(wm);
+                var sets = so.FindProperty("hardpointSets");
+                for (var i = 0; i < sets.arraySize; i++)
+                {
+                    var set = sets.GetArrayElementAtIndex(i);
+                    var hps = set.FindPropertyRelative("hardpoints");
+                    for (var j = 0; j < hps.arraySize; j++)
+                    {
+                        var tr = (Transform)hps.GetArrayElementAtIndex(j).FindPropertyRelative("transform").objectReferenceValue;
+                        if (tr != null)
+                            Debug.Log($"[Wyvern inspect] hardpoint {set.FindPropertyRelative("name").stringValue}[{j}]={tr.name} pos={tr.position:F3}");
+                    }
+                }
+            }
         }
         finally
         {

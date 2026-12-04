@@ -559,6 +559,69 @@ namespace Wyvern
                 throw new InvalidOperationException($"Gun hatch / railgun stow check failed (hatch={hatchAngle:F1} deg, door={restowedDoor:F1} deg).");
 
             Logger.LogInfo($"Weapons verified: EML equipped (ammo={stations[emlIndex].Ammo}), deployed (door={doorAngle:F1} deg), gun hatch opened ({hatchAngle:F1} deg), railgun stowed.");
+
+            var parts = plane.partLookup.Where(p => p != null).ToArray();
+            var wing1 = parts.Single(p => p.name == "wing1_L");
+            var cockpit = parts.Single(p => p.name == "cockpit");
+            var wing1Tol = Traverse.Create(wing1).Field<ArmorProperties>("armorProperties").Value.pierceTolerance;
+            var cockpitTol = Traverse.Create(cockpit).Field<ArmorProperties>("armorProperties").Value.pierceTolerance;
+            if (wing1Tol <= 0f || cockpitTol <= 0f || wing1Tol >= cockpitTol)
+                throw new InvalidOperationException($"Unexpected armor tuning: wing1_L pierceTol={wing1Tol:F1}, cockpit pierceTol={cockpitTol:F1}.");
+
+            var spreadBounds = LocalColliderEnvelope(plane, parts);
+            if (spreadBounds.size.x < 17.5f || spreadBounds.size.z < 21.5f)
+                throw new InvalidOperationException($"Spread airframe hitbox envelope too small: {spreadBounds.size:F2}.");
+
+            var wingtipCols = parts.Where(p => p.name == "wingtip_L" || p.name == "wingtip_R")
+                .Select(p => p.GetComponent<Collider>()).Where(c => c != null).ToArray();
+            if (wingtipCols.Length != 2 || wingtipCols.Any(c => !c.enabled))
+                throw new InvalidOperationException("Outer wingtip hitboxes were not enabled while wings were spread.");
+
+            ToggleCosmetic(plane, false, true);
+            yield return new WaitForSeconds(2.5f);
+            if (wingtipCols.Any(c => c.enabled))
+                throw new InvalidOperationException("Outer wingtip hitboxes remained enabled while wings were folded.");
+            var foldedBounds = LocalColliderEnvelope(plane, parts);
+            if (foldedBounds.size.x >= 14.0f)
+                throw new InvalidOperationException($"Folded airframe hitbox span did not shrink: {foldedBounds.size.x:F2}m.");
+
+            ToggleCosmetic(plane, false, true);
+            yield return new WaitForSeconds(2.5f);
+            if (wingtipCols.Any(c => !c.enabled))
+                throw new InvalidOperationException("Outer wingtip hitboxes did not re-enable after wings spread.");
+
+            Logger.LogInfo($"Hitboxes verified: spread={spreadBounds.size.x:F2}m x {spreadBounds.size.z:F2}m, folded span={foldedBounds.size.x:F2}m, armor pierceTol wing1_L={wing1Tol:F1}/cockpit={cockpitTol:F1}.");
+        }
+
+        private static Bounds LocalColliderEnvelope(Aircraft plane, UnitPart[] parts)
+        {
+            var inv = plane.transform.worldToLocalMatrix;
+            var initialized = false;
+            var result = default(Bounds);
+            foreach (var part in parts)
+            {
+                var col = part.GetComponent<MeshCollider>();
+                if (col == null || !col.enabled || col.sharedMesh == null)
+                    continue;
+                var meshBounds = col.sharedMesh.bounds;
+                var toPlane = inv * col.transform.localToWorldMatrix;
+                for (var corner = 0; corner < 8; corner++)
+                {
+                    var localCorner = meshBounds.center + Vector3.Scale(meshBounds.extents, new Vector3(
+                        (corner & 1) == 0 ? -1f : 1f,
+                        (corner & 2) == 0 ? -1f : 1f,
+                        (corner & 4) == 0 ? -1f : 1f));
+                    var point = toPlane.MultiplyPoint3x4(localCorner);
+                    if (!initialized)
+                    {
+                        result = new Bounds(point, Vector3.zero);
+                        initialized = true;
+                    }
+                    else
+                        result.Encapsulate(point);
+                }
+            }
+            return result;
         }
 
         private static IEnumerable<object> Spawn(Player player, Airbase airbase, AircraftDefinition definition, Loadout loadout = null)

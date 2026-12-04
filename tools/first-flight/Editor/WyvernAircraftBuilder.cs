@@ -332,7 +332,10 @@ public static partial class WyvernFirstFlight
             gunProps.FindProperty("fireRate").floatValue = 17f;
             gunProps.FindProperty("bulletSelfDestruct").floatValue = 12f;
             gunProps.FindProperty("bulletSpread").floatValue = 0.05f;
-            gunProps.FindProperty("recoilImpulse").floatValue = 2500f;
+            gunProps.FindProperty("recoilImpulse").floatValue = 3500f;
+            gunProps.FindProperty("tracerColor").colorValue = new Color(0.25f, 0.85f, 1f, 1f);
+            gunProps.FindProperty("tracerRatio").intValue = 1;
+            gunProps.FindProperty("tracerSize").floatValue = 2.5f;
             gunProps.FindProperty("fireStart").objectReferenceValue = null;
             gunProps.FindProperty("fireSustained").objectReferenceValue = null;
             gunProps.FindProperty("fireEnd").objectReferenceValue = null;
@@ -343,15 +346,18 @@ public static partial class WyvernFirstFlight
                 fireSounds.GetArrayElementAtIndex(index).objectReferenceValue =
                     RequireAsset<AudioClip>($"{Stock}AudioClip/railgun{index + 1}_PLACEHOLDER.ogg");
             }
-            gunProps.FindProperty("reloadSound").objectReferenceValue =
-                RequireAsset<AudioClip>(Stock + "AudioClip/railgun_reload_PLACEHOLDER.ogg");
+            var reloadSource = gunProps.FindProperty("reloadSound").objectReferenceValue as AudioSource;
+            if (reloadSource != null)
+            {
+                reloadSource.clip = RequireAsset<AudioClip>(Stock + "AudioClip/railgun_reload_PLACEHOLDER.ogg");
+            }
             gunProps.FindProperty("impactEffectArmor").objectReferenceValue =
                 RequireAsset<GameObject>(Stock + "GameObject/railgunHit_armor_PLACEHOLDER.prefab");
             gunProps.FindProperty("impactEffectGround").objectReferenceValue =
                 RequireAsset<GameObject>(Stock + "GameObject/railgunHit_dusty_PLACEHOLDER.prefab");
             var muzzle = gunRoot.GetComponentsInChildren<Transform>(true).FirstOrDefault(node => node.name == "muzzle");
             if (muzzle != null)
-                muzzle.localPosition = new Vector3(0f, -0.55f, 2.2f);
+                muzzle.localPosition = new Vector3(0f, -1.13f, 1.95f);
             gunProps.ApplyModifiedPropertiesWithoutUndo();
             PrefabUtility.SaveAsPrefabAsset(gunRoot, RailgunPrefabPath, out var saved);
             if (!saved)
@@ -417,13 +423,64 @@ public static partial class WyvernFirstFlight
 
     private static void FitAirframeColliders(GameObject root)
     {
-        // Keep the jointed stock airframe collider layout. The extended Wyvern nose is clear
-        // of the adjacent cockpit and takes its own hull.
-        var nose = root.GetComponentsInChildren<MeshCollider>(true).Single(part => part.name == "nose");
-        var mesh = BoxMesh("nose", new Vector3(0, -0.16f, 10.05f), new Vector3(0.65f, 0.7f, 2.75f), nose.transform);
-        nose.sharedMesh = StoreAsset(mesh, $"{Generated}/Collider_nose.asset");
-        nose.convex = true;
-        Debug.Log("[Wyvern fit] Fitted the nose collider and three gear contact sets.");
+        // Fit the jointed stock airframe colliders to the X-02S silhouette (forward-swept wings,
+        // canards, canted V-tail, extended nose, and aft twin nozzles) while keeping every part
+        // clear of its neighbors so physics joints do not self-collide.
+        var fits = new (string Name, Vector3 Center, Vector3 Size)[]
+        {
+            ("nose", new Vector3(0f, -0.16f, 10.05f), new Vector3(0.65f, 0.70f, 2.75f)),
+            ("wingRoot_L", new Vector3(-2.25f, 0.32f, 2.45f), new Vector3(2.25f, 0.34f, 2.30f)),
+            ("wingRoot_R", new Vector3(2.25f, 0.32f, 2.45f), new Vector3(2.25f, 0.34f, 2.30f)),
+            ("wing1_L", new Vector3(-3.55f, 0.30f, -2.55f), new Vector3(2.05f, 0.36f, 3.60f)),
+            ("wing1_R", new Vector3(3.55f, 0.30f, -2.55f), new Vector3(2.05f, 0.36f, 3.60f)),
+            ("wing2_L", new Vector3(-5.55f, 0.32f, -2.85f), new Vector3(1.85f, 0.30f, 3.20f)),
+            ("wing2_R", new Vector3(5.55f, 0.32f, -2.85f), new Vector3(1.85f, 0.30f, 3.20f)),
+            ("wingtip_L", new Vector3(-7.82f, 0.34f, -3.05f), new Vector3(2.55f, 0.24f, 3.20f)),
+            ("wingtip_R", new Vector3(7.82f, 0.34f, -3.05f), new Vector3(2.55f, 0.24f, 3.20f)),
+            ("elevator_L", new Vector3(-3.55f, 1.15f, -7.45f), new Vector3(2.10f, 1.85f, 4.10f)),
+            ("elevator_R", new Vector3(3.55f, 1.15f, -7.45f), new Vector3(2.10f, 1.85f, 4.10f)),
+            ("nozzle_L", new Vector3(-1.18f, 0.12f, -8.85f), new Vector3(0.95f, 1.18f, 3.45f)),
+            ("nozzle_R", new Vector3(1.18f, 0.12f, -8.85f), new Vector3(0.95f, 1.18f, 3.45f)),
+            ("tail", new Vector3(0f, 0.08f, -7.20f), new Vector3(1.28f, 1.05f, 5.40f)),
+        };
+
+        var colliders = root.GetComponentsInChildren<MeshCollider>(true);
+        foreach (var fit in fits)
+        {
+            var collider = colliders.Single(part => part.name == fit.Name);
+            var mesh = BoxMesh(fit.Name, fit.Center, fit.Size, collider.transform);
+            collider.sharedMesh = StoreAsset(mesh, $"{Generated}/Collider_{fit.Name}.asset");
+            collider.convex = true;
+        }
+
+        // Reflect the X-02S's scaled-back armor for mobility (85% of stock damage tolerances on
+        // non-cockpit airframe parts, keeping cockpit protection intact for landings and carrier traps).
+        var tunedParts = 0;
+        foreach (var part in root.GetComponentsInChildren<UnitPart>(true))
+        {
+            if (part.name == "cockpit")
+                continue;
+            var serialized = new SerializedObject(part);
+            var armor = serialized.FindProperty("armorProperties");
+            if (armor == null)
+                continue;
+            var changed = false;
+            foreach (var field in new[] { "pierceTolerance", "blastTolerance", "fireTolerance" })
+            {
+                var prop = armor.FindPropertyRelative(field);
+                if (prop != null && prop.floatValue > 0f)
+                {
+                    prop.floatValue *= 0.85f;
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                tunedParts++;
+            }
+        }
+        Debug.Log($"[Wyvern fit] Fitted {fits.Length} airframe hitboxes and tuned armor on {tunedParts} parts.");
     }
 
     private static Mesh BoxMesh(string name, Vector3 center, Vector3 size, Transform space = null)

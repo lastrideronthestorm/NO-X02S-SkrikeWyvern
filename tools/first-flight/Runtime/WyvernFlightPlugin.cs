@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Wyvern
 {
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.5.0")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.6.0")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -84,6 +84,8 @@ namespace Wyvern
             AccessTools.FieldRefAccess<TailHook, float>("deployedAmount");
         private static readonly AccessTools.FieldRef<BayDoor, float> BayDoorOpenAmount =
             AccessTools.FieldRefAccess<BayDoor, float>("openAmount");
+        private static readonly AccessTools.FieldRef<UnitPart, bool> PartDetached =
+            AccessTools.FieldRefAccess<UnitPart, bool>("detachedFromUnit");
 
         private Aircraft aircraft;
         private GameObject visual;
@@ -111,6 +113,7 @@ namespace Wyvern
         private float railgunAmount;
         private AeroPart[] wingAeroParts;
         private float[] baseWingDrag;
+        private (UnitPart Part, Collider Collider)[] wingtipHitboxes;
         private float baseRcs;
         private float appliedRcsDelta;
         private float nozzleOpen;
@@ -161,6 +164,10 @@ namespace Wyvern
             wingAeroParts = owner.GetComponentsInChildren<AeroPart>(true)
                 .Where(part => part.name == "wing1_L" || part.name == "wing1_R").ToArray();
             baseWingDrag = wingAeroParts.Select(part => PartDragArea(part)).ToArray();
+            wingtipHitboxes = owner.GetComponentsInChildren<UnitPart>(true)
+                .Where(part => part.name == "wingtip_L" || part.name == "wingtip_R")
+                .Select(part => (Part: part, Collider: part.GetComponent<Collider>()))
+                .Where(entry => entry.Collider != null).ToArray();
             var allBayDoors = owner.GetComponentsInChildren<BayDoor>(true);
             ventralBayDoors = allBayDoors.Where(door => door.name.StartsWith("weaponDoor_", StringComparison.Ordinal)).ToArray();
             sideBayDoors = allBayDoors.Where(door => door.name.StartsWith("sideBayDoor_", StringComparison.Ordinal)).ToArray();
@@ -354,6 +361,19 @@ namespace Wyvern
                 var part = wingAeroParts[index];
                 if (part != null)
                     PartDragArea(part) = baseWingDrag[index] * (1f - FoldedWingDragReduction * folded);
+            }
+            if (wingtipHitboxes != null)
+            {
+                var outerActive = wingtips.Position >= 0.35f;
+                for (var index = 0; index < wingtipHitboxes.Length; index++)
+                {
+                    var entry = wingtipHitboxes[index];
+                    if (entry.Collider != null && entry.Part != null && !PartDetached(entry.Part) &&
+                        entry.Collider.enabled != outerActive)
+                    {
+                        entry.Collider.enabled = outerActive;
+                    }
+                }
             }
         }
 
