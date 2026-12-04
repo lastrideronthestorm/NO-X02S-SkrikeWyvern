@@ -17,7 +17,7 @@ public static partial class WyvernFirstFlight
     private const string PrefabPath = Generated + "/X02S_Strike_Wyvern.prefab";
     private const string DefinitionPath = Generated + "/X02S_Strike_Wyvern.asset";
     private const string HangarOpPath = Generated + "/AddWyvernToHangars.asset";
-    private const string GroundHangar = "revetment1";
+    private static readonly string[] GroundHangars = { "revetment1", "hangar_med" };
     private const int AircraftLayer = 14;
 
     // Fit the visual to the reference mass center without scaling the physics hierarchy.
@@ -58,6 +58,7 @@ public static partial class WyvernFirstFlight
         var definition = StoreAsset(clone, DefinitionPath);
         var root = PrefabUtility.LoadPrefabContents(PrefabPath + ".source.prefab");
         float restPitch;
+        float spawnHeight;
         Bounds dimensions;
         try
         {
@@ -69,7 +70,7 @@ public static partial class WyvernFirstFlight
             RemoveStockVisuals(root);
             var visual = AttachVisual(root, clips);
             var visualNodes = visual.GetComponentsInChildren<Transform>(true);
-            restPitch = FitLandingGear(root, visualNodes);
+            restPitch = FitLandingGear(root, visualNodes, out spawnHeight);
             FitCockpit(root, visualNodes);
             FitAirframeColliders(root);
             ValidateSurfaceBindings(root, visualNodes);
@@ -95,11 +96,11 @@ public static partial class WyvernFirstFlight
         properties.FindProperty("width").floatValue = dimensions.size.x;
         properties.FindProperty("height").floatValue = dimensions.size.y;
         properties.FindProperty("unitPrefab").objectReferenceValue = RequireAsset<GameObject>(PrefabPath);
-        properties.FindProperty("spawnOffset").vector3Value = new Vector3(0, 2.5f, 0.3f);
+        properties.FindProperty("spawnOffset").vector3Value = new Vector3(0, spawnHeight, 0.3f);
         properties.FindProperty("restRotation").vector3Value = new Vector3(restPitch, 0, 0);
         properties.ApplyModifiedPropertiesWithoutUndo();
         Debug.Log($"[Wyvern fit] Length {dimensions.size.z:F2}m, deployed span {dimensions.size.x:F2}m, " +
-            $"rest pitch {restPitch:F2} degrees.");
+            $"rest pitch {restPitch:F2} degrees, spawn height {spawnHeight:F3}m.");
     }
 
     private static GameObject AttachVisual(GameObject root, AnimationClip[] clips)
@@ -156,7 +157,7 @@ public static partial class WyvernFirstFlight
             group.enabled = false;
     }
 
-    private static float FitLandingGear(GameObject root, Transform[] visualNodes)
+    private static float FitLandingGear(GameObject root, Transform[] visualNodes, out float spawnHeight)
     {
         var landingGear = root.GetComponentsInChildren<LandingGear>(true);
         var gearUnits = new[] { "F", "L", "R" }.Select(suffix => new SerializedObject(
@@ -187,9 +188,11 @@ public static partial class WyvernFirstFlight
             var wheel = (Transform)gear.FindProperty("wheels").GetArrayElementAtIndex(0).objectReferenceValue;
             var hinge = TransformReference(gear, "gearHinge");
             var cast = TransformReference(gear, "castPoint");
+            var travel = gear.FindProperty("suspensionTravel").floatValue;
             var bounds = wheelBounds[index];
             hinge.position += bounds.center - wheel.position;
-            cast.position = new Vector3(bounds.center.x, cast.position.y, bounds.center.z);
+            // LandingGear casts down by suspensionTravel from castPoint; align uncompressed cast end to visual tire bottom.
+            cast.position = new Vector3(bounds.center.x, bounds.min.y + travel, bounds.center.z);
             gear.FindProperty("wheelRadius").floatValue = bounds.extents.y;
             if (index != 0)
                 gear.FindProperty("contactArea").floatValue = mainContactArea;
@@ -199,7 +202,10 @@ public static partial class WyvernFirstFlight
                 $"radius {bounds.extents.y:F3}m, cast {cast.position:F3}, contact area {gear.FindProperty("contactArea").floatValue:F3}m²");
         }
         var rearY = (wheelBounds[1].min.y + wheelBounds[2].min.y) * 0.5f;
-        return -Mathf.Atan2(rearY - wheelBounds[0].min.y, wheelBounds[0].center.z - mainZ) * Mathf.Rad2Deg;
+        var restPitch = -Mathf.Atan2(rearY - wheelBounds[0].min.y, wheelBounds[0].center.z - mainZ) * Mathf.Rad2Deg;
+        var leveledContactY = (Quaternion.Euler(restPitch, 0, 0) * new Vector3(0, wheelBounds[0].min.y, wheelBounds[0].center.z)).y;
+        spawnHeight = -leveledContactY + 0.05f;
+        return restPitch;
     }
 
     private static void FitMirroredGearCollider(SerializedObject gear)
@@ -281,17 +287,23 @@ public static partial class WyvernFirstFlight
 
     private static void RegisterHangar()
     {
-        var stockHangar = OpReferenceIndex.Load()?.HangarUnits.SingleOrDefault(hangar => hangar.jsonKey == GroundHangar);
-        if (stockHangar == null || !stockHangar.hangarNames.Contains(GroundHangar))
-            throw new InvalidOperationException($"Cannot find stock hangar {GroundHangar}/{GroundHangar}.");
+        var references = OpReferenceIndex.Load()
+            ?? throw new InvalidOperationException("The stock hangar reference index has not been built.");
 
         var operation = ScriptableObject.CreateInstance<OpAddAircraftToHangars>();
         operation.aircraftJsonKey = AircraftId;
-        operation.hangars.Add(new OpAddAircraftToHangars.HangarTarget
+        foreach (var hangarKey in GroundHangars)
         {
-            hangarUnitJsonKey = GroundHangar,
-            hangarNames = new List<string> { GroundHangar },
-        });
+            var stockHangar = references.HangarUnits.SingleOrDefault(hangar => hangar.jsonKey == hangarKey);
+            if (stockHangar == null || !stockHangar.hangarNames.Contains(hangarKey))
+                throw new InvalidOperationException($"Cannot find stock hangar {hangarKey}/{hangarKey}.");
+
+            operation.hangars.Add(new OpAddAircraftToHangars.HangarTarget
+            {
+                hangarUnitJsonKey = hangarKey,
+                hangarNames = new List<string> { hangarKey },
+            });
+        }
         StoreAsset(operation, HangarOpPath);
     }
 

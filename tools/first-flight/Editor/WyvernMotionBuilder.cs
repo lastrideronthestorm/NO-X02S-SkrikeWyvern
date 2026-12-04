@@ -16,7 +16,8 @@ public static partial class WyvernFirstFlight
             node => node.Contains("Gear") || node.Contains("SuspensionArm"));
         var canopy = SliceTrack(showcase, Bindings.CanopyClip, 140, 160, node => node.StartsWith("Canopy", StringComparison.Ordinal));
         var wings = SliceTrack(showcase, Bindings.WingClip, 0, 50,
-            node => node.Contains("Wingtip") || node.Contains("Winglet"));
+            node => node.Contains("Wingtip") || node.Contains("Winglet") || node.Contains("LeadingEdge") ||
+                node.Contains("CanardTip") || node.Contains("Elevon") || node.Contains("PressureReliefDoor"));
         VerifyMotion(gear, canopy, wings);
         return new[] { gear, canopy, wings };
     }
@@ -60,13 +61,23 @@ public static partial class WyvernFirstFlight
             "PortNoseGearDoor_193", "RearGearPortDoorMain_200", "RearGearStarDoorMain_197", "NoseGearHydraulics1_212",
             "PortGearHydraulics1_233", "StarGearHydraulics1_223");
         RequirePivots(canopy, "Canopy_18", "CanopyCylinder_14", "CanopyHydraulic_19");
-        RequirePivots(wings, "PortWingtip_41", "StarWingtip_74", "PortWingletTopBase_45", "StarWingletTopBase_70");
+        RequirePivots(wings, "PortWingtip_41", "StarWingtip_74", "PortWingletTopBase_45", "StarWingletTopBase_70",
+            "PortLeadingEdgeTop_36", "PortLeadingEdgeBtm_37", "StarLeadingEdgeTop_64", "StarLeadingEdgeBtm_65",
+            "PortCanardTip_54", "StarCanardTip_57", "PortElevon_52", "StarElevon_49",
+            "PortPressureReliefDoor_77", "StarPressureReliefDoor_79");
 
         var allPaths = new[] { gear, canopy, wings }.SelectMany(track => AnimationUtility.GetCurveBindings(track)
             .Select(binding => binding.path).Distinct()).ToArray();
+        var liveSurfaces = Bindings.Surfaces.Select(surface => surface.ModelPivot).ToArray();
+        var nonComposingSurfaces = Bindings.Surfaces.Where(surface => !surface.ComposesWithWings)
+            .Select(surface => surface.ModelPivot).ToArray();
+        var nonWingPaths = new[] { gear, canopy }.SelectMany(track => AnimationUtility.GetCurveBindings(track)
+            .Select(binding => LeafName(binding.path)).Distinct()).ToArray();
+        var wingPivots = AnimationUtility.GetCurveBindings(wings).Select(binding => LeafName(binding.path)).Distinct().ToArray();
         if (allPaths.Distinct().Count() != allPaths.Length ||
-            allPaths.Select(LeafName).Intersect(Bindings.Surfaces.Select(surface => surface.ModelPivot)).Any())
-            throw new InvalidOperationException("Independent tracks overlap or animate a live flight surface.");
+            nonWingPaths.Intersect(liveSurfaces).Any() ||
+            wingPivots.Intersect(nonComposingSurfaces).Any())
+            throw new InvalidOperationException("Independent tracks overlap or animate an incompatible live flight surface.");
 
         var model = Object.Instantiate(RequireAsset<GameObject>(ModelPath));
         try
@@ -82,11 +93,49 @@ public static partial class WyvernFirstFlight
                     throw new InvalidOperationException($"{wheels[index].name} did not extend in the gear track.");
             }
             Debug.Log("[Wyvern motion] All three wheels descend from the gear track's first frame to its last frame.");
+
+            VerifyWingTrack(model, nodes, wings);
         }
         finally
         {
             Object.DestroyImmediate(model);
         }
+    }
+
+    private static void VerifyWingTrack(GameObject model, Transform[] nodes, AnimationClip wings)
+    {
+        var bayDoors = new[] { "PortLeadingEdgeTop_36", "PortLeadingEdgeBtm_37", "StarLeadingEdgeTop_64", "StarLeadingEdgeBtm_65" }
+            .Select(name => FindNode(nodes, name)).ToArray();
+        var foldParts = new[] { "PortWingtip_41", "StarWingtip_74", "PortCanardTip_54", "StarCanardTip_57",
+            "PortElevon_52", "StarElevon_49", "PortPressureReliefDoor_77", "StarPressureReliefDoor_79" }
+            .Select(name => FindNode(nodes, name)).ToArray();
+
+        wings.SampleAnimation(model, 0f);
+        var doorsFolded = bayDoors.Select(node => node.localRotation).ToArray();
+        var partsFolded = foldParts.Select(node => node.localRotation).ToArray();
+
+        wings.SampleAnimation(model, 25f / SourceFramesPerSecond);
+        for (var index = 0; index < bayDoors.Length; index++)
+        {
+            var openAngle = Quaternion.Angle(doorsFolded[index], bayDoors[index].localRotation);
+            if (openAngle < 12f)
+                throw new InvalidOperationException($"{bayDoors[index].name} did not open during wing fold ({openAngle:F1} deg).");
+        }
+
+        wings.SampleAnimation(model, wings.length);
+        for (var index = 0; index < bayDoors.Length; index++)
+        {
+            var closedAngle = Quaternion.Angle(doorsFolded[index], bayDoors[index].localRotation);
+            if (closedAngle > 0.5f)
+                throw new InvalidOperationException($"{bayDoors[index].name} did not close at spread endpoint ({closedAngle:F1} deg).");
+        }
+        for (var index = 0; index < foldParts.Length; index++)
+        {
+            var travel = Quaternion.Angle(partsFolded[index], foldParts[index].localRotation);
+            if (travel < 15f)
+                throw new InvalidOperationException($"{foldParts[index].name} did not travel across the wing track ({travel:F1} deg).");
+        }
+        Debug.Log("[Wyvern motion] Verified leading-edge bay doors open mid-fold and close at both endpoints, plus wingtip, canard, V-tail, and intake door travel.");
     }
 
     private static void RequirePivots(AnimationClip clip, params string[] expected)

@@ -108,7 +108,7 @@ namespace Wyvern
 
             var model = visual.GetComponentsInChildren<Transform>(true);
             surfaces = Bindings.Surfaces.Select(binding => new Surface(Find(allNodes, binding.FlightHinge),
-                Find(model, binding.ModelPivot))).ToArray();
+                Find(model, binding.ModelPivot), binding.ComposesWithWings && wingtips != null)).ToArray();
             var gear = owner.GetComponentsInChildren<LandingGear>(true);
             wheels = new[]
             {
@@ -144,10 +144,10 @@ namespace Wyvern
             foreach (var wheel in wheels)
                 wheel.Update(aircraft.transform.up, speed, compressionEnabled);
 
+            UpdateCosmetics();
             var largestDeflection = 0f;
             foreach (var surface in surfaces)
                 largestDeflection = Mathf.Max(largestDeflection, surface.Update());
-            UpdateCosmetics();
             RecordFlight(state, speed, largestDeflection);
         }
 
@@ -167,7 +167,10 @@ namespace Wyvern
                     Log("cosmetics reset: canopy closed, wingtips spread");
             }
             if (!local)
+            {
+                wingtips.Sample(visual);
                 return;
+            }
 
             var canopyKey = WyvernFlightPlugin.CanopyKey.Value;
             var wingtipKey = WyvernFlightPlugin.WingtipKey.Value;
@@ -180,7 +183,7 @@ namespace Wyvern
                     TryToggleCosmetic(false);
             }
             canopy.Advance(visual, Time.deltaTime, Log);
-            wingtips.Advance(visual, Time.deltaTime, Log);
+            wingtips.AdvanceAndSample(visual, Time.deltaTime, Log);
         }
 
         private void ResetCosmetics()
@@ -238,6 +241,11 @@ namespace Wyvern
                 log(name + " moving toward " + TargetPose + " from " + position.ToString("F2"));
             }
 
+            internal void Sample(GameObject visual)
+            {
+                clip.SampleAnimation(visual, position * clip.length);
+            }
+
             internal void Advance(GameObject visual, float elapsed, Action<string> log)
             {
                 if (position == target || elapsed <= 0f)
@@ -246,6 +254,19 @@ namespace Wyvern
                 clip.SampleAnimation(visual, position * clip.length);
                 if (position == target)
                     log(name + " reached " + TargetPose);
+            }
+
+            internal void AdvanceAndSample(GameObject visual, float elapsed, Action<string> log)
+            {
+                if (position != target && elapsed > 0f)
+                {
+                    position = Mathf.MoveTowards(position, target, elapsed / clip.length);
+                    clip.SampleAnimation(visual, position * clip.length);
+                    if (position == target)
+                        log(name + " reached " + TargetPose);
+                    return;
+                }
+                clip.SampleAnimation(visual, position * clip.length);
             }
 
             private string TargetPose => target == defaultEndpoint ? defaultPose : alternatePose;
@@ -313,11 +334,13 @@ namespace Wyvern
             private readonly Transform pivot;
             private readonly Quaternion reverseRest;
             private readonly Quaternion pivotRest;
+            private readonly bool composesWithWings;
 
-            internal Surface(Transform hinge, Transform pivot)
+            internal Surface(Transform hinge, Transform pivot, bool composesWithWings)
             {
                 this.hinge = hinge;
                 this.pivot = pivot;
+                this.composesWithWings = composesWithWings;
                 reverseRest = Quaternion.Inverse(hinge.localRotation);
                 pivotRest = pivot.localRotation;
             }
@@ -327,7 +350,7 @@ namespace Wyvern
                 if (hinge == null || pivot == null)
                     return 0f;
                 var deflection = reverseRest * hinge.localRotation;
-                pivot.localRotation = pivotRest * deflection;
+                pivot.localRotation = (composesWithWings ? pivot.localRotation : pivotRest) * deflection;
                 return Quaternion.Angle(Quaternion.identity, deflection);
             }
         }

@@ -112,6 +112,8 @@ namespace Wyvern
             }
 
             var baseName = Environment.GetEnvironmentVariable("X02S_PROBE_BASE");
+            if (string.IsNullOrEmpty(baseName) && aircraftId == Bindings.AircraftId)
+                baseName = "airstrip_city2";
             var hangarName = Environment.GetEnvironmentVariable("X02S_PROBE_HANGAR");
             if (!string.IsNullOrEmpty(hangarName))
                 SelectDiagnosticHangar(baseName, hangarName);
@@ -131,6 +133,22 @@ namespace Wyvern
                 "; requesting " + definition.jsonKey + ".");
             // Allow the stock mission's first frame and its initial player setup to complete.
             yield return new WaitForSecondsRealtime(2f);
+
+            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_MENU_ONLY")))
+            {
+                GameplayUI.i.SelectAirbase(staging.Base);
+                GameplayUI.i.SelectAircraft();
+                yield return null;
+                var menu = FindObjectOfType<AircraftSelectionMenu>();
+                if (menu == null || !menu.CanFlyAircraft(definition))
+                    throw new InvalidOperationException($"The stock aircraft selection menu rejected {aircraftId} at {staging.Base.name}.");
+                AccessTools.DeclaredMethod(typeof(AircraftSelectionMenu), "SetSelectedType").Invoke(menu, new object[] { definition });
+                yield return new WaitForSecondsRealtime(1.5f);
+                Logger.LogInfo($"Stock aircraft selection verified: {aircraftId} at {staging.Base.name}.");
+                Capture("aircraft-selection");
+                yield return new WaitForEndOfFrame();
+                yield break;
+            }
 
             if (player.Aircraft != null)
                 player.Aircraft.ReturnToInventory();
@@ -294,22 +312,39 @@ namespace Wyvern
             yield return new WaitForSeconds(0.9f);
             var opened = CosmeticPose(plane);
             RequirePoseChange(parkedPose, opened, 0, "canopy open");
-            RequireSamePose(parkedPose, opened, 1, "port wingtip while opening canopy");
-            RequireSamePose(parkedPose, opened, 2, "starboard wingtip while opening canopy");
+            for (var part = 1; part < parkedPose.Length; part++)
+                RequireSamePose(parkedPose, opened, part, "wing-fold part while opening canopy");
             ToggleCosmetic(plane, true, true);
             yield return new WaitForSeconds(0.9f);
             RequireSamePose(parkedPose, CosmeticPose(plane), 0, "canopy closed");
 
             ToggleCosmetic(plane, false, true);
-            yield return new WaitForSeconds(2.2f);
+            yield return new WaitForSeconds(1.0f);
+            var midFold = CosmeticPose(plane);
+            RequirePoseChange(parkedPose, midFold, 3, "port leading-edge top bay door open mid-fold");
+            RequirePoseChange(parkedPose, midFold, 4, "port leading-edge bottom bay door open mid-fold");
+            RequirePoseChange(parkedPose, midFold, 5, "starboard leading-edge top bay door open mid-fold");
+            RequirePoseChange(parkedPose, midFold, 6, "starboard leading-edge bottom bay door open mid-fold");
+            yield return new WaitForSeconds(1.2f);
             var folded = CosmeticPose(plane);
             RequireSamePose(parkedPose, folded, 0, "canopy while folding wingtips");
             RequirePoseChange(parkedPose, folded, 1, "port wingtip folded");
             RequirePoseChange(parkedPose, folded, 2, "starboard wingtip folded");
+            RequireSamePose(parkedPose, folded, 3, "port leading-edge top bay door closed after fold");
+            RequireSamePose(parkedPose, folded, 4, "port leading-edge bottom bay door closed after fold");
+            RequireSamePose(parkedPose, folded, 5, "starboard leading-edge top bay door closed after fold");
+            RequireSamePose(parkedPose, folded, 6, "starboard leading-edge bottom bay door closed after fold");
+            RequirePoseChange(parkedPose, folded, 7, "port canard tip folded");
+            RequirePoseChange(parkedPose, folded, 8, "starboard canard tip folded");
+            RequirePoseChange(parkedPose, folded, 9, "port V-tail elevon folded");
+            RequirePoseChange(parkedPose, folded, 10, "starboard V-tail elevon folded");
+            RequirePoseChange(parkedPose, folded, 11, "port pressure relief door moved");
+            RequirePoseChange(parkedPose, folded, 12, "starboard pressure relief door moved");
             ToggleCosmetic(plane, false, true);
             yield return new WaitForSeconds(2.2f);
-            RequireSamePose(parkedPose, CosmeticPose(plane), 1, "port wingtip spread");
-            RequireSamePose(parkedPose, CosmeticPose(plane), 2, "starboard wingtip spread");
+            var respread = CosmeticPose(plane);
+            for (var part = 1; part < parkedPose.Length; part++)
+                RequireSamePose(parkedPose, respread, part, "wing-fold part returned to spread");
 
             foreach (var isCanopy in new[] { true, false })
             {
@@ -351,23 +386,48 @@ namespace Wyvern
                     $"gear={plane.gearState}, wheels={WheelState(wheels)}.");
         }
 
+        private static readonly string[] CosmeticParts =
+        {
+            "Canopy_18",
+            "PortWingtip_41",
+            "StarWingtip_74",
+            "PortLeadingEdgeTop_36",
+            "PortLeadingEdgeBtm_37",
+            "StarLeadingEdgeTop_64",
+            "StarLeadingEdgeBtm_65",
+            "PortCanardTip_54",
+            "StarCanardTip_57",
+            "PortElevon_52",
+            "StarElevon_49",
+            "PortPressureReliefDoor_77",
+            "StarPressureReliefDoor_79",
+        };
+
         private static Quaternion[] CosmeticPose(Aircraft plane)
         {
             var nodes = plane.GetComponentsInChildren<Transform>(true);
-            return new[] { "Canopy_18", "PortWingtip_41", "StarWingtip_74" }
-                .Select(name => nodes.Single(node => node.name == name).localRotation).ToArray();
+            return CosmeticParts.Select(name => nodes.Single(node => node.name == name).localRotation).ToArray();
+        }
+
+        private static float CosmeticDelta(Quaternion[] before, Quaternion[] after, int part)
+        {
+            if (CosmeticParts[part] == "PortElevon_52" || CosmeticParts[part] == "StarElevon_49")
+                return Vector3.Angle(before[part] * Vector3.right, after[part] * Vector3.right);
+            return Quaternion.Angle(before[part], after[part]);
         }
 
         private static void RequireSamePose(Quaternion[] before, Quaternion[] after, int part, string check)
         {
-            if (Quaternion.Angle(before[part], after[part]) > 0.2f)
-                throw new InvalidOperationException("Pose unexpectedly changed: " + check);
+            var angle = CosmeticDelta(before, after, part);
+            if (angle > 0.2f)
+                throw new InvalidOperationException($"Pose unexpectedly changed ({CosmeticParts[part]} moved {angle:F2} deg): {check}");
         }
 
         private static void RequirePoseChange(Quaternion[] before, Quaternion[] after, int part, string check)
         {
-            if (Quaternion.Angle(before[part], after[part]) < 2f)
-                throw new InvalidOperationException("Pose did not move far enough: " + check);
+            var angle = CosmeticDelta(before, after, part);
+            if (angle < 2f)
+                throw new InvalidOperationException($"Pose did not move far enough ({CosmeticParts[part]} moved {angle:F2} deg): {check}");
         }
 
         private IEnumerable<object> RecoverAndRespawn(Aircraft plane, Player player, Airbase airbase, AircraftDefinition definition)

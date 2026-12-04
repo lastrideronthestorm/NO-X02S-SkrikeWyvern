@@ -73,6 +73,25 @@ Physical F7/F8 input, custom remapping, and visual inspection of the parked cano
 
 A separate parent retest verified the patched bundle and companion hashes, then reran the parked checks before taxi in stock Free Flight. The Wyvern passed both reversals and menu gates, crossed the prior wheel-failure segment, took off at 100.0 m/s, completed both gear locks, touched down at 64.4 m/s, and respawned with default cosmetic poses. The probe exited with code 0. Its log is `FirstFlight/independent-cosmetics-20261204-091958/client-20261204-091959-069.log` under the private toolchain directory.
 
+## Full wing-fold animation candidate
+
+The `WyvernWingtips` clip (frames 0–50 of `Take 001`, 2.083 s, 80 curves across 20 pivots) now includes all variable-geometry parts alongside the wingtips and winglet slot lips:
+
+- Leading-edge wingtip bay doors (`PortLeadingEdgeTop_36`, `PortLeadingEdgeBtm_37`, `StarLeadingEdgeTop_64`, `StarLeadingEdgeBtm_65`): open ±15° during frames 0–10, stay open while the wingtips sweep (frames 10–40), and close flush at frames 40–50.
+- Folding canard tips (`PortCanardTip_54`, `StarCanardTip_57`): transition between 0° (folded) and ±30° (spread) during frames 15–30.
+- Folding V-tail stabilizers (`PortElevon_52`, `StarElevon_49`): transition between 0° (folded) and ±45° V-tail (spread) during frames 15–30, composed at runtime with live stock `elevatorHinge_L`/`elevatorHinge_R` deflections.
+- Intake pressure relief doors (`PortPressureReliefDoor_77`, `StarPressureReliefDoor_79`): transition during frames 0–15 and sit flush in the default spread pose.
+
+- Landing-gear contact alignment: `castPoint.y` is set to `bounds.min.y + suspensionTravel` for all three gears and `spawnOffset.y` is computed from the leveled tire contact height (`2.254 m`), eliminating the floating gap in the aircraft selection preview and on the ground.
+
+The private build and evidence are in `%TEMP%\NO-X02S-toolchain-26327221\FirstFlight\wing-fold-gear-contact`:
+
+- `X-02S Strike Wyvern_0.1.0.nobp` — `61D7EF2A8E03D92695463D5388C43E8B6B68FB54E0778665C3D3BA0E484C3F56`
+- `WyvernFlight.dll` — `D8B1248D766955415B910DFD4608E1F085BF3ED50445D0376C09FD3B7BED83A2`
+- `WyvernSinglePlayerProbe.dll` — `E77030214F51C30A4741B5D75346CC4A56423673F721DA0DB7D3DEE188073BB4`
+
+`client-20261204-134608-756.log` and `probe-20261204-134608-756-aircraft-selection.png` verify Maris `airbase_city` selection and flush tire contact in the menu preview. `client-20261204-134701-806.log` (exit code 0) verifies 658/658 patches, Blueprinter Ready, parked endpoints, mid-fold leading-edge bay door opening and endpoint closing, canard/V-tail/intake door travel, mid-transition reversals, menu/map/rolling/airborne rejection, taxi, takeoff, in-air gear cycle, landing at Agrapol, and respawn from unit 135 to 137 with default poses restored.
+
 ## Independent first-flight retest
 
 `FirstFlight/first-flight-retest-20261204-091409` contains the exact same bundle, companion, and probe with `SHA256SUMS.txt`. The fresh client applied 658/658 patches, registered the Wyvern, applied its ops, and reached `Ready`. Local evidence: `FirstFlight/first-flight-retest-20261204-091409/client-20261204-091409-610.log`.

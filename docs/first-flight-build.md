@@ -1,5 +1,11 @@
 # Build and test the X-02S locally
 
+## Maris aircraft selection
+
+The Wyvern is registered in both `revetment1` and `hangar_med`. The original revetment-only registration worked on the automated route from `airstrip_city2`, but the BDF Maris menu used `airbase_city`, where the available medium hangars had no Wyvern entry. The fixed candidate passed the stock aircraft menu's availability check at `airbase_city`. The standard flight probe still defaults to `airstrip_city2` for its established taxi and takeoff route.
+
+To repeat the menu check, set `X02S_PROBE_BASE=airbase_city` and `X02S_PROBE_MENU_ONLY=1` for a run of `Test-FirstFlight.ps1 -AutomatedFlight`. Look for `Stock aircraft selection verified` in the client log. Clear those overrides before running the flight or cosmetic probe.
+
 Use Nuclear Option `0.34.6` on Steam build `26327221`, Unity `2022.3.62f2`, Blueprinter editor revision `e441cd74993fbeb87d2ec336a9bde8d788f1758e`, Blueprinter runtime `2.1.2`, and BepInEx `5.4.23.6` x64. The build script adds glTFast `6.15.1` to the private authoring project if needed.
 
 Prepare a private Blueprinter project using the matching game assemblies and AssetRipper export. Import TextMesh Pro Essentials and use Blueprinter to build `_donotship` and refresh its stock reference index. The verified machine already has these files in `%TEMP%\NO-X02S-toolchain-26327221\Blueprinter-Editor`. The staged model is in the neighboring `WyvernInput` folder. [Blueprinter setup guide](https://github.com/nikkorap/NOBlueprinter-Editor/blob/e441cd74993fbeb87d2ec336a9bde8d788f1758e/GUIDE.md)

@@ -22,7 +22,7 @@ $loaderLog = Join-Path $Output "bepinex-$runName.log"
 if ($StartupOnly -and ($AutomatedFlight -or $Cosmetics)) { throw 'Choose either -StartupOnly or a flight probe.' }
 if ($Cosmetics) {
     $AutomatedFlight = $true
-    foreach ($override in @('X02S_PROBE_AIRCRAFT', 'X02S_PROBE_SPAWN_ONLY', 'X02S_PROBE_RESPAWN_ONLY')) {
+    foreach ($override in @('X02S_PROBE_AIRCRAFT', 'X02S_PROBE_SPAWN_ONLY', 'X02S_PROBE_RESPAWN_ONLY', 'X02S_PROBE_MENU_ONLY')) {
         if ([Environment]::GetEnvironmentVariable($override)) {
             throw "Clear $override before using -Cosmetics."
         }
@@ -96,7 +96,9 @@ try {
             if ((Get-Date) -ge $probeDeadline) { throw "The single-player probe timed out. See $clientLog" }
         }
         Select-String -LiteralPath $clientLog -Pattern 'X-02S single-player test|X-02S Wyvern flight visuals' | ForEach-Object Line
-        $result = if ($env:X02S_PROBE_SPAWN_ONLY) { 'Spawn state:' } else { 'Respawn verified:' }
+        $result = if ($env:X02S_PROBE_MENU_ONLY) { 'Stock aircraft selection verified:' }
+            elseif ($env:X02S_PROBE_SPAWN_ONLY) { 'Spawn state:' }
+            else { 'Respawn verified:' }
         if ($client.ExitCode -ne 0 -or !(Select-String -LiteralPath $clientLog -SimpleMatch $result -Quiet)) {
             throw "The single-player probe failed. See $clientLog"
         }

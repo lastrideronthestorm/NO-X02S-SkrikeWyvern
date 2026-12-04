@@ -10,8 +10,8 @@ namespace Wyvern
 
         internal static readonly SurfaceBinding[] Surfaces =
         {
-            new SurfaceBinding("elevatorHinge_L", "PortElevon_52"),
-            new SurfaceBinding("elevatorHinge_R", "StarElevon_49"),
+            new SurfaceBinding("elevatorHinge_L", "PortElevon_52", true),
+            new SurfaceBinding("elevatorHinge_R", "StarElevon_49", true),
             new SurfaceBinding("aileron_hinge_L", "PortFlapSub_32"),
             new SurfaceBinding("aileron_hinge_R", "StarFlapSub_60"),
             new SurfaceBinding("flap_hinge_L1", "PortFlapMain_34"),
@@ -22,11 +22,13 @@ namespace Wyvern
         {
             internal readonly string FlightHinge;
             internal readonly string ModelPivot;
+            internal readonly bool ComposesWithWings;
 
-            internal SurfaceBinding(string flightHinge, string modelPivot)
+            internal SurfaceBinding(string flightHinge, string modelPivot, bool composesWithWings = false)
             {
                 FlightHinge = flightHinge;
                 ModelPivot = modelPivot;
+                ComposesWithWings = composesWithWings;
             }
         }
     }
