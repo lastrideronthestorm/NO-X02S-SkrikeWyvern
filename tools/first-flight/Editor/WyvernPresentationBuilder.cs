@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
@@ -130,6 +131,21 @@ public static partial class WyvernFirstFlight
         var strobeRenderer = AddPresentationSurface(strobe, strobeLens.GetComponent<MeshFilter>().sharedMesh,
             PresentationMaterial("WyvernStrobe", Color.white, new Color(4.0f, 4.0f, 4.0f)));
         strobeRenderer.enabled = false;
+
+        var slimeMaterial = PresentationMaterial("WyvernSlimeLight", new Color(0.18f, 0.24f, 0.17f),
+            new Color(0.55f, 1.35f, 0.45f));
+        var slimeCount = 0;
+        foreach (var node in model)
+        {
+            if (node.name.IndexOf("SlimeLight_mat_sevtf_glow", StringComparison.OrdinalIgnoreCase) < 0)
+                continue;
+            var renderer = node.GetComponent<MeshRenderer>();
+            if (renderer == null)
+                continue;
+            renderer.sharedMaterial = slimeMaterial;
+            slimeCount++;
+        }
+        Debug.Log($"[Wyvern fit] Bound {slimeCount} formation slime light strips to URP Lit emission.");
 
         var seat = FindNode(model, "pasted__pasted__acesSeat1_21");
         var seatBounds = BoundsOf(seat.GetComponentsInChildren<MeshRenderer>(true));

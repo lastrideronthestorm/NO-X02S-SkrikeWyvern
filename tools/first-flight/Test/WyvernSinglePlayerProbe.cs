@@ -167,6 +167,7 @@ namespace Wyvern
             }
 
             var weaponsOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_WEAPONS"));
+            var damageAndLivery = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_DAMAGE_AND_LIVERY"));
             var airborneLoadout = Environment.GetEnvironmentVariable("X02S_PROBE_AIRBORNE_LOADOUT");
             var checkPresentation = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_PRESENTATION"));
             if (!string.IsNullOrEmpty(airborneLoadout) && airborneLoadout != "EML" && airborneLoadout != "stock")
@@ -261,6 +262,12 @@ namespace Wyvern
             if (weaponsOnly)
             {
                 foreach (var step in CheckWeaponsAndRailgun(plane))
+                    yield return step;
+                yield break;
+            }
+            if (damageAndLivery)
+            {
+                foreach (var step in CheckDamageAndLivery(plane))
                     yield return step;
                 yield break;
             }
@@ -777,6 +784,80 @@ namespace Wyvern
                 Logger.LogInfo($"{label} airborne release: ammo {ammo}->{station.Ammo}, door={maxDoor:F1}°, recoil={recoilAfter:F2}, own-aircraft health intact.");
             }
             Logger.LogInfo($"Airborne loadout verified: {mode}.");
+        }
+
+        private IEnumerable<object> CheckDamageAndLivery(Aircraft plane)
+        {
+            var slimeRenderers = plane.GetComponentsInChildren<Transform>(true)
+                .Where(node => node.name.IndexOf("SlimeLight_mat_sevtf_glow", StringComparison.OrdinalIgnoreCase) >= 0)
+                .Select(node => node.GetComponent<Renderer>())
+                .Where(renderer => renderer != null).ToArray();
+            if (slimeRenderers.Length != 5)
+                throw new InvalidOperationException($"Expected 5 formation slime light renderers, found {slimeRenderers.Length}.");
+
+            var bodyRenderer = FindNode(plane, "MainBody_mat_Wyvern_ext1_0").GetComponent<Renderer>();
+            var block = new MaterialPropertyBlock();
+            CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+            chaseCapture = new Vector3(11f, 3.5f, -12f);
+
+            plane.NetworkLiveryKey = new LiveryKey(2);
+            yield return null;
+            yield return null;
+            bodyRenderer.GetPropertyBlock(block);
+            var tinted = block.GetColor("baseColorFactor");
+            if (tinted.r > 0.6f || tinted.r < 0.2f)
+                throw new InvalidOperationException($"Night-ops livery tint did not apply: baseColorFactor={tinted}.");
+            Capture("livery-night-ops");
+            yield return new WaitForEndOfFrame();
+
+            plane.NetworkLiveryKey = new LiveryKey(0);
+            yield return null;
+            yield return null;
+            bodyRenderer.GetPropertyBlock(block);
+            var restored = block.GetColor("baseColorFactor");
+            if (restored.r < 0.95f)
+                throw new InvalidOperationException($"Default livery tint did not restore: baseColorFactor={restored}.");
+
+            var status = plane.cockpit.GetComponentsInChildren<Transform>(true)
+                .Single(node => node.name == Bindings.StatusReadout).GetComponent<TextMesh>();
+            if (!status.text.Contains("NOMINAL"))
+                throw new InvalidOperationException($"Expected NOMINAL MFD status before damage, got: {status.text}");
+
+            var portWingGroup = FindNode(plane, "PortWingGroup_47").gameObject;
+            var starElevonGroup = FindNode(plane, "StarElevonROT_50").gameObject;
+            var canopyGroup = FindNode(plane, "Canopy_18").gameObject;
+            if (!portWingGroup.activeInHierarchy || !starElevonGroup.activeInHierarchy || !canopyGroup.activeInHierarchy)
+                throw new InvalidOperationException("Visual groups were unexpectedly hidden before damage.");
+
+            var parts = plane.partLookup.Where(part => part != null).ToArray();
+            var wingtipL = parts.Single(part => part.name == "wingtip_L");
+            var elevatorR = parts.Single(part => part.name == "elevator_R");
+            wingtipL.Detach(Vector3.zero, Vector3.zero);
+            elevatorR.Detach(Vector3.zero, Vector3.zero);
+            yield return new WaitForSeconds(0.25f);
+
+            if (portWingGroup.activeInHierarchy || starElevonGroup.activeInHierarchy)
+                throw new InvalidOperationException($"Detached visual groups did not hide: PortWingGroup={portWingGroup.activeInHierarchy}, StarElevonROT={starElevonGroup.activeInHierarchy}.");
+            if (status.text.Contains("NOMINAL") || (!status.text.Contains("WING DMG") && !status.text.Contains("TAIL DMG")))
+                throw new InvalidOperationException($"MFD status did not report combat damage: {status.text}");
+            Capture("battle-damage");
+            yield return new WaitForEndOfFrame();
+
+            var pilot = plane.pilots[0];
+            plane.StartEjectionSequence();
+            var deadline = Time.realtimeSinceStartup + 8f;
+            while (!pilot.ejected && canopyGroup.activeInHierarchy)
+            {
+                CheckDeadline(deadline, "Ejection did not complete during canopy jettison check.");
+                yield return null;
+            }
+            yield return new WaitForSeconds(0.2f);
+            if (canopyGroup.activeInHierarchy)
+                throw new InvalidOperationException("Canopy_18 remained visible after canopy jettison / ejection.");
+            Capture("canopy-jettison");
+            yield return new WaitForEndOfFrame();
+            chaseCapture = Vector3.zero;
+            Logger.LogInfo($"Damage and livery verified: slime lights={slimeRenderers.Length}, night-ops tint={tinted.r:F2}, detached PortWingGroup_47 & StarElevonROT_50, MFD status updated, canopy jettisoned.");
         }
 
         private IEnumerable<object> CheckWeaponsAndRailgun(Aircraft plane)

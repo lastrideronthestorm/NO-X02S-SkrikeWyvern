@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Wyvern
 {
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.7.0")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.8.0")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -34,6 +34,20 @@ namespace Wyvern
             harmony.Patch(AccessTools.DeclaredMethod(typeof(Aircraft), "SpawnEjectingPilot"),
                 prefix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(AlignEjectionOrigin)),
                 finalizer: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(RestoreEjectionOrigin)));
+            var jettison = AccessTools.DeclaredMethod(typeof(Aircraft), "UserCode_RpcJettisonCanopy_1196305304")
+                ?? AccessTools.DeclaredMethod(typeof(Aircraft), "RpcJettisonCanopy");
+            if (jettison != null)
+            {
+                harmony.Patch(jettison,
+                    postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnCanopyJettison)));
+            }
+        }
+
+        private static void OnCanopyJettison(Aircraft __instance)
+        {
+            if (__instance == null || __instance.definition?.jsonKey != Bindings.AircraftId)
+                return;
+            __instance.GetComponent<WyvernMotion>()?.OnCanopyJettisoned();
         }
 
         private static void AlignEjectionOrigin(Aircraft __instance, int __0, out (Transform Pilot, Vector3 Position) __state)
@@ -126,6 +140,7 @@ namespace Wyvern
         private Wheel[] wheels;
         private Turbojet[] engines;
         private WyvernPresentation presentation;
+        private WyvernDamageVisuals damageVisuals;
         private BayDoor[] ventralBayDoors;
         private BayDoor[] sideBayDoors;
         private TailHook tailHook;
@@ -186,6 +201,7 @@ namespace Wyvern
                 Find(model, binding.ModelPivot), binding.ComposesWithWings && wingtips != null)).ToArray();
             engines = owner.GetComponentsInChildren<Turbojet>(true);
             presentation = WyvernPresentation.Bind(owner, allNodes, engines);
+            damageVisuals = WyvernDamageVisuals.Bind(owner, model);
             wingAeroParts = owner.GetComponentsInChildren<AeroPart>(true)
                 .Where(part => part.name == "wing1_L" || part.name == "wing1_R").ToArray();
             baseWingDrag = wingAeroParts.Select(part => PartDragArea(part)).ToArray();
@@ -248,7 +264,9 @@ namespace Wyvern
             UpdateHook();
             UpdateWeapons();
             UpdateCosmetics();
-            presentation?.Update(wingtips == null ? 1f : wingtips.Position);
+            damageVisuals?.Update();
+            presentation?.Update(wingtips == null ? 1f : wingtips.Position,
+                Mathf.Max(0f, lastHookAmount), damageVisuals);
             var largestDeflection = 0f;
             foreach (var surface in surfaces)
                 largestDeflection = Mathf.Max(largestDeflection, surface.Update());
@@ -449,6 +467,8 @@ namespace Wyvern
             if (wingAeroParts != null)
                 ApplyFoldAeroAndStealth();
         }
+
+        internal void OnCanopyJettisoned() => damageVisuals?.HideCanopy();
 
         internal bool TryToggleCosmetic(bool isCanopy)
         {

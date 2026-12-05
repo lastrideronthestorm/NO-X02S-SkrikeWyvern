@@ -1,0 +1,161 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using HarmonyLib;
+using UnityEngine;
+
+namespace Wyvern
+{
+    internal sealed class WyvernDamageVisuals
+    {
+        private static readonly AccessTools.FieldRef<UnitPart, bool> PartDetached =
+            AccessTools.FieldRefAccess<UnitPart, bool>("detachedFromUnit");
+
+        private static readonly (string PartName, string[] VisualGroups, string Caution)[] PartMappings =
+        {
+            ("wingtip_L", new[] { "PortWingGroup_47" }, "WING DMG"),
+            ("wing2_L", new[] { "PortWingGroup_47" }, "WING DMG"),
+            ("wing1_L", new[] { "PortMainFlapGroup_35", "PortSubFlapGroup_33", "PortLeadingEdgeGroup_38", "PortWingGroup_47" }, "WING DMG"),
+            ("wingtip_R", new[] { "StarWingGroup_75" }, "WING DMG"),
+            ("wing2_R", new[] { "StarWingGroup_75" }, "WING DMG"),
+            ("wing1_R", new[] { "StarMainFlapGroup_63", "StarSubFlapGroup_61", "StarLeadingEdgeGroup_66", "StarWingGroup_75" }, "WING DMG"),
+            ("wingRoot_L", new[] { "PortCanardGroup_55" }, "CANARD DMG"),
+            ("wingRoot_R", new[] { "StarCanardGroup_58" }, "CANARD DMG"),
+            ("elevator_L", new[] { "PortElevonROT_53" }, "TAIL DMG"),
+            ("elevator_R", new[] { "StarElevonROT_50" }, "TAIL DMG"),
+            ("nozzle_L", new[] { "PortEngineGroup_139" }, "ENG L DMG"),
+            ("nozzle_R", new[] { "StarEngineGroup_191" }, "ENG R DMG"),
+        };
+
+        private static readonly (string GearName, string VisualGroup)[] GearMappings =
+        {
+            ("gear_F_sprung", "NoseGearMain_214"),
+            ("gear_L_sprung", "PortGearMain_232"),
+            ("gear_R_sprung", "StarGearMain_222"),
+        };
+
+        private readonly Aircraft aircraft;
+        private readonly PartBinding[] partBindings;
+        private readonly GameObject canopyGroup;
+        private bool canopyHidden;
+        private bool gearBroken;
+
+        private WyvernDamageVisuals(Aircraft aircraft, PartBinding[] partBindings, GameObject canopyGroup)
+        {
+            this.aircraft = aircraft;
+            this.partBindings = partBindings;
+            this.canopyGroup = canopyGroup;
+        }
+
+        internal static WyvernDamageVisuals Bind(Aircraft owner, Transform[] visualNodes)
+        {
+            GameObject FindGroup(string name) =>
+                visualNodes.FirstOrDefault(node => node.name == name)?.gameObject;
+
+            var parts = owner.GetComponentsInChildren<UnitPart>(true);
+            var bindings = new List<PartBinding>();
+            foreach (var mapping in PartMappings)
+            {
+                var part = parts.FirstOrDefault(candidate => candidate.name == mapping.PartName);
+                if (part == null)
+                    continue;
+                var groups = mapping.VisualGroups.Select(FindGroup).Where(group => group != null).ToArray();
+                if (groups.Length == 0)
+                    continue;
+                var binding = new PartBinding(part, groups, mapping.Caution);
+                part.onPartDetached += _ => binding.Hide();
+                bindings.Add(binding);
+            }
+
+            var damage = new WyvernDamageVisuals(owner, bindings.ToArray(), FindGroup("Canopy_18"));
+            var gears = owner.GetComponentsInChildren<LandingGear>(true);
+            foreach (var mapping in GearMappings)
+            {
+                var gear = gears.FirstOrDefault(candidate => candidate.name == mapping.GearName);
+                var group = FindGroup(mapping.VisualGroup);
+                if (gear == null || group == null)
+                    continue;
+                gear.onGearBreak += _ =>
+                {
+                    if (group != null)
+                        group.SetActive(false);
+                    damage.gearBroken = true;
+                };
+            }
+            owner.onEject += damage.HideCanopy;
+            return damage;
+        }
+
+        internal void HideCanopy()
+        {
+            if (canopyHidden || canopyGroup == null)
+                return;
+            canopyHidden = true;
+            canopyGroup.SetActive(false);
+        }
+
+        internal void Update()
+        {
+            if (!canopyHidden && (aircraft.HasEjected() ||
+                aircraft.pilots.Any(pilot => pilot != null && pilot.ejected)))
+            {
+                HideCanopy();
+            }
+
+            for (var index = 0; index < partBindings.Length; index++)
+            {
+                var binding = partBindings[index];
+                if (!binding.Hidden && (binding.Part == null || PartDetached(binding.Part)))
+                    binding.Hide();
+            }
+        }
+
+        internal string GetCaution(bool leftEngineOperable, bool rightEngineOperable)
+        {
+            if (canopyHidden)
+                return "EJECTED";
+            if (!leftEngineOperable && !rightEngineOperable)
+                return "DUAL ENG";
+            if (!leftEngineOperable)
+                return "ENG L FAIL";
+            if (!rightEngineOperable)
+                return "ENG R FAIL";
+            for (var index = 0; index < partBindings.Length; index++)
+            {
+                if (partBindings[index].Hidden)
+                    return partBindings[index].Caution;
+            }
+            if (gearBroken)
+                return "GEAR DMG";
+            return "NOMINAL";
+        }
+
+        private sealed class PartBinding
+        {
+            internal readonly UnitPart Part;
+            internal readonly string Caution;
+            private readonly GameObject[] groups;
+
+            internal PartBinding(UnitPart part, GameObject[] groups, string caution)
+            {
+                Part = part;
+                this.groups = groups;
+                Caution = caution;
+            }
+
+            internal bool Hidden { get; private set; }
+
+            internal void Hide()
+            {
+                if (Hidden)
+                    return;
+                Hidden = true;
+                for (var index = 0; index < groups.Length; index++)
+                {
+                    if (groups[index] != null)
+                        groups[index].SetActive(false);
+                }
+            }
+        }
+    }
+}
