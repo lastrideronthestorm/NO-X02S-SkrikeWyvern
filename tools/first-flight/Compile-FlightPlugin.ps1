@@ -11,7 +11,7 @@ $bepinex = Join-Path $Game 'BepInEx/core'
 $editorData = Join-Path (Split-Path -Parent $Unity) 'Data'
 $references = @('mscorlib.dll', 'System.dll', 'System.Core.dll', 'netstandard.dll', 'Assembly-CSharp.dll',
     'Mirage.dll', 'UnityEngine.dll', 'UnityEngine.CoreModule.dll', 'UnityEngine.AnimationModule.dll',
-    'UnityEngine.PhysicsModule.dll', 'UnityEngine.TextRenderingModule.dll') | ForEach-Object { '/reference:' + (Join-Path $managed $_) }
+    'UnityEngine.PhysicsModule.dll', 'UnityEngine.TextRenderingModule.dll', 'UnityEngine.ImageConversionModule.dll') | ForEach-Object { '/reference:' + (Join-Path $managed $_) }
 $references += @('BepInEx.dll', '0Harmony.dll') | ForEach-Object { '/reference:' + (Join-Path $bepinex $_) }
 $bindings = Join-Path $PSScriptRoot 'WyvernBindings.cs'
 

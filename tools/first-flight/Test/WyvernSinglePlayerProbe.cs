@@ -796,9 +796,22 @@ namespace Wyvern
                 throw new InvalidOperationException($"Expected 5 formation slime light renderers, found {slimeRenderers.Length}.");
 
             var bodyRenderer = FindNode(plane, "MainBody_mat_Wyvern_ext1_0").GetComponent<Renderer>();
+            var elevonRenderer = FindNode(plane, "PortElevon_mat_Wyvern_ext2_0").GetComponent<Renderer>();
             var block = new MaterialPropertyBlock();
             CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
             chaseCapture = new Vector3(11f, 3.5f, -12f);
+
+            plane.NetworkLiveryKey = new LiveryKey(1);
+            yield return null;
+            yield return null;
+            bodyRenderer.GetPropertyBlock(block);
+            var customExt1 = block.GetTexture("baseColorTexture");
+            elevonRenderer.GetPropertyBlock(block);
+            var customExt2 = block.GetTexture("baseColorTexture");
+            if (customExt1 == null || customExt2 == null)
+                throw new InvalidOperationException($"Custom test livery textures did not bind on slot 1: ext1={customExt1}, ext2={customExt2}.");
+            Capture("livery-test-prototype");
+            yield return new WaitForEndOfFrame();
 
             plane.NetworkLiveryKey = new LiveryKey(2);
             yield return null;
@@ -815,8 +828,8 @@ namespace Wyvern
             yield return null;
             bodyRenderer.GetPropertyBlock(block);
             var restored = block.GetColor("baseColorFactor");
-            if (restored.r < 0.95f)
-                throw new InvalidOperationException($"Default livery tint did not restore: baseColorFactor={restored}.");
+            if (restored.r < 0.95f || block.GetTexture("baseColorTexture") != null)
+                throw new InvalidOperationException($"Default livery did not restore cleanly: baseColorFactor={restored}, customTex={block.GetTexture("baseColorTexture")}.");
 
             var status = plane.cockpit.GetComponentsInChildren<Transform>(true)
                 .Single(node => node.name == Bindings.StatusReadout).GetComponent<TextMesh>();

@@ -17,6 +17,7 @@ namespace Wyvern
             AccessTools.FieldRefAccess<NavLights, bool>("isOn");
         private static readonly int EmissiveColor = Shader.PropertyToID("_EmissionColor");
         private static readonly int BaseColorFactor = Shader.PropertyToID("baseColorFactor");
+        private static readonly int BaseColorTexture = Shader.PropertyToID("baseColorTexture");
         private static readonly Color SlimeOn = new Color(0.55f, 1.35f, 0.45f);
         private static readonly Color[] LiveryTints =
         {
@@ -34,7 +35,7 @@ namespace Wyvern
         private readonly NavLights navLights;
         private readonly Renderer strobe;
         private readonly Renderer[] slimeLights;
-        private readonly Renderer[] liveryRenderers;
+        private readonly LiveryTarget[] liveryTargets;
         private readonly MaterialPropertyBlock slimeBlock = new MaterialPropertyBlock();
         private readonly MaterialPropertyBlock liveryBlock = new MaterialPropertyBlock();
         private bool? lastSlimeOn;
@@ -42,7 +43,7 @@ namespace Wyvern
         private float nextReadout;
 
         private WyvernPresentation(Aircraft aircraft, Burner left, Burner right, TextMesh flight, TextMesh status,
-            NavLights navLights, Renderer strobe, Renderer[] slimeLights, Renderer[] liveryRenderers)
+            NavLights navLights, Renderer strobe, Renderer[] slimeLights, LiveryTarget[] liveryTargets)
         {
             this.aircraft = aircraft;
             this.left = left;
@@ -52,7 +53,7 @@ namespace Wyvern
             this.navLights = navLights;
             this.strobe = strobe;
             this.slimeLights = slimeLights;
-            this.liveryRenderers = liveryRenderers;
+            this.liveryTargets = liveryTargets;
         }
 
         internal static WyvernPresentation Bind(Aircraft owner, Transform[] nodes, Turbojet[] engines)
@@ -77,17 +78,18 @@ namespace Wyvern
                 .Where(node => node.name.IndexOf("SlimeLight_mat_sevtf_glow", StringComparison.OrdinalIgnoreCase) >= 0)
                 .Select(node => node.GetComponent<Renderer>())
                 .Where(renderer => renderer != null).ToArray();
-            var liveryRenderers = nodes
+            var liveryTargets = nodes
                 .Select(node => node.GetComponent<MeshRenderer>())
-                .Where(renderer => renderer != null && renderer.sharedMaterial != null &&
-                    (renderer.sharedMaterial.name.StartsWith("mat_Wyvern_ext1", StringComparison.Ordinal) ||
-                     renderer.sharedMaterial.name.StartsWith("mat_Wyvern_ext2", StringComparison.Ordinal)))
+                .Where(renderer => renderer != null && renderer.sharedMaterial != null)
+                .Select(renderer => new { Renderer = renderer, Slot = ClassifyLiverySlot(renderer.sharedMaterial.name) })
+                .Where(entry => entry.Slot.HasValue)
+                .Select(entry => new LiveryTarget(entry.Renderer, entry.Slot.Value))
                 .ToArray();
 
             return new WyvernPresentation(owner, BindBurner("L"), BindBurner("R"),
                 CreateReadout(board.Find(Bindings.FlightReadout)), CreateReadout(board.Find(Bindings.StatusReadout)),
                 owner.GetComponentInChildren<NavLights>(true), Find(Bindings.Strobe)?.GetComponent<Renderer>(),
-                slimeLights, liveryRenderers);
+                slimeLights, liveryTargets);
         }
 
         internal void Update(float wingPosition, float hookAmount, WyvernDamageVisuals damage)
@@ -128,18 +130,72 @@ namespace Wyvern
 
         private void UpdateLivery()
         {
-            if (liveryRenderers == null || liveryRenderers.Length == 0)
+            if (liveryTargets == null || liveryTargets.Length == 0)
                 return;
             var index = Mathf.Max(0, aircraft.NetworkLiveryKey.Index);
             if (index == lastLiveryIndex)
                 return;
             lastLiveryIndex = index;
-            var tint = LiveryTints[index % LiveryTints.Length];
-            liveryBlock.SetColor(BaseColorFactor, tint);
-            for (var i = 0; i < liveryRenderers.Length; i++)
+
+            if (WyvernLiveryLoader.TryGetPack(index, out var pack))
             {
-                if (liveryRenderers[i] != null)
-                    liveryRenderers[i].SetPropertyBlock(liveryBlock);
+                for (var i = 0; i < liveryTargets.Length; i++)
+                {
+                    var target = liveryTargets[i];
+                    if (target.Renderer == null)
+                        continue;
+                    var tex = pack.TextureFor(target.Slot);
+                    var tint = pack.TintFor(target.Slot);
+                    liveryBlock.Clear();
+                    if (tex != null)
+                        liveryBlock.SetTexture(BaseColorTexture, tex);
+                    liveryBlock.SetColor(BaseColorFactor, tint);
+                    target.Renderer.SetPropertyBlock(liveryBlock);
+                }
+                return;
+            }
+
+            var presetTint = LiveryTints[index % LiveryTints.Length];
+            for (var i = 0; i < liveryTargets.Length; i++)
+            {
+                var target = liveryTargets[i];
+                if (target.Renderer == null)
+                    continue;
+                if (target.Slot == WyvernMaterialSlot.Ext1 || target.Slot == WyvernMaterialSlot.Ext2)
+                {
+                    liveryBlock.Clear();
+                    liveryBlock.SetColor(BaseColorFactor, presetTint);
+                    target.Renderer.SetPropertyBlock(liveryBlock);
+                }
+                else
+                {
+                    target.Renderer.SetPropertyBlock(null);
+                }
+            }
+        }
+
+        private static WyvernMaterialSlot? ClassifyLiverySlot(string materialName)
+        {
+            if (materialName.StartsWith("mat_Wyvern_ext1", StringComparison.Ordinal))
+                return WyvernMaterialSlot.Ext1;
+            if (materialName.StartsWith("mat_Wyvern_ext2", StringComparison.Ordinal))
+                return WyvernMaterialSlot.Ext2;
+            if (materialName.StartsWith("mat_Wyvern_ext3", StringComparison.Ordinal))
+                return WyvernMaterialSlot.Ext3;
+            if (materialName.StartsWith("mat_Wyvern_Engine", StringComparison.Ordinal))
+                return WyvernMaterialSlot.Engine;
+            return null;
+        }
+
+        private readonly struct LiveryTarget
+        {
+            internal readonly Renderer Renderer;
+            internal readonly WyvernMaterialSlot Slot;
+
+            internal LiveryTarget(Renderer renderer, WyvernMaterialSlot slot)
+            {
+                Renderer = renderer;
+                Slot = slot;
             }
         }
 

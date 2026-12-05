@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Destination,
-    [string]$Version = '0.8.0'
+    [string]$Version = '0.9.0'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,6 +30,12 @@ New-Item -ItemType Directory -Force -Path $pluginsDir | Out-Null
 try {
     Copy-Item -LiteralPath $bundle -Destination $pluginsDir
     Copy-Item -LiteralPath $plugin -Destination $pluginsDir
+    $sourceLiveries = Join-Path $Source 'WyvernLiveries'
+    if (Test-Path -LiteralPath $sourceLiveries -PathType Container) {
+        Copy-Item -LiteralPath $sourceLiveries -Destination (Join-Path $pluginsDir 'WyvernLiveries') -Recurse
+    } else {
+        & (Join-Path $PSScriptRoot 'New-TestLivery.ps1') -OutputRoot (Join-Path $pluginsDir 'WyvernLiveries') | Out-Null
+    }
 
     $installText = @"
 X-02S Strike Wyvern for Nuclear Option (Private Test Build v$Version)
@@ -78,10 +84,16 @@ Controls & Features
     * Twin independent ERG-1000 animated nozzles & segmented amber-orange
       afterburner rings, arresting hook, nav/landing/strobe lights, and 5
       formation slime-light strips tied to Nav Lights.
-- Liveries:
+- Liveries (built-in + drop-in custom PNG textures):
     * Select livery index in the stock aircraft customization screen:
-      0 = Sol 1 / Mihaly (Default), 1 = Osea Low-Vis,
+      0 = Sol 1 / Mihaly (Default),
+      1 = X-02S Test Prototype (sample custom PNG livery in
+          BepInEx\plugins\WyvernLiveries\1_Test_Prototype\ with A0..P15 UV
+          calibration grid to serve as a basis for painting new liveries),
       2 = Erusea Naval / Night Ops, 3 = Arid Strike.
+    * To make your own skin without rebuilding Unity, duplicate
+      BepInEx\plugins\WyvernLiveries\1_Test_Prototype\ (see its README.txt),
+      update slotIndex in livery.json, and edit ext1.png / ext2.png / ext3.png.
 - Battle Damage & Ejection:
     * Detached wings, canards, V-tails, nozzles, broken gear struts, and
       jettisoned canopy hide their matching X-02S visual assemblies.

@@ -41,6 +41,7 @@ if ($AutomatedFlight) {
 }
 $installed = @()
 $staged = @()
+$installedDirs = @()
 $client = $null
 $started = Get-Date
 $previousEvidence = $env:X02S_FIRST_FLIGHT_EVIDENCE
@@ -57,6 +58,14 @@ try {
         [IO.File]::Move($pending, $target)
         $installed += $target
         Write-Output "$($file.Name) SHA-256 $expectedHash"
+    }
+    $sourceLiveries = Join-Path $Output 'WyvernLiveries'
+    if (Test-Path -LiteralPath $sourceLiveries -PathType Container) {
+        $targetLiveries = Join-Path $pluginPath 'WyvernLiveries'
+        if (Test-Path -LiteralPath $targetLiveries) { throw "A test livery folder is already installed at $targetLiveries" }
+        Copy-Item -LiteralPath $sourceLiveries -Destination $targetLiveries -Recurse
+        $installedDirs += $targetLiveries
+        Write-Output "Staged custom liveries from $sourceLiveries"
     }
 
     $windowStyle = if ($StartupOnly) { 'Hidden' } else { 'Normal' }
@@ -124,5 +133,8 @@ try {
     }
     foreach ($target in ($installed + $staged)) {
         if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target }
+    }
+    foreach ($dir in $installedDirs) {
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
     }
 }

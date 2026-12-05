@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Wyvern
 {
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.8.0")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.0")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -22,6 +22,7 @@ namespace Wyvern
         private void Awake()
         {
             FlightLog = Logger;
+            WyvernLiveryLoader.Initialize();
             CanopyKey = Config.Bind("Controls", "Canopy", KeyCode.F7,
                 "Toggle the canopy in a parked single-player Wyvern. None disables the binding.");
             WingtipKey = Config.Bind("Controls", "Wingtips", KeyCode.F8,
