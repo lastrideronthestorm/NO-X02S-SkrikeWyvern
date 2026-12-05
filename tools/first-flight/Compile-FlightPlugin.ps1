@@ -11,19 +11,20 @@ $bepinex = Join-Path $Game 'BepInEx/core'
 $editorData = Join-Path (Split-Path -Parent $Unity) 'Data'
 $references = @('mscorlib.dll', 'System.dll', 'System.Core.dll', 'netstandard.dll', 'Assembly-CSharp.dll',
     'Mirage.dll', 'UnityEngine.dll', 'UnityEngine.CoreModule.dll', 'UnityEngine.AnimationModule.dll',
-    'UnityEngine.PhysicsModule.dll') | ForEach-Object { '/reference:' + (Join-Path $managed $_) }
+    'UnityEngine.PhysicsModule.dll', 'UnityEngine.TextRenderingModule.dll') | ForEach-Object { '/reference:' + (Join-Path $managed $_) }
 $references += @('BepInEx.dll', '0Harmony.dll') | ForEach-Object { '/reference:' + (Join-Path $bepinex $_) }
 $bindings = Join-Path $PSScriptRoot 'WyvernBindings.cs'
 
 if ($Probe) {
     $references += '/reference:' + (Join-Path $managed 'UniTask.dll')
     $references += '/reference:' + (Join-Path $managed 'UnityEngine.ScreenCaptureModule.dll')
+    $references += '/reference:' + (Join-Path $managed 'UnityEngine.UIModule.dll')
     $references += '/reference:' + (Join-Path $Game 'BepInEx/plugins/Blueprinter_2.1.2.dll')
     $source = Join-Path $PSScriptRoot 'Test/WyvernSinglePlayerProbe.cs'
     $target = Join-Path $Output 'WyvernSinglePlayerProbe.dll'
 } else {
     $references += '/reference:' + (Join-Path $managed 'Rewired_Core.dll')
-    $source = Join-Path $PSScriptRoot 'Runtime/WyvernFlightPlugin.cs'
+    $source = (Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'Runtime') -Filter '*.cs' -File).FullName
     $target = Join-Path $Output 'WyvernFlight.dll'
 }
 

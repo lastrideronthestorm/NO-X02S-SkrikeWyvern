@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Wyvern
 {
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.6.0")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.7.0")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -31,6 +31,29 @@ namespace Wyvern
             harmony = new Harmony(PluginId);
             harmony.Patch(AccessTools.DeclaredMethod(typeof(Aircraft), "Awake"),
                 postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnAircraftAwake)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Aircraft), "SpawnEjectingPilot"),
+                prefix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(AlignEjectionOrigin)),
+                finalizer: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(RestoreEjectionOrigin)));
+        }
+
+        private static void AlignEjectionOrigin(Aircraft __instance, int __0, out (Transform Pilot, Vector3 Position) __state)
+        {
+            __state = default;
+            if (__0 != 0 || __instance.definition?.jsonKey != Bindings.AircraftId)
+                return;
+            var anchor = __instance.GetComponentsInChildren<Transform>(true)
+                .FirstOrDefault(node => node.name == Bindings.EjectionOrigin);
+            if (anchor == null)
+                return;
+            var pilot = __instance.pilots[__0].transform;
+            __state = (pilot, pilot.localPosition);
+            pilot.position = anchor.position;
+        }
+
+        private static void RestoreEjectionOrigin((Transform Pilot, Vector3 Position) __state)
+        {
+            if (__state.Pilot != null)
+                __state.Pilot.localPosition = __state.Position;
         }
 
         private void OnDestroy()
@@ -102,6 +125,7 @@ namespace Wyvern
         private Surface[] surfaces;
         private Wheel[] wheels;
         private Turbojet[] engines;
+        private WyvernPresentation presentation;
         private BayDoor[] ventralBayDoors;
         private BayDoor[] sideBayDoors;
         private TailHook tailHook;
@@ -161,6 +185,7 @@ namespace Wyvern
             surfaces = Bindings.Surfaces.Select(binding => new Surface(Find(allNodes, binding.FlightHinge),
                 Find(model, binding.ModelPivot), binding.ComposesWithWings && wingtips != null)).ToArray();
             engines = owner.GetComponentsInChildren<Turbojet>(true);
+            presentation = WyvernPresentation.Bind(owner, allNodes, engines);
             wingAeroParts = owner.GetComponentsInChildren<AeroPart>(true)
                 .Where(part => part.name == "wing1_L" || part.name == "wing1_R").ToArray();
             baseWingDrag = wingAeroParts.Select(part => PartDragArea(part)).ToArray();
@@ -223,6 +248,7 @@ namespace Wyvern
             UpdateHook();
             UpdateWeapons();
             UpdateCosmetics();
+            presentation?.Update(wingtips == null ? 1f : wingtips.Position);
             var largestDeflection = 0f;
             foreach (var surface in surfaces)
                 largestDeflection = Mathf.Max(largestDeflection, surface.Update());

@@ -86,13 +86,16 @@ public static partial class WyvernFirstFlight
             RemoveStockVisuals(root);
             var visual = AttachVisual(root, clips);
             var visualNodes = visual.GetComponentsInChildren<Transform>(true);
+            // Aircraft dimensions describe the airframe. Exhaust and particle bounds extend beyond it.
+            dimensions = BoundsOf(visual.GetComponentsInChildren<Renderer>(true));
             restPitch = FitLandingGear(root, visualNodes, out spawnHeight);
             FitCockpit(root, visualNodes);
+            FitCockpitBoard(root);
+            FitVisualEffects(root, visualNodes);
             FitAirframeColliders(root);
             TunePropulsionAndFuel(root);
             AttachRailgunOption(root, railgunMount);
             ValidateSurfaceBindings(root, visualNodes);
-            dimensions = BoundsOf(visual.GetComponentsInChildren<Renderer>(true));
             PrefabUtility.SaveAsPrefabAsset(root, PrefabPath, out var saved);
             if (!saved)
                 throw new InvalidOperationException("Could not save the Wyvern aircraft prefab.");
@@ -172,7 +175,7 @@ public static partial class WyvernFirstFlight
         // The systems still use these named renderers and hinges for cockpit, damage, and effects.
         foreach (var filter in root.GetComponentsInChildren<MeshFilter>(true))
         {
-            if (filter.name != "tacScreen")
+            if (filter.name != "tacScreen" && !filter.name.StartsWith("thrustTransform_", StringComparison.Ordinal))
                 filter.sharedMesh = null;
         }
         foreach (var skin in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
@@ -336,6 +339,10 @@ public static partial class WyvernFirstFlight
             gunProps.FindProperty("tracerColor").colorValue = new Color(0.25f, 0.85f, 1f, 1f);
             gunProps.FindProperty("tracerRatio").intValue = 1;
             gunProps.FindProperty("tracerSize").floatValue = 2.5f;
+            // A single source selects Gun.ShotSound's one-shot clip bank instead of its automatic-fire loop.
+            var gunSources = gun.GetComponents<AudioSource>();
+            foreach (var extraSource in gunSources.Skip(1))
+                Object.DestroyImmediate(extraSource);
             gunProps.FindProperty("fireStart").objectReferenceValue = null;
             gunProps.FindProperty("fireSustained").objectReferenceValue = null;
             gunProps.FindProperty("fireEnd").objectReferenceValue = null;
@@ -346,11 +353,14 @@ public static partial class WyvernFirstFlight
                 fireSounds.GetArrayElementAtIndex(index).objectReferenceValue =
                     RequireAsset<AudioClip>($"{Stock}AudioClip/railgun{index + 1}_PLACEHOLDER.ogg");
             }
-            var reloadSource = gunProps.FindProperty("reloadSound").objectReferenceValue as AudioSource;
-            if (reloadSource != null)
-            {
-                reloadSource.clip = RequireAsset<AudioClip>(Stock + "AudioClip/railgun_reload_PLACEHOLDER.ogg");
-            }
+            var reload = new GameObject("EML Reload Audio");
+            reload.transform.SetParent(gun.transform, false);
+            var reloadSource = reload.AddComponent<AudioSource>();
+            EditorUtility.CopySerialized(gunSources[0], reloadSource);
+            reloadSource.clip = RequireAsset<AudioClip>(Stock + "AudioClip/railgun_reload_PLACEHOLDER.ogg");
+            reloadSource.playOnAwake = false;
+            reloadSource.loop = false;
+            gunProps.FindProperty("reloadSound").objectReferenceValue = reloadSource;
             gunProps.FindProperty("impactEffectArmor").objectReferenceValue =
                 RequireAsset<GameObject>(Stock + "GameObject/railgunHit_armor_PLACEHOLDER.prefab");
             gunProps.FindProperty("impactEffectGround").objectReferenceValue =

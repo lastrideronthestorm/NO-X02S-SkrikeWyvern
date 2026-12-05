@@ -15,6 +15,14 @@ namespace Wyvern
         internal const string RailgunClip = "WyvernRailgun";
         internal const string RailgunMountKey = "X02S_EML_Railgun";
         internal const string RailgunShortName = "EML";
+        internal const string CockpitBoard = "WyvernCockpitBoard";
+        internal const string FlightReadout = "WyvernFlightReadout";
+        internal const string StatusReadout = "WyvernStatusReadout";
+        internal const string BurnerRing = "WyvernBurnerRing";
+        internal const string BurnerPlume = "WyvernBurnerPlume";
+        internal const string WingEffectAnchor = "WyvernWingEffect";
+        internal const string EjectionOrigin = "WyvernEjectionOrigin";
+        internal const string Strobe = "WyvernStrobe";
 
         internal static readonly SurfaceBinding[] Surfaces =
         {

@@ -76,6 +76,16 @@ public static partial class WyvernFirstFlight
                     $"cast={cast.position:F3} radius={gear.FindProperty("wheelRadius").floatValue:F3}");
             }
             var stockNodes = reference.GetComponentsInChildren<Transform>(true);
+            foreach (var node in nodes.Where(node => node.name.StartsWith("dash.") ||
+                node.name.EndsWith("NozzleRing_136") || node.name.EndsWith("NozzleRing_188") ||
+                node.name.Contains("StrobeLight") || node.name.Contains("GearLightGlass")))
+            {
+                var bounds = BoundsOf(node.GetComponentsInChildren<Renderer>(true));
+                Debug.Log($"[Wyvern inspect] attachment {node.name} pos={node.position:F3} center={bounds.center:F3} size={bounds.size:F3}");
+            }
+            foreach (var node in stockNodes.Where(node => System.Text.RegularExpressions.Regex.IsMatch(node.name,
+                "jet|exhaust|nozzle|vort|contrail|strobe|light|eject|tacScreen|pilot", System.Text.RegularExpressions.RegexOptions.IgnoreCase)))
+                Debug.Log($"[Wyvern inspect] stock attachment {node.name} parent={node.parent?.name} pos={node.position:F3} rotation={node.rotation.eulerAngles:F1} components={string.Join(",", node.GetComponents<Component>().Where(c => c != null).Select(c => c.GetType().Name))}");
             foreach (var name in new[] { "helmetCamPoint", "cockpit_int", "fuselage_F", "fuselage_R", "nose", "wing1_L", "wing1_R" })
             {
                 var node = FindNode(stockNodes, name);

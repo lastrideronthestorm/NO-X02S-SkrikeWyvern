@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using BepInEx;
@@ -28,6 +29,8 @@ namespace Wyvern
         private static Turbojet[] engines;
         private static Collider[] spawnColliders;
         private static int contactsRemaining;
+        private static Vector2 cockpitLook;
+        private static Vector3 chaseCapture;
         private Harmony harmony;
         private bool testCosmetics;
         private Quaternion[] parkedPose;
@@ -50,6 +53,8 @@ namespace Wyvern
             Patch(typeof(UnitPart), "TakeDamage", nameof(TracePartDamage));
             Patch(typeof(Pilot), "ApplyDamage", nameof(TracePilotDamage));
             Patch(typeof(LandingGear), "BreakWheel", nameof(TraceWheelBreak));
+            Patch(typeof(CameraCockpitState), "UpdateState", nameof(AimCockpitCapture), true);
+            Patch(typeof(CameraChaseState), "UpdateState", nameof(AimChaseCapture), true);
             StartCoroutine(GuardedRun());
         }
 
@@ -102,6 +107,14 @@ namespace Wyvern
             }
 
             var mission = MissionSaveLoad.LoadDefault();
+            var timeOfDay = Environment.GetEnvironmentVariable("X02S_PROBE_TIME_OF_DAY");
+            if (!string.IsNullOrEmpty(timeOfDay))
+            {
+                if (!float.TryParse(timeOfDay, NumberStyles.Float, CultureInfo.InvariantCulture, out var hour) ||
+                    !(hour >= 0f && hour < 24f))
+                    throw new InvalidOperationException("Set X02S_PROBE_TIME_OF_DAY to an hour from 0 to 24.");
+                mission.environment.timeOfDay = hour;
+            }
             MissionManager.SetMission(mission, false);
             NetworkManagerNuclearOption.i.StartHost(new HostOptions(SocketType.Steam, GameState.SinglePlayer, mission.MapKey));
             Logger.LogInfo("Started stock Free Flight through the single-player host.");
@@ -154,7 +167,12 @@ namespace Wyvern
             }
 
             var weaponsOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_WEAPONS"));
-            var spawnLoadout = weaponsOnly ? BuildWeaponsLoadout(definition) : null;
+            var airborneLoadout = Environment.GetEnvironmentVariable("X02S_PROBE_AIRBORNE_LOADOUT");
+            var checkPresentation = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_PRESENTATION"));
+            if (!string.IsNullOrEmpty(airborneLoadout) && airborneLoadout != "EML" && airborneLoadout != "stock")
+                throw new InvalidOperationException("Choose EML or stock for the airborne loadout.");
+            var spawnLoadout = airborneLoadout == "stock" ? BuildWeaponsLoadout(definition, stockBays: true) :
+                weaponsOnly || airborneLoadout == "EML" ? BuildWeaponsLoadout(definition) : null;
             if (player.Aircraft != null)
                 player.Aircraft.ReturnToInventory();
             foreach (var step in Spawn(player, staging.Base, definition, spawnLoadout))
@@ -184,6 +202,52 @@ namespace Wyvern
             Logger.LogInfo("Spawn engines: " + string.Join(", ", engines.Where(engine => engine != null)
                 .Select(engine => engine.name + " damage=" + engine.damageFactor.ToString("F2") + " fire=" + engine.engineFire)));
             Capture("cockpit");
+            yield return new WaitForEndOfFrame();
+            var board = plane.cockpit.GetComponentsInChildren<Transform>(true).FirstOrDefault(node => node.name == Bindings.CockpitBoard);
+            if (board != null)
+            {
+                cockpitLook = new Vector2(32f, 0f);
+                yield return null;
+                Capture("control-board");
+                yield return new WaitForEndOfFrame();
+                yield return null;
+                if (checkPresentation)
+                {
+                    var hud = FindObjectOfType<FlightHud>();
+                    var flightCanvas = hud == null ? null : (Canvas)AccessTools.Field(typeof(FlightHud), "canvas").GetValue(hud);
+                    var canvases = new[] { flightCanvas, GameplayUI.i.gameplayCanvas }
+                        .Where(canvas => canvas != null && canvas.enabled).Distinct().ToArray();
+                    foreach (var canvas in canvases)
+                        canvas.enabled = false;
+                    yield return null;
+                    Capture("control-board-detail");
+                    yield return new WaitForEndOfFrame();
+                    foreach (var canvas in canvases)
+                        canvas.enabled = true;
+                    yield return null;
+                }
+                cockpitLook = Vector2.zero;
+                if (checkPresentation)
+                {
+                    var flight = board.Find(Bindings.FlightReadout).GetComponent<TextMesh>();
+                    var status = board.Find(Bindings.StatusReadout).GetComponent<TextMesh>();
+                    if (flight == null || !flight.text.Contains("RPM") || status == null || !status.text.Contains("DOWN"))
+                        throw new InvalidOperationException("The live cockpit readouts were missing or did not show gear down.");
+                    Logger.LogInfo($"Cockpit fit: camera={plane.transform.InverseTransformPoint(CameraStateManager.i.transform.position):F3}, " +
+                        $"board={plane.transform.InverseTransformPoint(board.position):F3}, text size={flight.GetComponent<Renderer>().bounds.size:F3}.");
+                    cockpitLook = new Vector2(4f, -35f);
+                    yield return null;
+                    Capture("cockpit-left");
+                    yield return new WaitForEndOfFrame();
+                    cockpitLook = new Vector2(4f, 35f);
+                    yield return null;
+                    Capture("cockpit-right");
+                    yield return new WaitForEndOfFrame();
+                    cockpitLook = Vector2.zero;
+                }
+            }
+            else if (checkPresentation)
+                throw new InvalidOperationException("The candidate has no cockpit control board.");
             if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_SPAWN_ONLY")))
             {
                 yield return new WaitForEndOfFrame();
@@ -240,6 +304,12 @@ namespace Wyvern
                 () => plane.radarAlt > 20f && plane.speed > 45f && !OnWheels(wheels)))
                 yield return step;
             Capture("takeoff");
+            if (checkPresentation)
+            {
+                foreach (var step in CheckPresentation(plane, pilot))
+                    yield return step;
+                yield break;
+            }
 
             plane.SetGear(false);
             foreach (var step in WaitForFlight(plane, pilot, "Gear retraction", 12f,
@@ -247,6 +317,12 @@ namespace Wyvern
                 yield return step;
             LogGear(plane, false);
             Capture("gear-up");
+            if (!string.IsNullOrEmpty(airborneLoadout))
+            {
+                foreach (var step in CheckAirborneLoadout(plane, pilot, airborneLoadout))
+                    yield return step;
+                yield break;
+            }
             plane.SetGear(true);
             foreach (var step in WaitForFlight(plane, pilot, "Gear extension", 12f,
                 () => plane.gearState == LandingGear.GearState.LockedExtended && !OnWheels(wheels)))
@@ -508,7 +584,7 @@ namespace Wyvern
             return mount.jsonKey;
         }
 
-        private static Loadout BuildWeaponsLoadout(AircraftDefinition definition)
+        private static Loadout BuildWeaponsLoadout(AircraftDefinition definition, bool stockBays = false)
         {
             var manager = definition.unitPrefab.GetComponentInChildren<WeaponManager>(true);
             var loadout = new Loadout();
@@ -518,10 +594,189 @@ namespace Wyvern
                 if (set.name == "Internal Cannon")
                     chosen = set.weaponOptions.FirstOrDefault(option => option != null);
                 else if (set.name == "Forward Weapon Bay")
-                    chosen = set.weaponOptions.Single(option => option != null && option.jsonKey == Bindings.RailgunMountKey);
+                    chosen = set.weaponOptions.Single(option => option != null &&
+                        option.jsonKey == (stockBays ? "bomb_250_internalx3" : Bindings.RailgunMountKey));
+                else if (stockBays && set.name == "Side Weapon Bays")
+                    chosen = set.weaponOptions.Single(option => option != null && option.jsonKey == "AAM3_single_internal");
                 loadout.weapons.Add(chosen);
             }
             return loadout;
+        }
+
+        private static void AimCockpitCapture(CameraStateManager __0)
+        {
+            if (cockpitLook != Vector2.zero)
+                __0.transform.localRotation = Quaternion.Euler(cockpitLook.x, cockpitLook.y, 0f);
+        }
+
+        private static void AimChaseCapture(CameraStateManager __0)
+        {
+            if (chaseCapture == Vector3.zero || observed == null)
+                return;
+            var aircraft = observed.transform;
+            var position = aircraft.TransformPoint(chaseCapture);
+            var target = aircraft.TransformPoint(new Vector3(0f, 0.5f, -6f));
+            __0.transform.SetPositionAndRotation(position, Quaternion.LookRotation(target - position, aircraft.up));
+        }
+
+        private IEnumerable<object> CheckPresentation(Aircraft plane, Pilot pilot)
+        {
+            var left = FindNode(plane, Bindings.BurnerRing + "L").GetComponent<Renderer>();
+            var right = FindNode(plane, Bindings.BurnerRing + "R").GetComponent<Renderer>();
+            var leftPlume = plane.GetComponentsInChildren<Transform>(true)
+                .FirstOrDefault(node => node.name == Bindings.BurnerPlume + "L")?.GetComponent<Renderer>();
+            var leftEngine = engines.Single(engine => engine.name == "engine_L");
+            var ejectionAnchor = FindNode(plane, Bindings.EjectionOrigin);
+            pilot.SwitchState(pilot.playerState);
+            driven = plane;
+            throttle = 0.82f;
+            brake = 0f;
+            chaseCapture = new Vector3(0f, 1.1f, -19f);
+            var deadline = Time.realtimeSinceStartup + 5f;
+            while (left.enabled || right.enabled)
+            {
+                CheckDeadline(deadline, "Burner rings did not fade below the afterburner threshold.");
+                yield return null;
+            }
+            Capture("dry-power");
+
+            throttle = 1f;
+            deadline = Time.realtimeSinceStartup + 7f;
+            while (!left.enabled || !right.enabled)
+            {
+                CheckDeadline(deadline, "Both burner rings did not ignite at full throttle.");
+                yield return null;
+            }
+            yield return new WaitForSeconds(0.5f);
+            Capture("both-afterburners");
+            yield return new WaitForEndOfFrame();
+            chaseCapture = new Vector3(5.2f, 1.5f, -18f);
+            yield return null;
+            Capture("afterburner-rear-quarter");
+
+            AccessTools.DeclaredMethod(typeof(Turbojet), "KillEngine").Invoke(leftEngine, null);
+            yield return new WaitForSeconds(0.75f);
+            if (left.enabled || !right.enabled || (leftPlume != null && !leftPlume.forceRenderingOff))
+                throw new InvalidOperationException($"Burners after left engine shutdown: left ring={left.enabled}, right ring={right.enabled}, left plume masked={leftPlume?.forceRenderingOff}.");
+            Capture("right-afterburner");
+
+            throttle = 0f;
+            deadline = Time.realtimeSinceStartup + 5f;
+            while (left.enabled || right.enabled)
+            {
+                CheckDeadline(deadline, "The burner rings remained on after the throttle was closed.");
+                yield return null;
+            }
+            Capture("throttle-closed");
+            yield return new WaitForEndOfFrame();
+            chaseCapture = Vector3.zero;
+
+            var seat = ejectionAnchor.GlobalPosition();
+            plane.StartEjectionSequence();
+            deadline = Time.realtimeSinceStartup + 8f;
+            while (!pilot.ejected)
+            {
+                CheckDeadline(deadline, "The stock ejection sequence did not complete.");
+                yield return null;
+            }
+            Capture("ejection");
+            yield return new WaitForEndOfFrame();
+            yield return null;
+            Logger.LogInfo($"Presentation verified: live control board, dry power, two burners, independent engine shutdown, throttle cut, and ejection from fitted seat near {seat}.");
+        }
+
+        private IEnumerable<object> CheckAirborneLoadout(Aircraft plane, Pilot pilot, string mode)
+        {
+            var manager = plane.weaponManager;
+            var stations = plane.weaponStations.Where(station => station.WeaponInfo != null && station.Ammo > 0 &&
+                (mode == "EML" ? station.WeaponInfo.shortName == Bindings.RailgunShortName : !station.WeaponInfo.gun)).ToArray();
+            if (stations.Length != (mode == "EML" ? 1 : 2))
+                throw new InvalidOperationException($"Unexpected stations for {mode}: {string.Join(", ", stations.Select(s => s.WeaponInfo.shortName))}.");
+
+            pilot.SwitchState(pilot.playerState);
+            driven = plane;
+            throttle = 0.85f;
+            brake = 0f;
+            foreach (var station in stations)
+            {
+                var label = station.WeaponInfo.shortName;
+                var sideBay = label == "IRM-S2";
+                var doorNames = mode == "EML" ? new[] { "RailgunPodDoor1_1" } :
+                    sideBay ? new[] { "PortCMDoor_273", "StarCMDoor_271" } : new[] { "BarDoor1_250" };
+                var doors = doorNames.Select(name => FindNode(plane, name)).ToArray();
+                var closed = doors.Select(door => door.localRotation).ToArray();
+                float DoorAngle() => doors.Select((door, index) => Quaternion.Angle(closed[index], door.localRotation)).Max();
+                manager.SetActiveStation(station.Number);
+                yield return new WaitForSeconds(1.2f);
+                var gun = station.Weapons.OfType<Gun>().SingleOrDefault();
+                var recoil = gun == null ? null : AccessTools.Field(typeof(Gun), "recoilEnergy");
+                var recoilBefore = recoil == null ? 0f : (float)recoil.GetValue(gun);
+                var health = plane.partLookup.Where(part => part != null).ToDictionary(part => part, part => part.hitPoints);
+                var ammo = station.Ammo;
+                var launchedBefore = mode == "stock"
+                    ? new HashSet<Missile>(FindObjectsOfType<Missile>())
+                    : null;
+                var maxDoor = DoorAngle();
+                var deadline = Time.realtimeSinceStartup + 5f;
+                pilot.Fire();
+                while (station.Ammo == ammo && Time.realtimeSinceStartup < deadline)
+                {
+                    maxDoor = Mathf.Max(maxDoor, DoorAngle());
+                    yield return null;
+                }
+                maxDoor = Mathf.Max(maxDoor, DoorAngle());
+                var recoilAfter = recoil == null ? 0f : (float)recoil.GetValue(gun);
+                var released = mode == "EML";
+                if (mode == "stock")
+                {
+                    // Stock stations reserve the round before the asynchronous bay-door launch.
+                    var clearanceAt = Time.time + 4.5f;
+                    var firstObserved = 0f;
+                    while (Time.time < clearanceAt)
+                    {
+                        maxDoor = Mathf.Max(maxDoor, DoorAngle());
+                        var projectile = FindObjectsOfType<Missile>().FirstOrDefault(item =>
+                            item.NetworkownerID.Equals(plane.persistentID) && !launchedBefore.Contains(item));
+                        if (projectile != null)
+                        {
+                            if (firstObserved == 0f)
+                                firstObserved = Time.time;
+                            if ((projectile.transform.position - plane.transform.position).sqrMagnitude > 15f * 15f)
+                            {
+                                released = true;
+                                break;
+                            }
+                        }
+                        if (firstObserved > 0f && Time.time - firstObserved > 2.5f)
+                            break;
+                        yield return null;
+                    }
+                }
+                Capture(mode == "EML" ? "eml-shot" : sideBay ? "side-bay-launch" : "forward-bay-release");
+                yield return new WaitForSeconds(0.55f);
+                if (station.Ammo != ammo - 1 || maxDoor < 10f || !released ||
+                    health.Any(entry => entry.Key == null || entry.Key.hitPoints < entry.Value) ||
+                    (recoil != null && recoilAfter <= recoilBefore))
+                    throw new InvalidOperationException($"{label} verification failed: ammo {ammo}->{station.Ammo}, door={maxDoor:F1}°, released={released}, recoil={recoilBefore:F2}->{recoilAfter:F2}, radar altitude={plane.radarAlt:F0} m.");
+
+                if (mode == "EML")
+                {
+                    deadline = Time.realtimeSinceStartup + 12f;
+                    while (!station.Ready())
+                    {
+                        CheckDeadline(deadline, "EML did not become ready after firing.");
+                        yield return null;
+                    }
+                    var cannon = plane.weaponStations.Single(item => item.WeaponInfo != null &&
+                        item.WeaponInfo.gun && item != station);
+                    manager.SetActiveStation(cannon.Number);
+                    yield return new WaitForSeconds(1.7f);
+                    if (DoorAngle() > 2f)
+                        throw new InvalidOperationException("EML did not stow after the live shot.");
+                }
+                Logger.LogInfo($"{label} airborne release: ammo {ammo}->{station.Ammo}, door={maxDoor:F1}°, recoil={recoilAfter:F2}, own-aircraft health intact.");
+            }
+            Logger.LogInfo($"Airborne loadout verified: {mode}.");
         }
 
         private IEnumerable<object> CheckWeaponsAndRailgun(Aircraft plane)
