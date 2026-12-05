@@ -4,7 +4,35 @@
 
 **Redistribution and sale require permission.** This applies to the original mod contributions and to any model-bearing build, subject to the applicable rights holders’ terms. [Project license](LICENSE.md)
 
-An X-02S Strike Wyvern aircraft mod for Nuclear Option. The first-flight prototype passed stock Free Flight on version `0.34.6`. The test verified separate aircraft selection, spawn, taxi, takeoff, in-air gear cycling, landing, and respawn. The local prototype uses a `.nobp` and its paired `WyvernFlight.dll`. [Build and flight-test notes](docs/first-flight-build.md)
+An **X-02S Strike Wyvern** playable aircraft mod for *Nuclear Option* (`0.34.6`, Steam build `26327221`), packaged as a Blueprinter bundle (`X-02S Strike Wyvern_0.1.0.nobp`) paired with its runtime companion plugin (`WyvernFlight.dll` `0.8.0`).
+
+## Features (Milestones 1–8)
+
+- **Variable-geometry airframe**: full 20-pivot wingtip, leading-edge bay door, canard-tip, canted V-tail, and intake pressure-relief fold animation. Automatically folds at `>= 220 m/s` with gear retracted (`-25%` RCS, `-15%` wing drag, outer wingtip hitboxes disabled) and unfolds `<= 185 m/s` or on gear extension. Manual parked toggle via `F7` (canopy) and `F8` (wings & V-tail).
+- **Carrier & ground airbase operations**: registered in `revetment1`, `hangar_med`, `shelter1`, and `FleetCarrier1` rear elevators (`hangar_R1`–`R3`), with live `TailHook` arresting-hook deployment.
+- **Playable EML Railgun & live weapons bays**: Mach 7 (`2380 m/s`) 20-round ventral EML Railgun option in the `Forward Weapon Bay` with cyan-blue tracers, recoil, stock railgun audio, ventral bay doors, retractable under-intake missile pylons, and dorsal 27 mm cannon hatch.
+- **Fitted hitboxes & scaled-back armor**: 14 non-overlapping airframe hitboxes fitted within `8 cm` of the visual silhouette (`18.19 m × 22.00 m` spread, `12.95 m` folded) with `85%` airframe armor tolerances.
+- **Cockpit MFD board, twin afterburners & visual FX**: 3-display cockpit panel (`FLIGHT`, live stock `tacScreen`, `X-02S SYSTEMS` with gear/wing/weapon/hook/caution status), independent ERG-1000 nozzles & segmented amber-orange afterburner rings, aligned wingtip nav/vortex anchors, nose landing light, strobe, and 5 formation slime-light strips.
+- **Battle-damage visuals, canopy jettison & liveries**: hides detached visual wing, canard, V-tail, nozzle, broken gear strut, and jettisoned canopy assemblies; supports multiplayer-synced livery tints (`0` Sol 1 / Mihaly, `1` Osea Low-Vis, `2` Erusea Night Ops, `3` Arid Strike).
+
+## Installing a Private Test Build
+
+1. Install [BepInEx `5.4.23.6` Windows x64](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.6) and [Blueprinter runtime `2.1.2`](https://github.com/nikkorap/NOBlueprinter-Releases/releases/tag/2.1.2) (`Blueprinter_2.1.2.dll` in `<Nuclear Option>\BepInEx\plugins\`).
+2. Copy `X-02S Strike Wyvern_0.1.0.nobp` and `WyvernFlight.dll` into `<Nuclear Option>\BepInEx\plugins\`.
+3. Launch *Nuclear Option* `0.34.6` via Steam and select **X-02S Strike Wyvern** at Maris, Boscali, or the Fleet Carrier.
+
+To package a private test archive from a verified local build (always written outside the Git checkout):
+
+```powershell
+& .\tools\first-flight\Package-Release.ps1 `
+    -Source "$env:TEMP\NO-X02S-toolchain-26327221\FirstFlight\milestone-7-damage-liveries" `
+    -Destination "$env:TEMP\NO-X02S-toolchain-26327221\FirstFlight\release\X-02S_Strike_Wyvern_v0.8.0_private-test.zip"
+```
+
+## Documentation & Milestone History
+
+- [Design specifications](docs/x02s-design-spec.md) · [Build & test guide](docs/first-flight-build.md)
+- [M1 First flight & canopy/wingtip](docs/first-flight-plan.md) · [M2 Cockpit, wing fold & nozzles](docs/milestone-2-flight-and-cockpit-plan.md) · [M3 Carrier & hook](docs/milestone-3-carrier-plan.md) · [M4 Weapons bays & EML](docs/milestone-4-weapons-plan.md) · [M5 Hitboxes & EML polish](docs/milestone-5-hitboxes-and-eml-plan.md) · [M6 Cockpit MFD & afterburners](docs/milestone-6-cockpit-and-afterburners-plan.md) · [M7 Battle damage, slime lights & liveries](docs/milestone-7-damage-and-liveries-plan.md) · [M8 Release readiness & sign-off checklist](docs/milestone-8-release-readiness.md)
 
 ## Toolchain
 
