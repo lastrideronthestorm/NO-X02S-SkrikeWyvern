@@ -152,6 +152,20 @@ public static partial class WyvernFirstFlight
         }
         Debug.Log($"[Wyvern fit] Bound {slimeCount} formation slime light strips to URP Lit emission.");
 
+        foreach (var (ejectorName, doorName, sideSign) in new[]
+        {
+            ("flareEjector_L", "PortCMDoor_273", -1f),
+            ("flareEjector_R", "StarCMDoor_271", 1f),
+        })
+        {
+            var ejector = FindNode(stock, ejectorName);
+            var doorBounds = BoundsOf(FindNode(model, doorName).GetComponentsInChildren<MeshRenderer>(true));
+            ejector.position = new Vector3(doorBounds.center.x, doorBounds.min.y + 0.04f, doorBounds.center.z);
+            var launchDir = root.transform.TransformDirection(new Vector3(sideSign * 0.18f, -0.95f, -0.25f).normalized);
+            ejector.rotation = Quaternion.LookRotation(launchDir, root.transform.forward);
+            Debug.Log($"[Wyvern fit] Aligned {ejectorName} to {ejector.position:F3}, forward={ejector.forward:F3}.");
+        }
+
         var seat = FindNode(model, "pasted__pasted__acesSeat1_21");
         var seatBounds = BoundsOf(seat.GetComponentsInChildren<MeshRenderer>(true));
         var pilot = root.GetComponentInChildren<Pilot>(true);

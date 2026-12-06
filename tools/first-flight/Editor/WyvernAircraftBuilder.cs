@@ -144,6 +144,7 @@ public static partial class WyvernFirstFlight
         clips[6].SampleAnimation(visual, 0); // Under-intake missile pylons stowed.
         clips[7].SampleAnimation(visual, 0); // Internal gun hatch closed.
         clips[8].SampleAnimation(visual, 0); // EML railgun stowed.
+        clips[9].SampleAnimation(visual, 0); // Countermeasure / flare doors closed.
 
         foreach (var node in visual.GetComponentsInChildren<Transform>(true))
             node.gameObject.layer = AircraftLayer;
@@ -165,9 +166,12 @@ public static partial class WyvernFirstFlight
         player.playAutomatically = false;
         player.cullingType = AnimationCullingType.AlwaysAnimate;
 
-        // The source contains separate inward-facing copies of both canopy and windscreen glass.
-        FindNode(visual.GetComponentsInChildren<Transform>(true), "CanopyGlassInt_15").gameObject.SetActive(false);
-        FindNode(visual.GetComponentsInChildren<Transform>(true), "CockpitGlassInt_27").gameObject.SetActive(false);
+        // The source contains separate inward-facing copies of both canopy and windscreen glass, plus static showcase missiles.
+        var visualNodes = visual.GetComponentsInChildren<Transform>(true);
+        FindNode(visualNodes, "CanopyGlassInt_15").gameObject.SetActive(false);
+        FindNode(visualNodes, "CockpitGlassInt_27").gameObject.SetActive(false);
+        foreach (var staticMissile in new[] { "AAM3_258", "AAM4_261", "AAM5_278" })
+            FindNode(visualNodes, staticMissile).gameObject.SetActive(false);
         return visual;
     }
 
@@ -436,15 +440,16 @@ public static partial class WyvernFirstFlight
     {
         // Stock gun_27mm_internal places muzzle at (0, +0.038, +3.0) and muzzleFlash/muzzleSmoke at (0, 0, -2.236),
         // giving a net flash/smoke offset of (0, +0.038, +0.764) from the "gun" hardpoint.
-        var mappings = new Dictionary<string, (string SetName, string VisualNode, Func<Bounds, Vector3> Anchor, bool BindPylonRenderer)>(StringComparer.Ordinal)
+        // Pylon racks sit flush at local Y=0 and match the Wyvern pylons' nose-down cant (~3.0-3.2 deg).
+        var mappings = new Dictionary<string, (string SetName, string VisualNode, Func<Bounds, Vector3> Anchor, float PitchDeg, bool BindPylonRenderer)>(StringComparer.Ordinal)
         {
-            ["gun"] = ("Internal Cannon", "Gun_87", b => new Vector3(b.center.x, b.center.y - 0.038f, b.max.z + 0.08f - 0.764f), false),
-            ["hardpoint_pylon_L1"] = ("Inner Wing Pylons", "PortOptionalPylon1_265", b => new Vector3(b.center.x, b.min.y + 0.02f, b.center.z), true),
-            ["hardpoint_pylon_R1"] = ("Inner Wing Pylons", "StarOptionalPylon1_266", b => new Vector3(b.center.x, b.min.y + 0.02f, b.center.z), true),
-            ["hardpoint_pylon_L2"] = ("Outer Wing Pylons", "PortOptionalPylon2_264", b => new Vector3(b.center.x, b.min.y + 0.02f, b.center.z), true),
-            ["hardpoint_pylon_R2"] = ("Outer Wing Pylons", "StarOptionalPylon2_267", b => new Vector3(b.center.x, b.min.y + 0.02f, b.center.z), true),
-            ["sideWeaponBay_L"] = ("Side Weapon Bays", "PortOuterPylon_262", b => new Vector3(b.center.x, b.min.y + 0.35f, b.center.z), false),
-            ["sideWeaponBay_R"] = ("Side Weapon Bays", "StarOuterPylon_259", b => new Vector3(b.center.x, b.min.y + 0.35f, b.center.z), false),
+            ["gun"] = ("Internal Cannon", "Gun_87", b => new Vector3(b.center.x, b.center.y - 0.038f, b.max.z + 0.08f - 0.764f), 0f, false),
+            ["hardpoint_pylon_L1"] = ("Inner Wing Pylons", "PortOptionalPylon1_265", b => new Vector3(b.center.x, b.min.y + 0.080f, b.center.z + 0.24f), 3.2f, true),
+            ["hardpoint_pylon_R1"] = ("Inner Wing Pylons", "StarOptionalPylon1_266", b => new Vector3(b.center.x, b.min.y + 0.080f, b.center.z + 0.24f), 3.2f, true),
+            ["hardpoint_pylon_L2"] = ("Outer Wing Pylons", "PortOptionalPylon2_264", b => new Vector3(b.center.x, b.min.y + 0.065f, b.center.z + 0.26f), 3.0f, true),
+            ["hardpoint_pylon_R2"] = ("Outer Wing Pylons", "StarOptionalPylon2_267", b => new Vector3(b.center.x, b.min.y + 0.065f, b.center.z + 0.26f), 3.0f, true),
+            ["sideWeaponBay_L"] = ("Side Weapon Bays", "PortOuterPylon_262", b => new Vector3(b.center.x, b.min.y + 0.36f, b.center.z + 0.59f), 3.0f, false),
+            ["sideWeaponBay_R"] = ("Side Weapon Bays", "StarOuterPylon_259", b => new Vector3(b.center.x, b.min.y + 0.36f, b.center.z + 0.59f), 3.0f, false),
         };
 
         var weaponManager = root.GetComponentInChildren<WeaponManager>(true);
@@ -466,13 +471,13 @@ public static partial class WyvernFirstFlight
                     continue;
 
                 var visualNode = FindNode(visualNodes, spec.VisualNode);
-                var bounds = BoundsOf(visualNode.GetComponentsInChildren<MeshRenderer>(true));
+                var bounds = BoundsOf(visualNode.GetComponentsInChildren<MeshRenderer>(false));
                 hpTransform.position = spec.Anchor(bounds);
-                hpTransform.rotation = root.transform.rotation;
+                hpTransform.rotation = root.transform.rotation * Quaternion.Euler(spec.PitchDeg, 0f, 0f);
 
                 if (spec.BindPylonRenderer)
                 {
-                    var pylonRenderer = visualNode.GetComponentInChildren<MeshRenderer>(true);
+                    var pylonRenderer = visualNode.GetComponentInChildren<MeshRenderer>(false);
                     hp.FindPropertyRelative("Pylon").objectReferenceValue = pylonRenderer;
                     var options = hp.FindPropertyRelative("pylonOptions");
                     for (var optIndex = 0; optIndex < options.arraySize; optIndex++)
@@ -481,7 +486,7 @@ public static partial class WyvernFirstFlight
                 }
 
                 fitted++;
-                summary.Add($"{hpTransform.name}={hpTransform.position:F3}");
+                summary.Add($"{hpTransform.name}={hpTransform.position:F3}@{spec.PitchDeg:F1}deg");
             }
         }
 

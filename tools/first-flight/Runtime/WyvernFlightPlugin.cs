@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Wyvern
 {
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.3")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.4")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -132,6 +132,7 @@ namespace Wyvern
         private AnimationClip hookTrack;
         private AnimationClip bayDoorsTrack;
         private AnimationClip sidePylonsTrack;
+        private AnimationClip flareDoorsTrack;
         private AnimationClip gunHatchTrack;
         private AnimationClip railgunTrack;
         private CosmeticTrack canopy;
@@ -144,12 +145,24 @@ namespace Wyvern
         private WyvernDamageVisuals damageVisuals;
         private BayDoor[] ventralBayDoors;
         private BayDoor[] sideBayDoors;
+        private Transform flareDoorHingeL;
+        private Transform flareDoorHingeR;
+        private Transform sideBayHardpointL;
+        private Transform sideBayHardpointR;
+        private Transform portOuterPylon;
+        private Transform starOuterPylon;
+        private Vector3 stowedSideHpLocalL;
+        private Vector3 stowedSideHpLocalR;
+        private Vector3 stowedPortPylonAircraft;
+        private Vector3 stowedStarPylonAircraft;
         private Transform tailHookAnchor;
         private TailHook tailHook;
         private float nextHookSearch;
         private float lastHookAmount = -1f;
+        private float previewHookAmount;
         private float lastBayAmount = -1f;
         private float lastSidePylonAmount = -1f;
+        private float lastFlareDoorAmount = -1f;
         private float gunHatchAmount;
         private float railgunAmount;
         private AeroPart[] wingAeroParts;
@@ -188,6 +201,7 @@ namespace Wyvern
             hookTrack = animation.GetClip(Bindings.HookClip);
             bayDoorsTrack = animation.GetClip(Bindings.BayDoorsClip);
             sidePylonsTrack = animation.GetClip(Bindings.SidePylonsClip);
+            flareDoorsTrack = animation.GetClip(Bindings.FlareDoorsClip);
             gunHatchTrack = animation.GetClip(Bindings.GunHatchClip);
             railgunTrack = animation.GetClip(Bindings.RailgunClip);
             if (canopyClip != null && wingtipClip != null)
@@ -224,10 +238,26 @@ namespace Wyvern
                 bayDoorsTrack.SampleAnimation(visual, 0f);
             if (sidePylonsTrack != null)
                 sidePylonsTrack.SampleAnimation(visual, 0f);
+            if (flareDoorsTrack != null)
+                flareDoorsTrack.SampleAnimation(visual, 0f);
             if (gunHatchTrack != null)
                 gunHatchTrack.SampleAnimation(visual, 0f);
             if (railgunTrack != null)
                 railgunTrack.SampleAnimation(visual, 0f);
+            flareDoorHingeL = Array.Find(allNodes, node => node.name == "flareDoorHinge_L");
+            flareDoorHingeR = Array.Find(allNodes, node => node.name == "flareDoorHinge_R");
+            sideBayHardpointL = Array.Find(allNodes, node => node.name == "sideWeaponBay_L");
+            sideBayHardpointR = Array.Find(allNodes, node => node.name == "sideWeaponBay_R");
+            portOuterPylon = Array.Find(model, node => node.name == "PortOuterPylon_262");
+            starOuterPylon = Array.Find(model, node => node.name == "StarOuterPylon_259");
+            if (sideBayHardpointL != null)
+                stowedSideHpLocalL = sideBayHardpointL.localPosition;
+            if (sideBayHardpointR != null)
+                stowedSideHpLocalR = sideBayHardpointR.localPosition;
+            if (portOuterPylon != null)
+                stowedPortPylonAircraft = aircraft.transform.InverseTransformPoint(portOuterPylon.position);
+            if (starOuterPylon != null)
+                stowedStarPylonAircraft = aircraft.transform.InverseTransformPoint(starOuterPylon.position);
             var gear = owner.GetComponentsInChildren<LandingGear>(true);
             wheels = new[]
             {
@@ -294,31 +324,100 @@ namespace Wyvern
             nozzleTrack.SampleAnimation(visual, (1f - nozzleOpen) * nozzleTrack.length);
         }
 
+        private bool IsPreviewAircraft() =>
+            !aircraft.networked || aircraft.gameObject.layer == PhysicsLayers.IgnoreCollisions;
+
+        private bool HasRailgunEquipped()
+        {
+            if (aircraft.weaponManager?.hardpointSets != null)
+            {
+                foreach (var set in aircraft.weaponManager.hardpointSets)
+                {
+                    if (set?.weaponMount != null && set.weaponMount.jsonKey == Bindings.RailgunMountKey)
+                        return true;
+                }
+            }
+            if (aircraft.weaponStations != null)
+            {
+                foreach (var station in aircraft.weaponStations)
+                {
+                    if (station?.WeaponInfo != null && station.WeaponInfo.shortName == Bindings.RailgunShortName)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private bool SampleWeaponTrack(AnimationClip track, ref float lastAmount, float amount)
+        {
+            if (track == null)
+                return false;
+            var clamped = Mathf.Clamp01(amount);
+            if (clamped <= 0.001f)
+                clamped = 0f;
+            else if (clamped >= 0.999f)
+                clamped = 1f;
+            if (Mathf.Abs(clamped - lastAmount) <= 1e-4f)
+                return false;
+            lastAmount = clamped;
+            track.SampleAnimation(visual, clamped * track.length);
+            return true;
+        }
+
+        private static void SyncSideBayHardpoint(
+            Transform aircraftRoot,
+            Transform pylon,
+            Vector3 stowedPylonAircraft,
+            Transform hardpoint,
+            Vector3 stowedHpLocal)
+        {
+            if (pylon == null || hardpoint == null || hardpoint.parent == null)
+                return;
+            var deltaAircraft = aircraftRoot.InverseTransformPoint(pylon.position) - stowedPylonAircraft;
+            var deltaWorld = aircraftRoot.TransformVector(deltaAircraft);
+            hardpoint.localPosition = stowedHpLocal + hardpoint.parent.InverseTransformVector(deltaWorld);
+        }
+
         private void UpdateHook()
         {
             if (hookTrack == null)
                 return;
-            if (tailHook == null)
+            if (tailHookAnchor != null && tailHookAnchor.childCount > 0)
             {
-                if (tailHookAnchor != null && tailHookAnchor.childCount > 0)
-                    tailHook = tailHookAnchor.GetComponentInChildren<TailHook>(true);
-                else if (Time.time >= nextHookSearch)
+                if (tailHook == null || tailHookAnchor.childCount > 1)
                 {
-                    nextHookSearch = Time.time + 0.5f;
-                    tailHook = FindTailHookFallback();
+                    foreach (var childHook in tailHookAnchor.GetComponentsInChildren<TailHook>(true))
+                    {
+                        foreach (var renderer in childHook.GetComponentsInChildren<Renderer>(true))
+                            renderer.enabled = false;
+                        tailHook = childHook;
+                    }
                 }
+            }
+            else if (tailHook == null && Time.time >= nextHookSearch)
+            {
+                nextHookSearch = Time.time + 0.5f;
+                tailHook = FindTailHookFallback();
                 if (tailHook != null)
                 {
                     foreach (var renderer in tailHook.GetComponentsInChildren<Renderer>(true))
                         renderer.enabled = false;
                 }
             }
-            var amount = tailHook == null ? 0f : Mathf.Clamp01(HookDeployedAmount(tailHook));
-            if (Mathf.Abs(amount - lastHookAmount) > 0.001f)
+
+            float amount;
+            if (IsPreviewAircraft())
             {
-                lastHookAmount = amount;
-                hookTrack.SampleAnimation(visual, amount * hookTrack.length);
+                var hasHook = tailHook != null || (aircraft.weaponManager != null && aircraft.weaponManager.HasTailHook());
+                previewHookAmount = Mathf.MoveTowards(previewHookAmount, hasHook ? 1f : 0f,
+                    Time.deltaTime / hookTrack.length);
+                amount = previewHookAmount;
             }
+            else
+            {
+                amount = tailHook == null ? 0f : Mathf.Clamp01(HookDeployedAmount(tailHook));
+            }
+            SampleWeaponTrack(hookTrack, ref lastHookAmount, amount);
         }
 
         private TailHook FindTailHookFallback()
@@ -342,38 +441,61 @@ namespace Wyvern
 
         private void UpdateWeapons()
         {
-            if (bayDoorsTrack != null && ventralBayDoors != null && ventralBayDoors.Length > 0)
+            var ventralOpen = 0f;
+            if (ventralBayDoors != null)
             {
-                var open = 0f;
                 foreach (var door in ventralBayDoors)
                 {
                     if (door != null)
-                        open = Mathf.Max(open, Mathf.Clamp01(BayDoorOpenAmount(door)));
-                }
-                if (Mathf.Abs(open - lastBayAmount) > 0.001f)
-                {
-                    lastBayAmount = open;
-                    bayDoorsTrack.SampleAnimation(visual, open * bayDoorsTrack.length);
+                        ventralOpen = Mathf.Max(ventralOpen, Mathf.Clamp01(BayDoorOpenAmount(door)));
                 }
             }
-            if (sidePylonsTrack != null && sideBayDoors != null && sideBayDoors.Length > 0)
+            var sideOpen = 0f;
+            if (sideBayDoors != null)
             {
-                var open = 0f;
                 foreach (var door in sideBayDoors)
                 {
                     if (door != null)
-                        open = Mathf.Max(open, Mathf.Clamp01(BayDoorOpenAmount(door)));
-                }
-                if (Mathf.Abs(open - lastSidePylonAmount) > 0.001f)
-                {
-                    lastSidePylonAmount = open;
-                    sidePylonsTrack.SampleAnimation(visual, open * sidePylonsTrack.length);
+                        sideOpen = Mathf.Max(sideOpen, Mathf.Clamp01(BayDoorOpenAmount(door)));
                 }
             }
-            var station = aircraft.weaponManager == null ? null : aircraft.weaponManager.currentWeaponStation;
-            var info = station == null ? null : station.WeaponInfo;
-            var gunSelected = info != null && info.gun && info.shortName != Bindings.RailgunShortName && station.Ammo > 0;
-            var railgunSelected = info != null && info.shortName == Bindings.RailgunShortName && station.Ammo > 0;
+
+            SampleWeaponTrack(bayDoorsTrack, ref lastBayAmount, Mathf.Max(ventralOpen, sideOpen));
+
+            var pylonOpen = Mathf.InverseLerp(0.3f, 1.0f, sideOpen);
+            if (SampleWeaponTrack(sidePylonsTrack, ref lastSidePylonAmount, pylonOpen))
+            {
+                SyncSideBayHardpoint(aircraft.transform, portOuterPylon, stowedPortPylonAircraft,
+                    sideBayHardpointL, stowedSideHpLocalL);
+                SyncSideBayHardpoint(aircraft.transform, starOuterPylon, stowedStarPylonAircraft,
+                    sideBayHardpointR, stowedSideHpLocalR);
+            }
+
+            if (flareDoorsTrack != null)
+            {
+                var openL = flareDoorHingeL == null
+                    ? 0f
+                    : Mathf.Clamp01(Mathf.Abs(Mathf.DeltaAngle(0f, flareDoorHingeL.localEulerAngles.z)) / 90f);
+                var openR = flareDoorHingeR == null
+                    ? 0f
+                    : Mathf.Clamp01(Mathf.Abs(Mathf.DeltaAngle(0f, flareDoorHingeR.localEulerAngles.z)) / 90f);
+                SampleWeaponTrack(flareDoorsTrack, ref lastFlareDoorAmount, Mathf.Max(openL, openR));
+            }
+
+            bool gunSelected;
+            bool railgunSelected;
+            if (IsPreviewAircraft())
+            {
+                gunSelected = false;
+                railgunSelected = HasRailgunEquipped();
+            }
+            else
+            {
+                var station = aircraft.weaponManager == null ? null : aircraft.weaponManager.currentWeaponStation;
+                var info = station == null ? null : station.WeaponInfo;
+                gunSelected = info != null && info.gun && info.shortName != Bindings.RailgunShortName && station.Ammo > 0;
+                railgunSelected = info != null && info.shortName == Bindings.RailgunShortName && station.Ammo > 0;
+            }
             if (gunHatchTrack != null)
             {
                 var target = gunSelected ? 1f : 0f;

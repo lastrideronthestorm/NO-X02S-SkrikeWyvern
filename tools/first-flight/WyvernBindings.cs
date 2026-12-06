@@ -11,6 +11,7 @@ namespace Wyvern
         internal const string HookClip = "WyvernHook";
         internal const string BayDoorsClip = "WyvernBayDoors";
         internal const string SidePylonsClip = "WyvernSidePylons";
+        internal const string FlareDoorsClip = "WyvernFlareDoors";
         internal const string GunHatchClip = "WyvernGunHatch";
         internal const string RailgunClip = "WyvernRailgun";
         internal const string RailgunMountKey = "X02S_EML_Railgun";

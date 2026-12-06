@@ -74,10 +74,10 @@ try {
 {
   "id": "X-02S Strike Wyvern",
   "displayName": "X-02S Strike Wyvern",
-  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, deployable ventral EML railgun, animated port 27 mm cannon hatch, fitted hitboxes, 3-screen cockpit MFD board, carrier compatibility, and drop-in custom PNG liveries.",
+  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, deployable ventral EML railgun, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, 3-screen cockpit MFD board, carrier compatibility, and drop-in custom PNG liveries.",
   "artifact": {
     "fileName": "WyvernFlight.dll",
-    "version": "0.9.3",
+    "version": "0.9.4",
     "category": "release",
     "type": "plugin",
     "gameVersion": "0.34.6",

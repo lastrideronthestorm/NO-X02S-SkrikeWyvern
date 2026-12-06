@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Destination,
-    [string]$Version = '0.9.3'
+    [string]$Version = '0.9.4'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,7 +42,7 @@ try {
 {
   "id": "X-02S Strike Wyvern",
   "displayName": "X-02S Strike Wyvern",
-  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, deployable ventral EML railgun, animated port 27 mm cannon hatch, fitted hitboxes, 3-screen cockpit MFD board, carrier compatibility, and drop-in custom PNG liveries.",
+  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, deployable ventral EML railgun, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, 3-screen cockpit MFD board, carrier compatibility, and drop-in custom PNG liveries.",
   "artifact": {
     "fileName": "WyvernFlight.dll",
     "version": "$Version",
@@ -103,7 +103,8 @@ Controls & Features
     * Equip "EML Railgun (20 rounds)" in the Forward Weapon Bay loadout slot.
     * Selecting EML deploys the ventral railgun pod; selecting 27 mm cannon
       opens the dorsal gun hatch; stock bombs/missiles animate the ventral
-      bay doors and retractable under-intake pylons.
+      bay doors and retractable under-intake pylons; deploying flares opens
+      the twin ventral countermeasure doors.
 - Cockpit & Visual FX:
     * Live 3-display cockpit board (FLIGHT, stock tactical MFD, X-02S SYSTEMS
       with GEAR, WING, SEL/ammo, HOOK, and live damage STAT cautions).
