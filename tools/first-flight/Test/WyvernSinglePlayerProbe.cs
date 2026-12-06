@@ -1195,10 +1195,46 @@ namespace Wyvern
                 throw new InvalidOperationException($"Gun hatch / railgun stow check failed (hatch={hatchAngle:F1} deg, door={restowedDoor:F1} deg).");
 
             manager.SetActiveStation((byte)emlIndex);
+            CombatHUD.i?.ShowWeaponStation(stations[emlIndex]);
             yield return new WaitForSeconds(0.6f);
             var reclosedHatch = Quaternion.Angle(closedHatch, gunHatch.localRotation);
             if (reclosedHatch > 1.0f)
                 throw new InvalidOperationException($"Gun hatch remained open after deselecting cannon ({reclosedHatch:F1} deg).");
+
+            var emlIcon = stations[emlIndex].WeaponInfo.weaponIcon;
+            if (emlIcon == null || emlIcon.name != "weaponIcon_X02S_EML" ||
+                emlIcon.texture == null || emlIcon.texture.width != 512 || emlIcon.texture.height != 256)
+                throw new InvalidOperationException($"Unexpected EML weaponIcon: {(emlIcon == null ? "null" : $"{emlIcon.name} ({emlIcon.texture?.width}x{emlIcon.texture?.height})")}.");
+            yield return null;
+            yield return null;
+            Capture("eml-hud-icon");
+            yield return new WaitForEndOfFrame();
+
+            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_EXPECT_MUSIC")))
+            {
+                var musicComp = Resources.FindObjectsOfTypeAll<MonoBehaviour>()
+                    .FirstOrDefault(c => c != null && c.GetType().Name == "WyvernMusicController")
+                    ?? throw new InvalidOperationException("Missing WyvernMusicController component.");
+                var trav = Traverse.Create(musicComp);
+                var musicDeadline = Time.realtimeSinceStartup + 6f;
+                int tracks = 0;
+                bool playing = false;
+                float clipLen = 0f;
+                bool hasMixer = false;
+                while (Time.realtimeSinceStartup < musicDeadline)
+                {
+                    tracks = trav.Property<int>("LoadedTrackCount").Value;
+                    playing = trav.Property<bool>("IsPlayingCustomTrack").Value;
+                    clipLen = trav.Property<float>("CurrentClipLength").Value;
+                    hasMixer = trav.Property<bool>("HasMusicMixer").Value;
+                    if (tracks >= 1 && playing && clipLen > 0.2f && hasMixer)
+                        break;
+                    yield return null;
+                }
+                if (tracks < 1 || !playing || clipLen <= 0.2f || !hasMixer)
+                    throw new InvalidOperationException($"Custom soundtrack verification failed: tracks={tracks}, playing={playing}, length={clipLen:F2}s, mixer={hasMixer}.");
+                Logger.LogInfo($"Custom soundtrack verified: tracks={tracks}, playing={playing}, length={clipLen:F2}s, mixer={hasMixer}.");
+            }
 
             var parts = plane.partLookup.Where(p => p != null).ToArray();
             var allWeaponNodes = plane.GetComponentsInChildren<Transform>(true)
@@ -1214,7 +1250,7 @@ namespace Wyvern
             if (flashLocal.x < -0.85f || flashLocal.x > -0.60f || flashLocal.y < 0.18f || flashLocal.y > 0.40f || flashLocal.z < 4.40f || flashLocal.z > 4.85f)
                 throw new InvalidOperationException($"27mm muzzleFlash is not aligned to port barrel tip: local={flashLocal:F3}.");
 
-            Logger.LogInfo($"Weapons verified: EML equipped (ammo={stations[emlIndex].Ammo}), deployed (door={doorAngle:F1} deg), gun hatch opened ({hatchAngle:F1} deg)/closed ({reclosedHatch:F1} deg), port gun={gunLocal:F3}, muzzleFlash={flashLocal:F3}, railgun stowed.");
+            Logger.LogInfo($"Weapons verified: EML equipped (ammo={stations[emlIndex].Ammo}, icon={emlIcon.name} {emlIcon.texture.width}x{emlIcon.texture.height}), deployed (door={doorAngle:F1} deg), gun hatch opened ({hatchAngle:F1} deg)/closed ({reclosedHatch:F1} deg), port gun={gunLocal:F3}, muzzleFlash={flashLocal:F3}, railgun stowed.");
             var wing1 = parts.Single(p => p.name == "wing1_L");
             var cockpit = parts.Single(p => p.name == "cockpit");
             var wing1Tol = Traverse.Create(wing1).Field<ArmorProperties>("armorProperties").Value.pierceTolerance;

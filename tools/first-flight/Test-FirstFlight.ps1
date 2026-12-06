@@ -74,10 +74,10 @@ try {
 {
   "id": "X-02S Strike Wyvern",
   "displayName": "X-02S Strike Wyvern",
-  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, deployable ventral EML railgun, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, 3-screen cockpit MFD board, carrier compatibility, and drop-in custom PNG liveries.",
+  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, deployable ventral EML railgun with custom HUD icon, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, 3-screen cockpit MFD board, carrier compatibility, drop-in custom PNG liveries, and drop-in WyvernMusic custom soundtrack support.",
   "artifact": {
     "fileName": "WyvernFlight.dll",
-    "version": "0.9.5",
+    "version": "0.9.6",
     "category": "release",
     "type": "plugin",
     "gameVersion": "0.34.6",
@@ -96,6 +96,12 @@ try {
         $targetLiveries = Join-Path $modPluginDir 'WyvernLiveries'
         Copy-Item -LiteralPath $sourceLiveries -Destination $targetLiveries -Recurse
         Write-Output "Staged custom liveries from $sourceLiveries"
+    }
+    $sourceMusic = Join-Path $Output 'WyvernMusic'
+    if (Test-Path -LiteralPath $sourceMusic -PathType Container) {
+        $targetMusic = Join-Path $modPluginDir 'WyvernMusic'
+        Copy-Item -LiteralPath $sourceMusic -Destination $targetMusic -Recurse
+        Write-Output "Staged custom soundtrack folder from $sourceMusic"
     }
 
     $windowStyle = if ($StartupOnly) { 'Hidden' } else { 'Normal' }

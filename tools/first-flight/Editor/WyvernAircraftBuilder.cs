@@ -20,8 +20,8 @@ public static partial class WyvernFirstFlight
     private const string RailgunInfoPath = Generated + "/X02S_EML_Info.asset";
     private const string RailgunPrefabPath = Generated + "/X02S_EML_Railgun.prefab";
     private const string RailgunMountPath = Generated + "/X02S_EML_Railgun_Mount.asset";
+    private const string RailgunIconPath = ModPath + "/Icons/weaponIcon_X02S_EML.png";
     private const string StockRailgunInfo = Stock + "MonoBehaviour/Railgun1_PLACEHOLDER.asset";
-    private const string StockGun27Info = Stock + "MonoBehaviour/Gun27mm_Autocannon_PLACEHOLDER.asset";
     private const string StockGun27Mount = Stock + "MonoBehaviour/gun_27mm_internal_PLACEHOLDER.asset";
     private const string StockGun27Prefab = Stock + "GameObject/gun_27mm_internal_PLACEHOLDER.prefab";
     private static readonly (string UnitKey, string[] Hangars)[] HangarRegistrations =
@@ -298,10 +298,28 @@ public static partial class WyvernFirstFlight
         Debug.Log($"[Wyvern fit] Tuned {engines.Length} ERG-1000 engines (Mach 2.5 envelope) and {tanks.Length} fuel tanks.");
     }
 
+    private static Sprite LoadRailgunIcon()
+    {
+        AssetDatabase.ImportAsset(RailgunIconPath, ImportAssetOptions.ForceSynchronousImport);
+        var importer = AssetImporter.GetAtPath(RailgunIconPath) as TextureImporter
+            ?? throw new InvalidOperationException($"Missing EML weapon icon texture at {RailgunIconPath}.");
+        importer.textureType = TextureImporterType.Sprite;
+        importer.spriteImportMode = SpriteImportMode.Single;
+        importer.spritePixelsToUnits = 100f;
+        importer.alphaIsTransparency = true;
+        importer.mipmapEnabled = true;
+        importer.filterMode = FilterMode.Bilinear;
+        importer.textureCompression = TextureImporterCompression.Uncompressed;
+        importer.SaveAndReimport();
+        var sprite = AssetDatabase.LoadAssetAtPath<Sprite>(RailgunIconPath)
+            ?? throw new InvalidOperationException($"Could not load EML weapon icon Sprite from {RailgunIconPath}.");
+        Debug.Log($"[Wyvern weapons] Bound custom EML Railgun weaponIcon sprite ({sprite.texture.width}x{sprite.texture.height}).");
+        return sprite;
+    }
+
     private static WeaponMount CreateRailgunWeaponMount()
     {
         var stockRailInfo = RequireAsset<WeaponInfo>(StockRailgunInfo);
-        var stockGunInfo = RequireAsset<WeaponInfo>(StockGun27Info);
         var infoClone = Object.Instantiate(stockRailInfo);
         infoClone.name = "X02S_EML_Info";
         var info = StoreAsset(infoClone, RailgunInfoPath);
@@ -318,7 +336,7 @@ public static partial class WyvernFirstFlight
         infoProps.FindProperty("dragCoef").floatValue = 0.025f;
         // Dedicated WyvernRailgun pod doors animate independently; avoid triggering stock Forward Bay doors on fire.
         infoProps.FindProperty("useWeaponDoors").boolValue = false;
-        infoProps.FindProperty("weaponIcon").objectReferenceValue = stockGunInfo.weaponIcon;
+        infoProps.FindProperty("weaponIcon").objectReferenceValue = LoadRailgunIcon();
         var req = infoProps.FindProperty("targetRequirements");
         req.FindPropertyRelative("maxSpeed").floatValue = 100000f;
         req.FindPropertyRelative("minAlignment").floatValue = 15f;

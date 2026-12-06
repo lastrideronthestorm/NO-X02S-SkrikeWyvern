@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Destination,
-    [string]$Version = '0.9.5'
+    [string]$Version = '0.9.6'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,13 +36,16 @@ try {
     } else {
         & (Join-Path $PSScriptRoot 'New-TestLivery.ps1') -OutputRoot (Join-Path $modDir 'WyvernLiveries') | Out-Null
     }
+    $musicDir = Join-Path $modDir 'WyvernMusic'
+    New-Item -ItemType Directory -Force -Path $musicDir | Out-Null
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'WyvernMusic-README.txt') -Destination (Join-Path $musicDir 'README.txt')
 
     $metaPath = Join-Path $modDir 'meta.json'
     $metaJson = @"
 {
   "id": "X-02S Strike Wyvern",
   "displayName": "X-02S Strike Wyvern",
-  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, deployable ventral EML railgun, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, 3-screen cockpit MFD board, carrier compatibility, and drop-in custom PNG liveries.",
+  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, deployable ventral EML railgun with custom HUD icon, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, 3-screen cockpit MFD board, carrier compatibility, drop-in custom PNG liveries, and drop-in WyvernMusic custom soundtrack support.",
   "artifact": {
     "fileName": "WyvernFlight.dll",
     "version": "$Version",
@@ -80,6 +83,7 @@ Installation
       - WyvernFlight.dll
       - X-02S Strike Wyvern_0.1.0.nobp
       - WyvernLiveries\1_Test_Prototype\
+      - WyvernMusic\README.txt
    (Or extract this zip directly into your Nuclear Option root folder so the
    BepInEx\plugins\ paths merge alongside Blueprinter_2.1.2.dll.)
 3. Launch Nuclear Option normally through Steam.
@@ -101,10 +105,15 @@ Controls & Features
       (Remappable in BepInEx\config\local.x02s.wyvern.flight.cfg)
 - Weapons & EML Railgun:
     * Equip "EML Railgun (20 rounds)" in the Forward Weapon Bay loadout slot.
-    * Selecting EML deploys the ventral railgun pod; selecting 27 mm cannon
-      opens the dorsal gun hatch; stock bombs/missiles animate the ventral
-      bay doors and retractable under-intake pylons; deploying flares opens
-      the twin ventral countermeasure doors.
+    * Selecting EML deploys the ventral railgun pod and displays its custom EML
+      HUD icon; selecting 27 mm cannon opens the dorsal gun hatch; stock
+      bombs/missiles animate the ventral bay doors and retractable under-intake
+      pylons; deploying flares opens the twin ventral countermeasure doors.
+- Custom Soundtrack (WyvernMusic folder):
+    * No music ships in this archive for copyright reasons.
+    * Drop your MP3 as:
+        BepInEx\plugins\X02S_Strike_Wyvern\WyvernMusic\soundtrack.mp3
+      (See WyvernMusic\README.txt for playlist, .ogg/.wav, F9 mute, and config.)
 - Cockpit & Visual FX:
     * Live 3-display cockpit board (FLIGHT, stock tactical MFD, X-02S SYSTEMS
       with GEAR, WING, SEL/ammo, HOOK, and live damage STAT cautions).

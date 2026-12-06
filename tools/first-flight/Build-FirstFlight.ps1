@@ -39,13 +39,16 @@ if (!$dependencies.'com.unity.cloud.gltfast') {
 }
 
 $modelFolder = Join-Path $Project 'Assets/Blueprinter/Mods/x02s-strike-wyvern/Model'
+$iconFolder = Join-Path $Project 'Assets/Blueprinter/Mods/x02s-strike-wyvern/Icons'
 $editorFolder = Join-Path $Project 'Assets/Editor/WyvernFirstFlight'
-New-Item -ItemType Directory -Force -Path $modelFolder, $editorFolder, $Output | Out-Null
+New-Item -ItemType Directory -Force -Path $modelFolder, $iconFolder, $editorFolder, $Output | Out-Null
 $stagedModel = Join-Path $modelFolder 'X-02S_Strike_Wyvern.glb'
 if (!(Test-Path -LiteralPath $stagedModel) -or
     (Get-FileHash -LiteralPath $Model).Hash -ne (Get-FileHash -LiteralPath $stagedModel).Hash) {
     Copy-Item -LiteralPath $Model -Destination $stagedModel
 }
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Assets/weaponIcon_X02S_EML.png') `
+    -Destination (Join-Path $iconFolder 'weaponIcon_X02S_EML.png') -Force
 Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'Editor') -File | Copy-Item -Destination $editorFolder
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'WyvernBindings.cs') -Destination $editorFolder
 

@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Wyvern
 {
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.5")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.6")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -18,6 +18,11 @@ namespace Wyvern
         internal static ManualLogSource FlightLog;
         internal static ConfigEntry<KeyCode> CanopyKey;
         internal static ConfigEntry<KeyCode> WingtipKey;
+        internal static ConfigEntry<KeyCode> MusicToggleKey;
+        internal static ConfigEntry<bool> MusicEnabled;
+        internal static ConfigEntry<float> MusicVolume;
+        internal static ConfigEntry<string> MusicStartOn;
+        internal static ConfigEntry<bool> MusicLoop;
 
         private void Awake()
         {
@@ -27,8 +32,19 @@ namespace Wyvern
                 "Toggle the canopy in a parked single-player Wyvern. None disables the binding.");
             WingtipKey = Config.Bind("Controls", "Wingtips", KeyCode.F8,
                 "Toggle the wingtips in a parked single-player Wyvern. None disables the binding.");
+            MusicToggleKey = Config.Bind("Controls", "MusicToggle", KeyCode.F9,
+                "Mute or unmute custom X-02S WyvernMusic soundtrack while flying. None disables the binding.");
+            MusicEnabled = Config.Bind("Music", "Enabled", true,
+                "Play custom audio tracks placed in WyvernMusic while flying the X-02S Strike Wyvern.");
+            MusicVolume = Config.Bind("Music", "Volume", 1.0f,
+                "Relative volume multiplier (0.0 to 1.5) inside Nuclear Option's Music mixer group.");
+            MusicStartOn = Config.Bind("Music", "StartOn", "Spawn",
+                "When to begin custom soundtrack playback: Spawn or Takeoff.");
+            MusicLoop = Config.Bind("Music", "Loop", true,
+                "Loop the custom soundtrack or repeat the WyvernMusic playlist.");
             if (CanopyKey.Value == WingtipKey.Value && CanopyKey.Value != KeyCode.None)
                 Logger.LogWarning("Canopy and wingtips share a key. Set distinct keys to enable these controls.");
+            WyvernMusicController.Initialize(gameObject);
             harmony = new Harmony(PluginId);
             harmony.Patch(AccessTools.DeclaredMethod(typeof(Aircraft), "Awake"),
                 postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnAircraftAwake)));
@@ -42,7 +58,18 @@ namespace Wyvern
                 harmony.Patch(jettison,
                     postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnCanopyJettison)));
             }
+            foreach (var methodName in new[] { "PlayMusic", "CrossFadeMusic", "QueueMusicClip" })
+            {
+                var method = AccessTools.DeclaredMethod(typeof(MusicManager), methodName);
+                if (method != null)
+                {
+                    harmony.Patch(method,
+                        prefix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(AllowStockMusic)));
+                }
+            }
         }
+
+        private static bool AllowStockMusic() => !WyvernMusicController.IsSuppressingStockMusic;
 
         private static void OnCanopyJettison(Aircraft __instance)
         {
@@ -90,6 +117,8 @@ namespace Wyvern
                     var tuned = UnityEngine.Object.Instantiate(__instance.definition.aircraftParameters);
                     tuned.name = Bindings.AircraftId + "_parameters";
                     tuned.maxSpeed = 850f;
+                    if (WyvernMusicController.HasConfiguredTracks)
+                        tuned.takeoffMusic = null;
                     __instance.definition.aircraftParameters = tuned;
                 }
                 var motion = __instance.gameObject.AddComponent<WyvernMotion>();
@@ -278,6 +307,9 @@ namespace Wyvern
             if (!ready)
                 return;
 
+            if (!IsPreviewAircraft() && GameManager.IsLocalAircraft(aircraft))
+                WyvernMusicController.ReportLocalWyvern(aircraft);
+
             var state = aircraft.gearState;
             if (state == LandingGear.GearState.LockedExtended)
                 extension = 1f;
@@ -325,6 +357,8 @@ namespace Wyvern
             nozzleOpen = Mathf.MoveTowards(nozzleOpen, target, Time.deltaTime * 2.5f);
             nozzleTrack.SampleAnimation(visual, (1f - nozzleOpen) * nozzleTrack.length);
         }
+
+        private void OnDestroy() => WyvernMusicController.ClearLocalWyvern(aircraft);
 
         private bool IsPreviewAircraft() =>
             !aircraft.networked || aircraft.gameObject.layer == PhysicsLayers.IgnoreCollisions;
