@@ -434,14 +434,17 @@ public static partial class WyvernFirstFlight
 
     private static void FitWeaponHardpoints(GameObject root, Transform[] visualNodes)
     {
-        var mappings = new Dictionary<string, (string SetName, string VisualNode, float VerticalOffset, bool BindPylonRenderer)>(StringComparer.Ordinal)
+        // Stock gun_27mm_internal places muzzle at (0, +0.038, +3.0) and muzzleFlash/muzzleSmoke at (0, 0, -2.236),
+        // giving a net flash/smoke offset of (0, +0.038, +0.764) from the "gun" hardpoint.
+        var mappings = new Dictionary<string, (string SetName, string VisualNode, Func<Bounds, Vector3> Anchor, bool BindPylonRenderer)>(StringComparer.Ordinal)
         {
-            ["hardpoint_pylon_L1"] = ("Inner Wing Pylons", "PortOptionalPylon1_265", 0.02f, true),
-            ["hardpoint_pylon_R1"] = ("Inner Wing Pylons", "StarOptionalPylon1_266", 0.02f, true),
-            ["hardpoint_pylon_L2"] = ("Outer Wing Pylons", "PortOptionalPylon2_264", 0.02f, true),
-            ["hardpoint_pylon_R2"] = ("Outer Wing Pylons", "StarOptionalPylon2_267", 0.02f, true),
-            ["sideWeaponBay_L"] = ("Side Weapon Bays", "PortOuterPylon_262", 0.35f, false),
-            ["sideWeaponBay_R"] = ("Side Weapon Bays", "StarOuterPylon_259", 0.35f, false),
+            ["gun"] = ("Internal Cannon", "Gun_87", b => new Vector3(b.center.x, b.center.y - 0.038f, b.max.z + 0.08f - 0.764f), false),
+            ["hardpoint_pylon_L1"] = ("Inner Wing Pylons", "PortOptionalPylon1_265", b => new Vector3(b.center.x, b.min.y + 0.02f, b.center.z), true),
+            ["hardpoint_pylon_R1"] = ("Inner Wing Pylons", "StarOptionalPylon1_266", b => new Vector3(b.center.x, b.min.y + 0.02f, b.center.z), true),
+            ["hardpoint_pylon_L2"] = ("Outer Wing Pylons", "PortOptionalPylon2_264", b => new Vector3(b.center.x, b.min.y + 0.02f, b.center.z), true),
+            ["hardpoint_pylon_R2"] = ("Outer Wing Pylons", "StarOptionalPylon2_267", b => new Vector3(b.center.x, b.min.y + 0.02f, b.center.z), true),
+            ["sideWeaponBay_L"] = ("Side Weapon Bays", "PortOuterPylon_262", b => new Vector3(b.center.x, b.min.y + 0.35f, b.center.z), false),
+            ["sideWeaponBay_R"] = ("Side Weapon Bays", "StarOuterPylon_259", b => new Vector3(b.center.x, b.min.y + 0.35f, b.center.z), false),
         };
 
         var weaponManager = root.GetComponentInChildren<WeaponManager>(true);
@@ -462,14 +465,14 @@ public static partial class WyvernFirstFlight
                 if (hpTransform == null || !mappings.TryGetValue(hpTransform.name, out var spec) || spec.SetName != setName)
                     continue;
 
-                var pylonNode = FindNode(visualNodes, spec.VisualNode);
-                var bounds = BoundsOf(pylonNode.GetComponentsInChildren<MeshRenderer>(true));
-                hpTransform.position = new Vector3(bounds.center.x, bounds.min.y + spec.VerticalOffset, bounds.center.z);
+                var visualNode = FindNode(visualNodes, spec.VisualNode);
+                var bounds = BoundsOf(visualNode.GetComponentsInChildren<MeshRenderer>(true));
+                hpTransform.position = spec.Anchor(bounds);
                 hpTransform.rotation = root.transform.rotation;
 
                 if (spec.BindPylonRenderer)
                 {
-                    var pylonRenderer = pylonNode.GetComponentInChildren<MeshRenderer>(true);
+                    var pylonRenderer = visualNode.GetComponentInChildren<MeshRenderer>(true);
                     hp.FindPropertyRelative("Pylon").objectReferenceValue = pylonRenderer;
                     var options = hp.FindPropertyRelative("pylonOptions");
                     for (var optIndex = 0; optIndex < options.arraySize; optIndex++)
@@ -483,10 +486,10 @@ public static partial class WyvernFirstFlight
         }
 
         if (fitted != mappings.Count)
-            throw new InvalidOperationException($"Expected to fit {mappings.Count} wing/side-bay hardpoints, but matched {fitted}.");
+            throw new InvalidOperationException($"Expected to fit {mappings.Count} hardpoints (cannon/wing/side-bay), but matched {fitted}.");
 
         serialized.ApplyModifiedPropertiesWithoutUndo();
-        Debug.Log($"[Wyvern weapons] Fitted {fitted} wing/side-bay hardpoints: {string.Join(", ", summary)}");
+        Debug.Log($"[Wyvern weapons] Fitted {fitted} cannon/wing/side-bay hardpoints: {string.Join(", ", summary)}");
     }
 
     private static void FitAirframeColliders(GameObject root)

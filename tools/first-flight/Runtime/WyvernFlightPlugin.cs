@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Wyvern
 {
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.2")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.3")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -372,7 +372,7 @@ namespace Wyvern
             }
             var station = aircraft.weaponManager == null ? null : aircraft.weaponManager.currentWeaponStation;
             var info = station == null ? null : station.WeaponInfo;
-            var gunSelected = info != null && info.gun && info.shortName != Bindings.RailgunShortName;
+            var gunSelected = info != null && info.gun && info.shortName != Bindings.RailgunShortName && station.Ammo > 0;
             var railgunSelected = info != null && info.shortName == Bindings.RailgunShortName && station.Ammo > 0;
             if (gunHatchTrack != null)
             {

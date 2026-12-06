@@ -185,11 +185,11 @@ namespace Wyvern
             var damageAndLivery = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_DAMAGE_AND_LIVERY"));
             var airborneLoadout = Environment.GetEnvironmentVariable("X02S_PROBE_AIRBORNE_LOADOUT");
             var checkPresentation = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_PRESENTATION"));
-            if (!string.IsNullOrEmpty(airborneLoadout) && airborneLoadout != "EML" && airborneLoadout != "stock")
-                throw new InvalidOperationException("Choose EML or stock for the airborne loadout.");
+            if (!string.IsNullOrEmpty(airborneLoadout) && airborneLoadout != "EML" && airborneLoadout != "stock" && airborneLoadout != "gun")
+                throw new InvalidOperationException("Choose EML, stock, or gun for the airborne loadout.");
             var spawnLoadout = airborneLoadout == "stock" ? BuildWeaponsLoadout(definition, stockBays: true) :
                 weaponsOnly ? BuildWeaponsLoadout(definition, externalPylons: true) :
-                airborneLoadout == "EML" ? BuildWeaponsLoadout(definition) : null;
+                airborneLoadout == "EML" || airborneLoadout == "gun" ? BuildWeaponsLoadout(definition) : null;
             if (player.Aircraft != null)
                 player.Aircraft.ReturnToInventory();
             foreach (var step in Spawn(player, staging.Base, definition, spawnLoadout))
@@ -719,6 +719,76 @@ namespace Wyvern
         private IEnumerable<object> CheckAirborneLoadout(Aircraft plane, Pilot pilot, string mode)
         {
             var manager = plane.weaponManager;
+            if (mode == "gun")
+            {
+                var gunStation = plane.weaponStations.Single(station => station.WeaponInfo != null &&
+                    station.WeaponInfo.gun && station.WeaponInfo.shortName != Bindings.RailgunShortName);
+                var otherStation = plane.weaponStations.Single(station => station.WeaponInfo != null &&
+                    station.WeaponInfo.shortName == Bindings.RailgunShortName);
+                var gunHatch = FindNode(plane, "GunHatch_85");
+                var muzzleFlash = FindStationMuzzleFlash(gunStation);
+                var flashLocal = plane.transform.InverseTransformPoint(muzzleFlash.position);
+                if (flashLocal.x < -0.85f || flashLocal.x > -0.60f || flashLocal.z < 4.40f || flashLocal.z > 4.85f)
+                    throw new InvalidOperationException($"Airborne 27mm muzzleFlash misaligned: local={flashLocal:F3}.");
+
+                pilot.SwitchState(pilot.playerState);
+                driven = plane;
+                throttle = 0.85f;
+                brake = 0f;
+                CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+                chaseTarget = new Vector3(0f, 0.2f, 5.0f);
+                chaseCapture = new Vector3(0f, 8.5f, 3.0f);
+
+                manager.SetActiveStation(otherStation.Number);
+                yield return new WaitForSeconds(0.6f);
+                var closedHatch = gunHatch.localRotation;
+                Capture("airborne-hatch-closed");
+                yield return new WaitForEndOfFrame();
+
+                manager.SetActiveStation(gunStation.Number);
+                yield return new WaitForSeconds(0.6f);
+                var openAngle = Quaternion.Angle(closedHatch, gunHatch.localRotation);
+                if (openAngle <= 75f)
+                    throw new InvalidOperationException($"GunHatch_85 did not open cleanly in flight ({openAngle:F1} deg).");
+
+                var health = plane.partLookup.Where(part => part != null).ToDictionary(part => part, part => part.hitPoints);
+                var ammoBefore = gunStation.Ammo;
+                var fireUntil = Time.time + 1.2f;
+                var capturedFire = false;
+                while (Time.time < fireUntil && (gunStation.Ammo > ammoBefore - 3 || !capturedFire))
+                {
+                    pilot.Fire();
+                    if (!capturedFire && gunStation.Ammo < ammoBefore)
+                    {
+                        capturedFire = true;
+                        Capture("airborne-cannon-fire");
+                        yield return new WaitForEndOfFrame();
+                        continue;
+                    }
+                    yield return null;
+                }
+                if (!capturedFire)
+                {
+                    Capture("airborne-cannon-fire");
+                    yield return new WaitForEndOfFrame();
+                }
+
+                var fired = ammoBefore - gunStation.Ammo;
+                if (fired <= 0 || health.Any(entry => entry.Key == null || entry.Key.hitPoints < entry.Value))
+                    throw new InvalidOperationException($"Airborne 27mm firing check failed: fired={fired}, healthIntact={!health.Any(e => e.Key == null || e.Key.hitPoints < e.Value)}.");
+
+                manager.SetActiveStation(otherStation.Number);
+                yield return new WaitForSeconds(0.6f);
+                var reclosedAngle = Quaternion.Angle(closedHatch, gunHatch.localRotation);
+                chaseCapture = Vector3.zero;
+                chaseTarget = Vector3.zero;
+                if (reclosedAngle >= 1.0f)
+                    throw new InvalidOperationException($"GunHatch_85 did not close after deselecting cannon ({reclosedAngle:F1} deg).");
+
+                Logger.LogInfo($"Airborne loadout verified: gun (port muzzleFlash={flashLocal:F3}, fired {fired} rounds, hatch open={openAngle:F1} deg, closed={reclosedAngle:F1} deg, own-aircraft health intact).");
+                yield break;
+            }
+
             var stations = plane.weaponStations.Where(station => station.WeaponInfo != null && station.Ammo > 0 &&
                 (mode == "EML" ? station.WeaponInfo.shortName == Bindings.RailgunShortName : !station.WeaponInfo.gun)).ToArray();
             if (stations.Length != (mode == "EML" ? 1 : 2))
@@ -937,9 +1007,27 @@ namespace Wyvern
             if (hatchAngle < 60f || restowedDoor > 2f)
                 throw new InvalidOperationException($"Gun hatch / railgun stow check failed (hatch={hatchAngle:F1} deg, door={restowedDoor:F1} deg).");
 
-            Logger.LogInfo($"Weapons verified: EML equipped (ammo={stations[emlIndex].Ammo}), deployed (door={doorAngle:F1} deg), gun hatch opened ({hatchAngle:F1} deg), railgun stowed.");
+            manager.SetActiveStation((byte)emlIndex);
+            yield return new WaitForSeconds(0.6f);
+            var reclosedHatch = Quaternion.Angle(closedHatch, gunHatch.localRotation);
+            if (reclosedHatch > 1.0f)
+                throw new InvalidOperationException($"Gun hatch remained open after deselecting cannon ({reclosedHatch:F1} deg).");
 
             var parts = plane.partLookup.Where(p => p != null).ToArray();
+            var allWeaponNodes = plane.GetComponentsInChildren<Transform>(true)
+                .Concat(parts.SelectMany(part => part.GetComponentsInChildren<Transform>(true)))
+                .Distinct().ToArray();
+            var gunHpNode = allWeaponNodes.FirstOrDefault(n => n.name == "gun")
+                ?? throw new InvalidOperationException("Missing gun hardpoint transform.");
+            var gunLocal = plane.transform.InverseTransformPoint(gunHpNode.position);
+            if (gunLocal.x < -0.85f || gunLocal.x > -0.60f || gunLocal.y < 0.15f || gunLocal.y > 0.35f || gunLocal.z < 3.60f || gunLocal.z > 4.10f)
+                throw new InvalidOperationException($"Gun hardpoint is not aligned to port barrel: local={gunLocal:F3}.");
+            var muzzleFlashNode = FindStationMuzzleFlash(stations[gunIndex]);
+            var flashLocal = plane.transform.InverseTransformPoint(muzzleFlashNode.position);
+            if (flashLocal.x < -0.85f || flashLocal.x > -0.60f || flashLocal.y < 0.18f || flashLocal.y > 0.40f || flashLocal.z < 4.40f || flashLocal.z > 4.85f)
+                throw new InvalidOperationException($"27mm muzzleFlash is not aligned to port barrel tip: local={flashLocal:F3}.");
+
+            Logger.LogInfo($"Weapons verified: EML equipped (ammo={stations[emlIndex].Ammo}), deployed (door={doorAngle:F1} deg), gun hatch opened ({hatchAngle:F1} deg)/closed ({reclosedHatch:F1} deg), port gun={gunLocal:F3}, muzzleFlash={flashLocal:F3}, railgun stowed.");
             var wing1 = parts.Single(p => p.name == "wing1_L");
             var cockpit = parts.Single(p => p.name == "cockpit");
             var wing1Tol = Traverse.Create(wing1).Field<ArmorProperties>("armorProperties").Value.pierceTolerance;
@@ -1098,6 +1186,12 @@ namespace Wyvern
             chaseTarget = Vector3.zero;
             Logger.LogInfo($"TailHook, nose light, hardpoints, and hangars verified: stock hook hidden, deployedAmount={finalAmount:F2}, enabled={tailHook.enabled}, scrapePlaying=False, sparks=0, hookDoorMax={maxHookDoorAngle:F1}, lightForwardDot={lightForwardDot:F3}, lightUpDot={lightUpDot:F3}, lightScale={lightNode.localScale.x:F2}, lightMask={lightComp.cullingMask}, lightActive={lightNode.gameObject.activeInHierarchy}, wingPylons=4, shelter1Excluded=True.");
         }
+
+        private static Transform FindStationMuzzleFlash(WeaponStation station) =>
+            station.Weapons.OfType<Gun>()
+                .SelectMany(gun => gun.GetComponentsInChildren<Transform>(true))
+                .FirstOrDefault(node => node.name == "muzzleFlash")
+            ?? throw new InvalidOperationException($"Missing muzzleFlash transform on {station.WeaponInfo?.shortName}.");
 
         private static Bounds LocalColliderEnvelope(Aircraft plane, UnitPart[] parts)
         {
