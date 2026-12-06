@@ -40,7 +40,9 @@ try {
     $metaPath = Join-Path $modDir 'meta.json'
     $metaJson = @"
 {
-  "id": "X02S_Strike_Wyvern",
+  "id": "X-02S Strike Wyvern",
+  "displayName": "X-02S Strike Wyvern",
+  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, deployable ventral EML railgun, animated port 27 mm cannon hatch, fitted hitboxes, 3-screen cockpit MFD board, carrier compatibility, and drop-in custom PNG liveries.",
   "artifact": {
     "fileName": "WyvernFlight.dll",
     "version": "$Version",
@@ -85,7 +87,7 @@ Installation
 Where to Spawn
 --------------
 Select "X-02S Strike Wyvern" at any compatible base or carrier:
-- Airbases with revetment1, hangar_med, or shelter1 (e.g. Maris, Boscali)
+- Airbases with revetment1 or hangar_med (e.g. Maris, Boscali)
 - Fleet Carrier rear elevators (FleetCarrier1: hangar_R1, hangar_R2, hangar_R3)
 
 Controls & Features
