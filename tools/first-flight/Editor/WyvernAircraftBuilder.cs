@@ -451,7 +451,7 @@ public static partial class WyvernFirstFlight
             ("elevator_R", new Vector3(3.55f, 1.15f, -7.45f), new Vector3(2.10f, 1.85f, 4.10f)),
             ("nozzle_L", new Vector3(-1.18f, 0.12f, -8.85f), new Vector3(0.95f, 1.18f, 3.45f)),
             ("nozzle_R", new Vector3(1.18f, 0.12f, -8.85f), new Vector3(0.95f, 1.18f, 3.45f)),
-            ("tail", new Vector3(0f, 0.08f, -7.20f), new Vector3(1.28f, 1.05f, 5.40f)),
+            ("tail", new Vector3(0f, 0.34f, -7.20f), new Vector3(1.28f, 0.80f, 5.40f)),
         };
 
         var colliders = root.GetComponentsInChildren<MeshCollider>(true);

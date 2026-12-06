@@ -31,6 +31,7 @@ namespace Wyvern
         private static int contactsRemaining;
         private static Vector2 cockpitLook;
         private static Vector3 chaseCapture;
+        private static Vector3 chaseTarget;
         private Harmony harmony;
         private bool testCosmetics;
         private Quaternion[] parkedPose;
@@ -605,6 +606,8 @@ namespace Wyvern
                         option.jsonKey == (stockBays ? "bomb_250_internalx3" : Bindings.RailgunMountKey));
                 else if (stockBays && set.name == "Side Weapon Bays")
                     chosen = set.weaponOptions.Single(option => option != null && option.jsonKey == "AAM3_single_internal");
+                else if (set.name == "Tail Hook")
+                    chosen = set.weaponOptions.FirstOrDefault(option => option != null && option.tailHook);
                 loadout.weapons.Add(chosen);
             }
             return loadout;
@@ -622,7 +625,7 @@ namespace Wyvern
                 return;
             var aircraft = observed.transform;
             var position = aircraft.TransformPoint(chaseCapture);
-            var target = aircraft.TransformPoint(new Vector3(0f, 0.5f, -6f));
+            var target = aircraft.TransformPoint(chaseTarget == Vector3.zero ? new Vector3(0f, 0.5f, -6f) : chaseTarget);
             __0.transform.SetPositionAndRotation(position, Quaternion.LookRotation(target - position, aircraft.up));
         }
 
@@ -940,6 +943,71 @@ namespace Wyvern
                 throw new InvalidOperationException("Outer wingtip hitboxes did not re-enable after wings spread.");
 
             Logger.LogInfo($"Hitboxes verified: spread={spreadBounds.size.x:F2}m x {spreadBounds.size.z:F2}m, folded span={foldedBounds.size.x:F2}m, armor pierceTol wing1_L={wing1Tol:F1}/cockpit={cockpitTol:F1}.");
+
+            var tailHook = plane.GetComponentInChildren<TailHook>(true) ??
+                parts.Select(p => p.GetComponentInChildren<TailHook>(true)).FirstOrDefault(h => h != null);
+            if (tailHook == null)
+                throw new InvalidOperationException("TailHook was not equipped for the weapons probe.");
+            var hiddenRenderers = tailHook.GetComponentsInChildren<Renderer>(true);
+            if (hiddenRenderers.Length == 0 || hiddenRenderers.Any(r => r.enabled))
+                throw new InvalidOperationException("Stock TailHook renderer remained visible.");
+
+            var hookDeployedAmount = AccessTools.Field(typeof(TailHook), "deployedAmount");
+            var hookDeployedFlag = AccessTools.Field(typeof(TailHook), "deployed");
+            var scrapeSourceField = AccessTools.Field(typeof(Aircraft), "scrapeSource");
+            var sparksEmitterField = AccessTools.Field(typeof(Aircraft), "sparksEmitter");
+            bool IsScraping()
+            {
+                var src = scrapeSourceField.GetValue(plane) as UnityEngine.Object;
+                var emitter = sparksEmitterField.GetValue(plane) as UnityEngine.Object;
+                var playing = src != null && Traverse.Create(src).Property<bool>("isPlaying").Value;
+                var particles = emitter != null ? Traverse.Create(emitter).Property<int>("particleCount").Value : 0;
+                return playing || particles > 0;
+            }
+
+            var initialAmount = (float)hookDeployedAmount.GetValue(tailHook);
+            if (!Mathf.Approximately(initialAmount, 0f) || tailHook.enabled || IsScraping())
+                throw new InvalidOperationException($"TailHook scraped on spawn: deployedAmount={initialAmount:F3}, enabled={tailHook.enabled}, scraping={IsScraping()}.");
+
+            var hookDoor = FindNode(plane, "LandingHookDoor_83");
+            var stowedHookDoor = hookDoor.localRotation;
+            hookDeployedAmount.SetValue(tailHook, 0.30f);
+            hookDeployedFlag.SetValue(tailHook, false);
+            tailHook.enabled = true;
+            var maxHookDoorAngle = 0f;
+            var hookUntil = Time.time + 0.9f;
+            while (Time.time < hookUntil)
+            {
+                maxHookDoorAngle = Mathf.Max(maxHookDoorAngle, Quaternion.Angle(stowedHookDoor, hookDoor.localRotation));
+                yield return null;
+            }
+            var finalHookDoorAngle = Quaternion.Angle(stowedHookDoor, hookDoor.localRotation);
+            var finalAmount = (float)hookDeployedAmount.GetValue(tailHook);
+            if (maxHookDoorAngle < 5f || finalHookDoorAngle > 1f || !Mathf.Approximately(finalAmount, 0f) || tailHook.enabled || IsScraping())
+                throw new InvalidOperationException($"TailHook sweep failed: maxDoor={maxHookDoorAngle:F1}, finalDoor={finalHookDoorAngle:F1}, deployedAmount={finalAmount:F3}, enabled={tailHook.enabled}, scraping={IsScraping()}.");
+
+            var lightNode = plane.GetComponentsInChildren<Transform>(true).FirstOrDefault(n => n.name == "gearLight_F_effects");
+            if (lightNode == null)
+                throw new InvalidOperationException("Missing gearLight_F_effects on aircraft.");
+            var lightForwardDot = Vector3.Dot(plane.transform.forward, lightNode.forward);
+            var lightUpDot = Vector3.Dot(plane.transform.up, lightNode.forward);
+            if (lightForwardDot <= 0.99f || lightUpDot >= 0f || lightUpDot <= -0.15f)
+                throw new InvalidOperationException($"Nose landing light misaligned: forwardDot={lightForwardDot:F3}, upDot={lightUpDot:F3}.");
+
+            CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+            chaseTarget = new Vector3(0f, -0.5f, -4.0f);
+            chaseCapture = new Vector3(-10.5f, -0.4f, 0.5f);
+            yield return null;
+            Capture("parked-side");
+            yield return new WaitForEndOfFrame();
+            chaseTarget = new Vector3(0f, -0.5f, 2.0f);
+            chaseCapture = new Vector3(-9.5f, 0.6f, 9.5f);
+            yield return null;
+            Capture("parked-front-quarter");
+            yield return new WaitForEndOfFrame();
+            chaseCapture = Vector3.zero;
+            chaseTarget = Vector3.zero;
+            Logger.LogInfo($"TailHook and nose light verified: stock hook hidden, deployedAmount={finalAmount:F2}, enabled={tailHook.enabled}, scrapePlaying=False, sparks=0, hookDoorMax={maxHookDoorAngle:F1}, lightForwardDot={lightForwardDot:F3}, lightUpDot={lightUpDot:F3}, lightActive={lightNode.gameObject.activeInHierarchy}.");
         }
 
         private static Bounds LocalColliderEnvelope(Aircraft plane, UnitPart[] parts)

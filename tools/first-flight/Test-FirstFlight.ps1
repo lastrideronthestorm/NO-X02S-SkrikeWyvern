@@ -75,7 +75,7 @@ try {
   "id": "X02S_Strike_Wyvern",
   "artifact": {
     "fileName": "WyvernFlight.dll",
-    "version": "0.9.0",
+    "version": "0.9.1",
     "category": "release",
     "type": "plugin",
     "gameVersion": "0.34.6",

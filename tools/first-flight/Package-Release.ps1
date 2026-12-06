@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Destination,
-    [string]$Version = '0.9.0'
+    [string]$Version = '0.9.1'
 )
 
 $ErrorActionPreference = 'Stop'

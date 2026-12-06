@@ -124,6 +124,7 @@ public static partial class WyvernFirstFlight
         var landingEffects = FindNode(stock, "gearLight_F_effects");
         landingEffects.SetParent(landingLens, true);
         landingEffects.position = landingLens.position + root.transform.forward * 0.025f;
+        landingEffects.rotation = root.transform.rotation * Quaternion.Euler(3.43f, 0f, 0f);
 
         var strobeLens = FindNode(model, "StrobeLightGlass_mat_Wyvern_Glass_0");
         var strobe = AddPresentationNode(strobeLens, Bindings.Strobe, strobeLens.position);

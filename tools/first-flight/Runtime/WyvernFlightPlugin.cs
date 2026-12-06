@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Wyvern
 {
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.0")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.1")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -144,6 +144,7 @@ namespace Wyvern
         private WyvernDamageVisuals damageVisuals;
         private BayDoor[] ventralBayDoors;
         private BayDoor[] sideBayDoors;
+        private Transform tailHookAnchor;
         private TailHook tailHook;
         private float nextHookSearch;
         private float lastHookAmount = -1f;
@@ -174,6 +175,7 @@ namespace Wyvern
         {
             aircraft = owner;
             var allNodes = aircraft.GetComponentsInChildren<Transform>(true);
+            tailHookAnchor = Array.Find(allNodes, node => node.name == "tailHook_attachment");
             visual = Find(allNodes, Bindings.VisualRoot).gameObject;
             var animation = visual.GetComponent<Animation>();
             gearTrack = animation.GetClip(Bindings.GearClip);
@@ -296,10 +298,15 @@ namespace Wyvern
         {
             if (hookTrack == null)
                 return;
-            if (tailHook == null && Time.time >= nextHookSearch)
+            if (tailHook == null)
             {
-                nextHookSearch = Time.time + 0.5f;
-                tailHook = aircraft.GetComponentInChildren<TailHook>(true);
+                if (tailHookAnchor != null && tailHookAnchor.childCount > 0)
+                    tailHook = tailHookAnchor.GetComponentInChildren<TailHook>(true);
+                else if (Time.time >= nextHookSearch)
+                {
+                    nextHookSearch = Time.time + 0.5f;
+                    tailHook = FindTailHookFallback();
+                }
                 if (tailHook != null)
                 {
                     foreach (var renderer in tailHook.GetComponentsInChildren<Renderer>(true))
@@ -312,6 +319,25 @@ namespace Wyvern
                 lastHookAmount = amount;
                 hookTrack.SampleAnimation(visual, amount * hookTrack.length);
             }
+        }
+
+        private TailHook FindTailHookFallback()
+        {
+            var hook = aircraft.GetComponentInChildren<TailHook>(true);
+            if (hook != null)
+                return hook;
+            if (aircraft.partLookup == null)
+                return null;
+            for (var index = 0; index < aircraft.partLookup.Count; index++)
+            {
+                var part = aircraft.partLookup[index];
+                if (part == null)
+                    continue;
+                hook = part.GetComponentInChildren<TailHook>(true);
+                if (hook != null)
+                    return hook;
+            }
+            return null;
         }
 
         private void UpdateWeapons()
