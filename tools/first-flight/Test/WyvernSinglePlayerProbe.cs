@@ -941,6 +941,31 @@ namespace Wyvern
                 var recoilBefore = recoil == null ? 0f : (float)recoil.GetValue(gun);
                 var health = plane.partLookup.Where(part => part != null).ToDictionary(part => part, part => part.hitPoints);
                 var ammo = station.Ammo;
+                var sideBayDoors = mode == "EML"
+                    ? new[] { "BarDoor1_250", "BarDoor2_248", "BarDoor3_254", "BarDoor4_252" }.Select(name => FindNode(plane, name)).ToArray()
+                    : Array.Empty<Transform>();
+                var closedSideBayDoors = sideBayDoors.Select(door => door.localRotation).ToArray();
+                var maxSideBayDoor = 0f;
+                var elevon = mode == "EML" ? FindNode(plane, "PortElevon_52") : null;
+                var prevElevonRot = elevon != null ? elevon.localRotation : Quaternion.identity;
+                var maxElevonStep = 0f;
+                var elevonSamples = 0;
+                void SampleEmlChecks(bool measureStep)
+                {
+                    if (mode != "EML")
+                        return;
+                    foreach (var doorIndex in Enumerable.Range(0, sideBayDoors.Length))
+                        maxSideBayDoor = Mathf.Max(maxSideBayDoor, Quaternion.Angle(closedSideBayDoors[doorIndex], sideBayDoors[doorIndex].localRotation));
+                    var rot = elevon.localRotation;
+                    if (float.IsNaN(rot.x) || float.IsNaN(rot.y) || float.IsNaN(rot.z) || float.IsNaN(rot.w))
+                        throw new InvalidOperationException("PortElevon_52 produced NaN rotation.");
+                    if (measureStep)
+                    {
+                        maxElevonStep = Mathf.Max(maxElevonStep, Quaternion.Angle(prevElevonRot, rot));
+                        elevonSamples++;
+                    }
+                    prevElevonRot = rot;
+                }
                 var launchedBefore = mode == "stock"
                     ? new HashSet<Missile>(FindObjectsOfType<Missile>())
                     : null;
@@ -951,10 +976,12 @@ namespace Wyvern
                 {
                     maxDoor = Mathf.Max(maxDoor, DoorAngle());
                     TrackSidePylon();
+                    SampleEmlChecks(true);
                     yield return null;
                 }
                 maxDoor = Mathf.Max(maxDoor, DoorAngle());
                 TrackSidePylon();
+                SampleEmlChecks(true);
                 var recoilAfter = recoil == null ? 0f : (float)recoil.GetValue(gun);
                 var released = mode == "EML";
                 if (mode == "stock")
@@ -983,13 +1010,36 @@ namespace Wyvern
                         yield return null;
                     }
                 }
+                if (mode == "EML")
+                {
+                    chaseTarget = new Vector3(0f, -0.4f, -1.5f);
+                    chaseCapture = new Vector3(-4.5f, -2.2f, -6.5f);
+                    SampleEmlChecks(false);
+                    yield return null;
+                }
                 Capture(mode == "EML" ? "eml-shot" : sideBay ? "side-bay-launch" : "forward-bay-release");
-                yield return new WaitForSeconds(0.55f);
+                if (mode == "EML")
+                {
+                    chaseCapture = Vector3.zero;
+                    chaseTarget = Vector3.zero;
+                    SampleEmlChecks(false);
+                    var postFireUntil = Time.realtimeSinceStartup + 0.8f;
+                    while (Time.realtimeSinceStartup < postFireUntil)
+                    {
+                        SampleEmlChecks(true);
+                        yield return null;
+                    }
+                }
+                else
+                {
+                    yield return new WaitForSeconds(0.55f);
+                }
                 if (station.Ammo != ammo - 1 || maxDoor < 10f || !released ||
                     (sideBay && (maxPylonDrop < 0.10f || maxHpDrop < 0.10f)) ||
+                    (mode == "EML" && (maxSideBayDoor >= 0.5f || elevonSamples < 10 || maxElevonStep >= 3.0f)) ||
                     health.Any(entry => entry.Key == null || entry.Key.hitPoints < entry.Value) ||
                     (recoil != null && recoilAfter <= recoilBefore))
-                    throw new InvalidOperationException($"{label} verification failed: ammo {ammo}->{station.Ammo}, door={maxDoor:F1}°, pylonDrop={maxPylonDrop:F3}m, hpDrop={maxHpDrop:F3}m, released={released}, recoil={recoilBefore:F2}->{recoilAfter:F2}, radar altitude={plane.radarAlt:F0} m.");
+                    throw new InvalidOperationException($"{label} verification failed: ammo {ammo}->{station.Ammo}, door={maxDoor:F1}°, sideBayDoorMax={maxSideBayDoor:F2}°, elevonMaxStep={maxElevonStep:F2}° ({elevonSamples} samples), pylonDrop={maxPylonDrop:F3}m, hpDrop={maxHpDrop:F3}m, released={released}, recoil={recoilBefore:F2}->{recoilAfter:F2}, radar altitude={plane.radarAlt:F0} m.");
 
                 if (mode == "EML")
                 {
@@ -997,6 +1047,7 @@ namespace Wyvern
                     while (!station.Ready())
                     {
                         CheckDeadline(deadline, "EML did not become ready after firing.");
+                        SampleEmlChecks(true);
                         yield return null;
                     }
                     var cannon = plane.weaponStations.Single(item => item.WeaponInfo != null &&
@@ -1005,8 +1056,13 @@ namespace Wyvern
                     yield return new WaitForSeconds(1.7f);
                     if (DoorAngle() > 2f)
                         throw new InvalidOperationException("EML did not stow after the live shot.");
+                    if (maxSideBayDoor >= 0.5f || maxElevonStep >= 3.0f)
+                        throw new InvalidOperationException($"EML side bay / elevon regression: sideBayDoorMax={maxSideBayDoor:F2}°, elevonMaxStep={maxElevonStep:F2}° ({elevonSamples} samples).");
                 }
-                Logger.LogInfo($"{label} airborne release: ammo {ammo}->{station.Ammo}, door={maxDoor:F1}°, recoil={recoilAfter:F2}, own-aircraft health intact.");
+                var emlMetrics = mode == "EML"
+                    ? $", sideBayDoorMax={maxSideBayDoor:F2}°, elevonMaxStep={maxElevonStep:F2}° ({elevonSamples} samples)"
+                    : string.Empty;
+                Logger.LogInfo($"{label} airborne release: ammo {ammo}->{station.Ammo}, door={maxDoor:F1}°{emlMetrics}, recoil={recoilAfter:F2}, own-aircraft health intact.");
             }
             Logger.LogInfo($"Airborne loadout verified: {mode}.");
         }

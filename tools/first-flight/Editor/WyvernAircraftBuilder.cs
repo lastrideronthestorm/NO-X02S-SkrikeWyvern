@@ -316,7 +316,8 @@ public static partial class WyvernFirstFlight
         infoProps.FindProperty("blastDamage").floatValue = 20f;
         infoProps.FindProperty("armorTierEffectiveness").floatValue = 9f;
         infoProps.FindProperty("dragCoef").floatValue = 0.025f;
-        infoProps.FindProperty("useWeaponDoors").boolValue = true;
+        // Dedicated WyvernRailgun pod doors animate independently; avoid triggering stock Forward Bay doors on fire.
+        infoProps.FindProperty("useWeaponDoors").boolValue = false;
         infoProps.FindProperty("weaponIcon").objectReferenceValue = stockGunInfo.weaponIcon;
         var req = infoProps.FindProperty("targetRequirements");
         req.FindPropertyRelative("maxSpeed").floatValue = 100000f;

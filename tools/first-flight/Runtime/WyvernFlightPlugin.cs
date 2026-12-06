@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Wyvern
 {
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.4")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.5")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -143,7 +143,8 @@ namespace Wyvern
         private Turbojet[] engines;
         private WyvernPresentation presentation;
         private WyvernDamageVisuals damageVisuals;
-        private BayDoor[] ventralBayDoors;
+        private BayDoor[] forwardBayDoors;
+        private BayDoor[] rearBayDoors;
         private BayDoor[] sideBayDoors;
         private Transform flareDoorHingeL;
         private Transform flareDoorHingeR;
@@ -227,7 +228,8 @@ namespace Wyvern
                 .Select(part => (Part: part, Collider: part.GetComponent<Collider>()))
                 .Where(entry => entry.Collider != null).ToArray();
             var allBayDoors = owner.GetComponentsInChildren<BayDoor>(true);
-            ventralBayDoors = allBayDoors.Where(door => door.name.StartsWith("weaponDoor_", StringComparison.Ordinal)).ToArray();
+            forwardBayDoors = allBayDoors.Where(door => door.name.StartsWith("weaponDoor_F", StringComparison.Ordinal)).ToArray();
+            rearBayDoors = allBayDoors.Where(door => door.name.StartsWith("weaponDoor_R", StringComparison.Ordinal)).ToArray();
             sideBayDoors = allBayDoors.Where(door => door.name.StartsWith("sideBayDoor_", StringComparison.Ordinal)).ToArray();
             baseRcs = owner.RCS;
             if (nozzleTrack != null)
@@ -442,9 +444,17 @@ namespace Wyvern
         private void UpdateWeapons()
         {
             var ventralOpen = 0f;
-            if (ventralBayDoors != null)
+            if (rearBayDoors != null)
             {
-                foreach (var door in ventralBayDoors)
+                foreach (var door in rearBayDoors)
+                {
+                    if (door != null)
+                        ventralOpen = Mathf.Max(ventralOpen, Mathf.Clamp01(BayDoorOpenAmount(door)));
+                }
+            }
+            if (forwardBayDoors != null && !HasRailgunEquipped())
+            {
+                foreach (var door in forwardBayDoors)
                 {
                     if (door != null)
                         ventralOpen = Mathf.Max(ventralOpen, Mathf.Clamp01(BayDoorOpenAmount(door)));
@@ -773,12 +783,20 @@ namespace Wyvern
             private readonly Quaternion reverseRest;
             private readonly Quaternion pivotRest;
             private readonly bool composesWithWings;
+            private readonly float deadbandDeg;
+            private readonly float smoothTime;
+            private float filteredTarget;
+            private float smoothedAngle;
+            private float angleVelocity;
 
             internal Surface(Transform hinge, Transform pivot, bool composesWithWings)
             {
                 this.hinge = hinge;
                 this.pivot = pivot;
                 this.composesWithWings = composesWithWings;
+                // Wing-root/aft tailerons compose with wing fold and amplify 50 Hz FBW micro-reversals.
+                deadbandDeg = composesWithWings ? 0.35f : 0.15f;
+                smoothTime = composesWithWings ? 0.08f : 0.045f;
                 reverseRest = Quaternion.Inverse(hinge.localRotation);
                 pivotRest = pivot.localRotation;
             }
@@ -788,8 +806,28 @@ namespace Wyvern
                 if (hinge == null || pivot == null)
                     return 0f;
                 var deflection = reverseRest * hinge.localRotation;
-                pivot.localRotation = (composesWithWings ? pivot.localRotation : pivotRest) * deflection;
-                return Quaternion.Angle(Quaternion.identity, deflection);
+                var sign = deflection.w < 0f ? -1f : 1f;
+                var rawAngle = 2f * Mathf.Atan2(deflection.x * sign, deflection.w * sign) * Mathf.Rad2Deg;
+                var dt = Time.deltaTime;
+                if (dt > 0f)
+                {
+                    if (rawAngle > filteredTarget + deadbandDeg)
+                        filteredTarget = rawAngle - deadbandDeg;
+                    else if (rawAngle < filteredTarget - deadbandDeg)
+                        filteredTarget = rawAngle + deadbandDeg;
+                    if (Mathf.Abs(rawAngle) <= 0.05f)
+                        filteredTarget = Mathf.MoveTowards(filteredTarget, 0f, dt * 8f);
+                    smoothedAngle = Mathf.SmoothDamp(smoothedAngle, filteredTarget, ref angleVelocity,
+                        smoothTime, Mathf.Infinity, dt);
+                    if (Mathf.Abs(smoothedAngle) < 0.005f && Mathf.Abs(filteredTarget) < 0.005f)
+                    {
+                        smoothedAngle = 0f;
+                        angleVelocity = 0f;
+                    }
+                }
+                var smoothDeflection = Quaternion.AngleAxis(smoothedAngle, Vector3.right);
+                pivot.localRotation = (composesWithWings ? pivot.localRotation : pivotRest) * smoothDeflection;
+                return Mathf.Abs(smoothedAngle);
             }
         }
 
