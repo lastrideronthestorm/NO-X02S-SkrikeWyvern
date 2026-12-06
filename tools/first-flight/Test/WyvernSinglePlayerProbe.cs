@@ -22,6 +22,7 @@ namespace Wyvern
         private static float brake;
         private static int inputFrames;
         private static string aircraftId;
+        private static string spawnedHangarName;
         private static Action<string> write;
         private static Aircraft observed;
         private static Aircraft initialized;
@@ -134,11 +135,24 @@ namespace Wyvern
             var hangarName = Environment.GetEnvironmentVariable("X02S_PROBE_HANGAR");
             if (!string.IsNullOrEmpty(hangarName))
                 SelectDiagnosticHangar(baseName, hangarName);
+            var availField = AccessTools.Field(typeof(Hangar), "availableAircraft");
+            bool HangarOffers(Hangar h) => h != null && ((AircraftDefinition[])availField.GetValue(h))
+                .Any(d => d != null && d.jsonKey == aircraftId);
             var candidates = FindObjectsOfType<Airbase>().Where(airbase => airbase.CurrentHQ != null &&
-                    (string.IsNullOrEmpty(baseName) || airbase.name == baseName || airbase.name.Contains(baseName)))
-                .Select(airbase => new { Base = airbase, Choices = airbase.GetAvailableAircraft().ToArray() })
+                    (string.IsNullOrEmpty(baseName) || airbase.name == baseName || airbase.name.Contains(baseName) ||
+                     (baseName == "hangar_med" && airbase.hangars != null &&
+                      airbase.hangars.Any(h => h.name == "hangar_med" && HangarOffers(h)))))
+                .Select(airbase => new
+                {
+                    Base = airbase,
+                    Choices = airbase.GetAvailableAircraft().ToArray(),
+                    FirstMatchingHangar = (airbase.hangars ?? Enumerable.Empty<Hangar>()).FirstOrDefault(HangarOffers)?.name ?? "",
+                    OfferingCount = (airbase.hangars ?? Enumerable.Empty<Hangar>()).Count(HangarOffers)
+                })
                 .Where(candidate => candidate.Choices.Any(plane => plane.jsonKey == aircraftId))
                 .OrderByDescending(candidate => candidate.Base.CurrentHQ == player.HQ)
+                .ThenByDescending(candidate => baseName == "hangar_med" && candidate.FirstMatchingHangar == "hangar_med")
+                .ThenBy(candidate => baseName == "hangar_med" ? candidate.OfferingCount : 0)
                 .ThenBy(candidate => candidate.Base.name, StringComparer.Ordinal).ToArray();
             if (candidates.Length == 0)
                 throw new InvalidOperationException($"Free Flight has no matching airbase that offers {aircraftId} at {baseName ?? "any base"}.");
@@ -174,12 +188,15 @@ namespace Wyvern
             if (!string.IsNullOrEmpty(airborneLoadout) && airborneLoadout != "EML" && airborneLoadout != "stock")
                 throw new InvalidOperationException("Choose EML or stock for the airborne loadout.");
             var spawnLoadout = airborneLoadout == "stock" ? BuildWeaponsLoadout(definition, stockBays: true) :
-                weaponsOnly || airborneLoadout == "EML" ? BuildWeaponsLoadout(definition) : null;
+                weaponsOnly ? BuildWeaponsLoadout(definition, externalPylons: true) :
+                airborneLoadout == "EML" ? BuildWeaponsLoadout(definition) : null;
             if (player.Aircraft != null)
                 player.Aircraft.ReturnToInventory();
             foreach (var step in Spawn(player, staging.Base, definition, spawnLoadout))
                 yield return step;
             var plane = observed;
+            if (baseName == "hangar_med" && spawnedHangarName != "hangar_med")
+                throw new InvalidOperationException($"Expected spawn in hangar_med at {staging.Base.name}, got {spawnedHangarName}.");
             Logger.LogInfo("Local player spawned " + plane.definition.jsonKey + " id=" + plane.persistentID + ".");
             driven = plane;
             brake = 1f;
@@ -592,7 +609,7 @@ namespace Wyvern
             return mount.jsonKey;
         }
 
-        private static Loadout BuildWeaponsLoadout(AircraftDefinition definition, bool stockBays = false)
+        private static Loadout BuildWeaponsLoadout(AircraftDefinition definition, bool stockBays = false, bool externalPylons = false)
         {
             var manager = definition.unitPrefab.GetComponentInChildren<WeaponManager>(true);
             var loadout = new Loadout();
@@ -604,8 +621,12 @@ namespace Wyvern
                 else if (set.name == "Forward Weapon Bay")
                     chosen = set.weaponOptions.Single(option => option != null &&
                         option.jsonKey == (stockBays ? "bomb_250_internalx3" : Bindings.RailgunMountKey));
-                else if (stockBays && set.name == "Side Weapon Bays")
+                else if ((stockBays || externalPylons) && set.name == "Side Weapon Bays")
                     chosen = set.weaponOptions.Single(option => option != null && option.jsonKey == "AAM3_single_internal");
+                else if (externalPylons && set.name == "Inner Wing Pylons")
+                    chosen = set.weaponOptions.Single(option => option != null && option.jsonKey == "bomb_250_glide_double");
+                else if (externalPylons && set.name == "Outer Wing Pylons")
+                    chosen = set.weaponOptions.Single(option => option != null && option.jsonKey == "AAM1_single");
                 else if (set.name == "Tail Hook")
                     chosen = set.weaponOptions.FirstOrDefault(option => option != null && option.tailHook);
                 loadout.weapons.Add(chosen);
@@ -797,6 +818,12 @@ namespace Wyvern
                 .Where(renderer => renderer != null).ToArray();
             if (slimeRenderers.Length != 5)
                 throw new InvalidOperationException($"Expected 5 formation slime light renderers, found {slimeRenderers.Length}.");
+            foreach (var pylonName in new[] { "PortOptionalPylon1_265", "PortOptionalPylon2_264", "StarOptionalPylon1_266", "StarOptionalPylon2_267" })
+            {
+                var pylonRenderer = FindNode(plane, pylonName).GetComponentInChildren<MeshRenderer>(true);
+                if (pylonRenderer == null || pylonRenderer.enabled)
+                    throw new InvalidOperationException($"Empty optional wing pylon {pylonName} remained visible on clean aircraft.");
+            }
 
             var bodyRenderer = FindNode(plane, "MainBody_mat_Wyvern_ext1_0").GetComponent<Renderer>();
             var elevonRenderer = FindNode(plane, "PortElevon_mat_Wyvern_ext2_0").GetComponent<Renderer>();
@@ -936,6 +963,14 @@ namespace Wyvern
             var foldedBounds = LocalColliderEnvelope(plane, parts);
             if (foldedBounds.size.x >= 14.0f)
                 throw new InvalidOperationException($"Folded airframe hitbox span did not shrink: {foldedBounds.size.x:F2}m.");
+            CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+            chaseTarget = new Vector3(0f, 0f, -2.0f);
+            chaseCapture = new Vector3(0f, 14.5f, -5.5f);
+            yield return null;
+            Capture("parked-weapons-folded");
+            yield return new WaitForEndOfFrame();
+            chaseCapture = Vector3.zero;
+            chaseTarget = Vector3.zero;
 
             ToggleCosmetic(plane, false, true);
             yield return new WaitForSeconds(2.5f);
@@ -989,25 +1024,79 @@ namespace Wyvern
             var lightNode = plane.GetComponentsInChildren<Transform>(true).FirstOrDefault(n => n.name == "gearLight_F_effects");
             if (lightNode == null)
                 throw new InvalidOperationException("Missing gearLight_F_effects on aircraft.");
+            var lightComp = lightNode.GetComponent<Light>();
             var lightForwardDot = Vector3.Dot(plane.transform.forward, lightNode.forward);
             var lightUpDot = Vector3.Dot(plane.transform.up, lightNode.forward);
-            if (lightForwardDot <= 0.99f || lightUpDot >= 0f || lightUpDot <= -0.15f)
-                throw new InvalidOperationException($"Nose landing light misaligned: forwardDot={lightForwardDot:F3}, upDot={lightUpDot:F3}.");
+            if (lightForwardDot <= 0.985f || lightUpDot >= -0.08f || lightUpDot <= -0.20f ||
+                lightNode.localScale.x > 0.16f || lightComp == null || (lightComp.cullingMask & (1 << 14)) != 0)
+                throw new InvalidOperationException($"Nose landing light misaligned: forwardDot={lightForwardDot:F3}, upDot={lightUpDot:F3}, scale={lightNode.localScale.x:F3}, mask={lightComp?.cullingMask}.");
+
+            var worldToPlane = plane.transform.worldToLocalMatrix;
+            var allNodes = plane.GetComponentsInChildren<Transform>(true)
+                .Concat(parts.SelectMany(part => part.GetComponentsInChildren<Transform>(true)))
+                .Distinct().ToArray();
+            Transform FindAnyNode(string nodeName) => allNodes.FirstOrDefault(n => n.name == nodeName)
+                ?? throw new InvalidOperationException($"Missing aircraft/part node {nodeName}.");
+
+            foreach (var spec in new[]
+            {
+                (Hardpoint: "hardpoint_pylon_L1", Visual: "PortOptionalPylon1_265"),
+                (Hardpoint: "hardpoint_pylon_R1", Visual: "StarOptionalPylon1_266"),
+                (Hardpoint: "hardpoint_pylon_L2", Visual: "PortOptionalPylon2_264"),
+                (Hardpoint: "hardpoint_pylon_R2", Visual: "StarOptionalPylon2_267"),
+            })
+            {
+                var hp = FindAnyNode(spec.Hardpoint);
+                var pylonNode = FindAnyNode(spec.Visual);
+                var pylonRenderer = pylonNode.GetComponentInChildren<MeshRenderer>(true);
+                if (pylonRenderer == null || !pylonRenderer.enabled)
+                    throw new InvalidOperationException($"Equipped wing pylon {spec.Visual} was not visible.");
+                var hpLocal = plane.transform.InverseTransformPoint(hp.position);
+                if (Mathf.Abs(hpLocal.x) >= 4.5f)
+                    throw new InvalidOperationException($"Wing hardpoint {spec.Hardpoint} is too far outboard (x={hpLocal.x:F3}).");
+                var pylonBounds = LocalBoundsEnvelope(worldToPlane, pylonNode, pylonNode.GetComponentInChildren<MeshFilter>(true).sharedMesh.bounds);
+                var expected = new Vector3(pylonBounds.center.x, pylonBounds.min.y + 0.02f, pylonBounds.center.z);
+                var offset = Vector3.Distance(hpLocal, expected);
+                if (offset > 0.06f)
+                    throw new InvalidOperationException($"Hardpoint {spec.Hardpoint} mismatch: hp={hpLocal:F3}, expected={expected:F3}, delta={offset:F3}.");
+            }
+
+            foreach (var sideBayName in new[] { "sideWeaponBay_L", "sideWeaponBay_R" })
+            {
+                var bayLocal = plane.transform.InverseTransformPoint(FindAnyNode(sideBayName).position);
+                if (bayLocal.z >= -2.0f)
+                    throw new InvalidOperationException($"Side bay hardpoint {sideBayName} is too far forward (z={bayLocal.z:F3}).");
+            }
+
+            var availField = AccessTools.Field(typeof(Hangar), "availableAircraft");
+            var allHangars = FindObjectsOfType<Airbase>().SelectMany(a => a.hangars ?? Enumerable.Empty<Hangar>())
+                .Where(h => h != null).ToArray();
+            bool OffersWyvern(Hangar h) => ((AircraftDefinition[])availField.GetValue(h))
+                .Any(d => d != null && d.jsonKey == Bindings.AircraftId);
+            if (allHangars.Any(h => h.name == "shelter1" && OffersWyvern(h)) ||
+                !allHangars.Any(h => h.name == "hangar_med" && OffersWyvern(h)) ||
+                !allHangars.Any(h => h.name == "revetment1" && OffersWyvern(h)))
+                throw new InvalidOperationException("Hangar registration check failed: expected shelter1 excluded, hangar_med and revetment1 included.");
 
             CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
-            chaseTarget = new Vector3(0f, -0.5f, -4.0f);
-            chaseCapture = new Vector3(-10.5f, -0.4f, 0.5f);
+            chaseTarget = new Vector3(0f, -0.5f, 2.5f);
+            chaseCapture = new Vector3(-7.5f, -0.7f, 10.5f);
             yield return null;
-            Capture("parked-side");
+            Capture("parked-front-left-low");
             yield return new WaitForEndOfFrame();
-            chaseTarget = new Vector3(0f, -0.5f, 2.0f);
-            chaseCapture = new Vector3(-9.5f, 0.6f, 9.5f);
+            chaseTarget = new Vector3(0f, -0.2f, 5.5f);
+            chaseCapture = new Vector3(-8.0f, -0.2f, 5.5f);
             yield return null;
-            Capture("parked-front-quarter");
+            Capture("parked-nose-side");
+            yield return new WaitForEndOfFrame();
+            chaseTarget = new Vector3(0f, -0.2f, -3.5f);
+            chaseCapture = new Vector3(-7.5f, 1.8f, -10.5f);
+            yield return null;
+            Capture("parked-weapons-spread");
             yield return new WaitForEndOfFrame();
             chaseCapture = Vector3.zero;
             chaseTarget = Vector3.zero;
-            Logger.LogInfo($"TailHook and nose light verified: stock hook hidden, deployedAmount={finalAmount:F2}, enabled={tailHook.enabled}, scrapePlaying=False, sparks=0, hookDoorMax={maxHookDoorAngle:F1}, lightForwardDot={lightForwardDot:F3}, lightUpDot={lightUpDot:F3}, lightActive={lightNode.gameObject.activeInHierarchy}.");
+            Logger.LogInfo($"TailHook, nose light, hardpoints, and hangars verified: stock hook hidden, deployedAmount={finalAmount:F2}, enabled={tailHook.enabled}, scrapePlaying=False, sparks=0, hookDoorMax={maxHookDoorAngle:F1}, lightForwardDot={lightForwardDot:F3}, lightUpDot={lightUpDot:F3}, lightScale={lightNode.localScale.x:F2}, lightMask={lightComp.cullingMask}, lightActive={lightNode.gameObject.activeInHierarchy}, wingPylons=4, shelter1Excluded=True.");
         }
 
         private static Bounds LocalColliderEnvelope(Aircraft plane, UnitPart[] parts)
@@ -1020,23 +1109,33 @@ namespace Wyvern
                 var col = part.GetComponent<MeshCollider>();
                 if (col == null || !col.enabled || col.sharedMesh == null)
                     continue;
-                var meshBounds = col.sharedMesh.bounds;
-                var toPlane = inv * col.transform.localToWorldMatrix;
-                for (var corner = 0; corner < 8; corner++)
+                var partBounds = LocalBoundsEnvelope(inv, col.transform, col.sharedMesh.bounds);
+                if (!initialized)
                 {
-                    var localCorner = meshBounds.center + Vector3.Scale(meshBounds.extents, new Vector3(
-                        (corner & 1) == 0 ? -1f : 1f,
-                        (corner & 2) == 0 ? -1f : 1f,
-                        (corner & 4) == 0 ? -1f : 1f));
-                    var point = toPlane.MultiplyPoint3x4(localCorner);
-                    if (!initialized)
-                    {
-                        result = new Bounds(point, Vector3.zero);
-                        initialized = true;
-                    }
-                    else
-                        result.Encapsulate(point);
+                    result = partBounds;
+                    initialized = true;
                 }
+                else
+                    result.Encapsulate(partBounds);
+            }
+            return result;
+        }
+
+        private static Bounds LocalBoundsEnvelope(Matrix4x4 worldToPlane, Transform target, Bounds localBounds)
+        {
+            var toPlane = worldToPlane * target.localToWorldMatrix;
+            var result = default(Bounds);
+            for (var corner = 0; corner < 8; corner++)
+            {
+                var localCorner = localBounds.center + Vector3.Scale(localBounds.extents, new Vector3(
+                    (corner & 1) == 0 ? -1f : 1f,
+                    (corner & 2) == 0 ? -1f : 1f,
+                    (corner & 4) == 0 ? -1f : 1f));
+                var point = toPlane.MultiplyPoint3x4(localCorner);
+                if (corner == 0)
+                    result = new Bounds(point, Vector3.zero);
+                else
+                    result.Encapsulate(point);
             }
             return result;
         }
@@ -1050,6 +1149,7 @@ namespace Wyvern
             if (!player.OwnsAirframe(definition, true))
                 throw new InvalidOperationException($"The stock reserve and purchase actions did not provide {definition.jsonKey}.");
             observed = null;
+            spawnedHangarName = null;
             var request = Spawner.i.RequestSpawnAtAirbase(airbase, definition, new LiveryKey(0), loadout ?? new Loadout(), 0.55f);
             var deadline = Time.realtimeSinceStartup + 50f;
             while (request.Status == UniTaskStatus.Pending)
@@ -1144,6 +1244,7 @@ namespace Wyvern
             if (player == null || spawningHangar == null || __result == null || __result.definition.jsonKey != aircraftId)
                 return;
             observed = __result;
+            spawnedHangarName = spawningHangar.name;
             contactsRemaining = 32;
             var marker = spawningHangar.GetSpawnTransform();
             write($"Actual stock spawn {observed.definition.jsonKey}: airbase={spawningHangar.parentAirbase.name}, hangar={spawningHangar.name}, " +

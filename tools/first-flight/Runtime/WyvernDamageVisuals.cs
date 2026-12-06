@@ -14,11 +14,11 @@ namespace Wyvern
         private static readonly (string PartName, string[] VisualGroups, string Caution)[] PartMappings =
         {
             ("wingtip_L", new[] { "PortWingGroup_47" }, "WING DMG"),
-            ("wing2_L", new[] { "PortWingGroup_47" }, "WING DMG"),
-            ("wing1_L", new[] { "PortMainFlapGroup_35", "PortSubFlapGroup_33", "PortLeadingEdgeGroup_38", "PortWingGroup_47" }, "WING DMG"),
+            ("wing2_L", new[] { "PortWingGroup_47", "PortOptionalPylon2_264" }, "WING DMG"),
+            ("wing1_L", new[] { "PortMainFlapGroup_35", "PortSubFlapGroup_33", "PortLeadingEdgeGroup_38", "PortWingGroup_47", "PortOptionalPylon1_265", "PortOptionalPylon2_264" }, "WING DMG"),
             ("wingtip_R", new[] { "StarWingGroup_75" }, "WING DMG"),
-            ("wing2_R", new[] { "StarWingGroup_75" }, "WING DMG"),
-            ("wing1_R", new[] { "StarMainFlapGroup_63", "StarSubFlapGroup_61", "StarLeadingEdgeGroup_66", "StarWingGroup_75" }, "WING DMG"),
+            ("wing2_R", new[] { "StarWingGroup_75", "StarOptionalPylon2_267" }, "WING DMG"),
+            ("wing1_R", new[] { "StarMainFlapGroup_63", "StarSubFlapGroup_61", "StarLeadingEdgeGroup_66", "StarWingGroup_75", "StarOptionalPylon1_266", "StarOptionalPylon2_267" }, "WING DMG"),
             ("wingRoot_L", new[] { "PortCanardGroup_55" }, "CANARD DMG"),
             ("wingRoot_R", new[] { "StarCanardGroup_58" }, "CANARD DMG"),
             ("elevator_L", new[] { "PortElevonROT_53" }, "TAIL DMG"),

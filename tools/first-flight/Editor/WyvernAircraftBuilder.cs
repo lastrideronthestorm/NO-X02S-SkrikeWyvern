@@ -26,9 +26,9 @@ public static partial class WyvernFirstFlight
     private const string StockGun27Prefab = Stock + "GameObject/gun_27mm_internal_PLACEHOLDER.prefab";
     private static readonly (string UnitKey, string[] Hangars)[] HangarRegistrations =
     {
+        // Exclude shelter1: the 22.08 m / 18.27 m Wyvern exceeds its 19.54 m closed-door bay (like stock EW1/FastBomber1).
         ("revetment1", new[] { "revetment1" }),
         ("hangar_med", new[] { "hangar_med" }),
-        ("shelter1", new[] { "shelter1" }),
         ("FleetCarrier1", new[] { "hangar_R1", "hangar_R2", "hangar_R3" }),
     };
     private const int AircraftLayer = 14;
@@ -92,6 +92,7 @@ public static partial class WyvernFirstFlight
             FitCockpit(root, visualNodes);
             FitCockpitBoard(root);
             FitVisualEffects(root, visualNodes);
+            FitWeaponHardpoints(root, visualNodes);
             FitAirframeColliders(root);
             TunePropulsionAndFuel(root);
             AttachRailgunOption(root, railgunMount);
@@ -429,6 +430,63 @@ public static partial class WyvernFirstFlight
             throw new InvalidOperationException("Could not find Forward Weapon Bay hardpoint set for the EML railgun.");
         serialized.ApplyModifiedPropertiesWithoutUndo();
         Debug.Log("[Wyvern weapons] Added EML Railgun option to Forward Weapon Bay.");
+    }
+
+    private static void FitWeaponHardpoints(GameObject root, Transform[] visualNodes)
+    {
+        var mappings = new Dictionary<string, (string SetName, string VisualNode, float VerticalOffset, bool BindPylonRenderer)>(StringComparer.Ordinal)
+        {
+            ["hardpoint_pylon_L1"] = ("Inner Wing Pylons", "PortOptionalPylon1_265", 0.02f, true),
+            ["hardpoint_pylon_R1"] = ("Inner Wing Pylons", "StarOptionalPylon1_266", 0.02f, true),
+            ["hardpoint_pylon_L2"] = ("Outer Wing Pylons", "PortOptionalPylon2_264", 0.02f, true),
+            ["hardpoint_pylon_R2"] = ("Outer Wing Pylons", "StarOptionalPylon2_267", 0.02f, true),
+            ["sideWeaponBay_L"] = ("Side Weapon Bays", "PortOuterPylon_262", 0.35f, false),
+            ["sideWeaponBay_R"] = ("Side Weapon Bays", "StarOuterPylon_259", 0.35f, false),
+        };
+
+        var weaponManager = root.GetComponentInChildren<WeaponManager>(true);
+        var serialized = new SerializedObject(weaponManager);
+        var sets = serialized.FindProperty("hardpointSets");
+        var fitted = 0;
+        var summary = new List<string>();
+
+        for (var setIndex = 0; setIndex < sets.arraySize; setIndex++)
+        {
+            var set = sets.GetArrayElementAtIndex(setIndex);
+            var setName = set.FindPropertyRelative("name").stringValue;
+            var hardpoints = set.FindPropertyRelative("hardpoints");
+            for (var hpIndex = 0; hpIndex < hardpoints.arraySize; hpIndex++)
+            {
+                var hp = hardpoints.GetArrayElementAtIndex(hpIndex);
+                var hpTransform = (Transform)hp.FindPropertyRelative("transform").objectReferenceValue;
+                if (hpTransform == null || !mappings.TryGetValue(hpTransform.name, out var spec) || spec.SetName != setName)
+                    continue;
+
+                var pylonNode = FindNode(visualNodes, spec.VisualNode);
+                var bounds = BoundsOf(pylonNode.GetComponentsInChildren<MeshRenderer>(true));
+                hpTransform.position = new Vector3(bounds.center.x, bounds.min.y + spec.VerticalOffset, bounds.center.z);
+                hpTransform.rotation = root.transform.rotation;
+
+                if (spec.BindPylonRenderer)
+                {
+                    var pylonRenderer = pylonNode.GetComponentInChildren<MeshRenderer>(true);
+                    hp.FindPropertyRelative("Pylon").objectReferenceValue = pylonRenderer;
+                    var options = hp.FindPropertyRelative("pylonOptions");
+                    for (var optIndex = 0; optIndex < options.arraySize; optIndex++)
+                        options.GetArrayElementAtIndex(optIndex).FindPropertyRelative("renderer").objectReferenceValue = pylonRenderer;
+                    hp.FindPropertyRelative("Plug").objectReferenceValue = null;
+                }
+
+                fitted++;
+                summary.Add($"{hpTransform.name}={hpTransform.position:F3}");
+            }
+        }
+
+        if (fitted != mappings.Count)
+            throw new InvalidOperationException($"Expected to fit {mappings.Count} wing/side-bay hardpoints, but matched {fitted}.");
+
+        serialized.ApplyModifiedPropertiesWithoutUndo();
+        Debug.Log($"[Wyvern weapons] Fitted {fitted} wing/side-bay hardpoints: {string.Join(", ", summary)}");
     }
 
     private static void FitAirframeColliders(GameObject root)
