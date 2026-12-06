@@ -13,12 +13,12 @@ An **X-02S Strike Wyvern** playable aircraft mod for *Nuclear Option* (`0.34.6`,
 - **Playable EML Railgun & live weapons bays**: Mach 7 (`2380 m/s`) 20-round ventral EML Railgun option in the `Forward Weapon Bay` with cyan-blue tracers, recoil, stock railgun audio, ventral bay doors, retractable under-intake missile pylons, and dorsal 27 mm cannon hatch.
 - **Fitted hitboxes & scaled-back armor**: 14 non-overlapping airframe hitboxes fitted within `8 cm` of the visual silhouette (`18.19 m × 22.00 m` spread, `12.95 m` folded) with `85%` airframe armor tolerances.
 - **Cockpit MFD board, twin afterburners & visual FX**: 3-display cockpit panel (`FLIGHT`, live stock `tacScreen`, `X-02S SYSTEMS` with gear/wing/weapon/hook/caution status), independent ERG-1000 nozzles & segmented amber-orange afterburner rings, aligned wingtip nav/vortex anchors, nose landing light, strobe, and 5 formation slime-light strips.
-- **Battle-damage visuals, canopy jettison & drop-in custom liveries**: hides detached visual wing, canard, V-tail, nozzle, broken gear strut, and jettisoned canopy assemblies; loads custom PNG liveries directly from `BepInEx\plugins\WyvernLiveries\` (no Unity rebuild required) and ships a procedural `1_Test_Prototype` UV-calibration livery as a basis for painting more skins, alongside built-in tint presets (`0` Sol 1 / Mihaly, `2` Erusea Night Ops, `3` Arid Strike).
+- **Battle-damage visuals, canopy jettison & drop-in custom liveries**: hides detached visual wing, canard, V-tail, nozzle, broken gear strut, and jettisoned canopy assemblies; loads custom PNG liveries directly from `BepInEx\plugins\X02S_Strike_Wyvern\WyvernLiveries\` (no Unity rebuild required) and ships a procedural `1_Test_Prototype` UV-calibration livery as a basis for painting more skins, alongside built-in tint presets (`0` Sol 1 / Mihaly, `2` Erusea Night Ops, `3` Arid Strike).
 
 ## Installing a Private Test Build
 
 1. Install [BepInEx `5.4.23.6` Windows x64](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.6) and [Blueprinter runtime `2.1.2`](https://github.com/nikkorap/NOBlueprinter-Releases/releases/tag/2.1.2) (`Blueprinter_2.1.2.dll` in `<Nuclear Option>\BepInEx\plugins\`).
-2. Copy `X-02S Strike Wyvern_0.1.0.nobp` and `WyvernFlight.dll` into `<Nuclear Option>\BepInEx\plugins\`.
+2. Copy the `X02S_Strike_Wyvern\` folder (containing `meta.json`, `X-02S Strike Wyvern_0.1.0.nobp`, `WyvernFlight.dll`, and `WyvernLiveries\1_Test_Prototype\`) into `<Nuclear Option>\BepInEx\plugins\`, or extract the private test zip directly into `<Nuclear Option>\`.
 3. Launch *Nuclear Option* `0.34.6` via Steam and select **X-02S Strike Wyvern** at Maris, Boscali, or the Fleet Carrier.
 
 To package a private test archive from a verified local build (always written outside the Git checkout):

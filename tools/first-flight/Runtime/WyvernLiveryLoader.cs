@@ -69,7 +69,20 @@ namespace Wyvern
             var pluginDir = Path.GetDirectoryName(typeof(WyvernFlightPlugin).Assembly.Location);
             if (string.IsNullOrEmpty(pluginDir))
                 return;
-            var root = Path.Combine(pluginDir, "WyvernLiveries");
+
+            var parentDir = Directory.GetParent(pluginDir)?.FullName;
+            var localRoot = Path.Combine(pluginDir, "WyvernLiveries");
+            if (!string.IsNullOrEmpty(parentDir))
+            {
+                var parentRoot = Path.Combine(parentDir, "WyvernLiveries");
+                if (!string.Equals(parentRoot, localRoot, StringComparison.OrdinalIgnoreCase))
+                    LoadDirectory(parentRoot);
+            }
+            LoadDirectory(localRoot);
+        }
+
+        private static void LoadDirectory(string root)
+        {
             if (!Directory.Exists(root))
                 return;
 

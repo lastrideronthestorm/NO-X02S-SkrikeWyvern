@@ -12,8 +12,8 @@ $Output = (Resolve-Path -LiteralPath $Output).Path
 $Game = (Resolve-Path -LiteralPath $Game).Path
 $bundle = Join-Path $Output 'X-02S Strike Wyvern_0.1.0.nobp'
 $companion = Join-Path $Output 'WyvernFlight.dll'
-$artifacts = @($bundle, $companion)
 $pluginPath = Join-Path $Game 'BepInEx/plugins'
+$modPluginDir = Join-Path $pluginPath 'X02S_Strike_Wyvern'
 $gameLog = Join-Path $Game 'BepInEx/LogOutput.log'
 $runName = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
 $clientLog = Join-Path $Output "client-$runName.log"
@@ -35,9 +35,13 @@ if (Get-Process NuclearOption -ErrorAction SilentlyContinue) {
 if (!(Test-Path -LiteralPath (Join-Path $pluginPath 'Blueprinter_2.1.2.dll') -PathType Leaf)) {
     throw 'This test requires the Blueprinter 2.1.2 runtime in BepInEx/plugins.'
 }
+if (Test-Path -LiteralPath $modPluginDir) {
+    throw "A test artifact folder is already installed at $modPluginDir"
+}
+$rootArtifacts = @()
 if ($AutomatedFlight) {
     & (Join-Path $PSScriptRoot 'Compile-FlightPlugin.ps1') -Output $Output -Unity $Unity -Game $Game -Probe
-    $artifacts += Join-Path $Output 'WyvernSinglePlayerProbe.dll'
+    $rootArtifacts += Join-Path $Output 'WyvernSinglePlayerProbe.dll'
 }
 $installed = @()
 $staged = @()
@@ -46,12 +50,18 @@ $client = $null
 $started = Get-Date
 $previousEvidence = $env:X02S_FIRST_FLIGHT_EVIDENCE
 try {
-    foreach ($asset in $artifacts) {
-        $file = Get-Item -LiteralPath $asset
-        $target = Join-Path $pluginPath $file.Name
+    New-Item -ItemType Directory -Force -Path $modPluginDir | Out-Null
+    $installedDirs += $modPluginDir
+    $stagingPlan = @(
+        @{ Source = $bundle; DestDir = $modPluginDir },
+        @{ Source = $companion; DestDir = $modPluginDir }
+    ) + ($rootArtifacts | ForEach-Object { @{ Source = $_; DestDir = $pluginPath } })
+    foreach ($entry in $stagingPlan) {
+        $file = Get-Item -LiteralPath $entry.Source
+        $target = Join-Path $entry.DestDir $file.Name
         if (Test-Path -LiteralPath $target) { throw "A test artifact is already installed at $target" }
         $expectedHash = (Get-FileHash -LiteralPath $file.FullName).Hash
-        $pending = Join-Path $pluginPath ('.x02s-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+        $pending = Join-Path $entry.DestDir ('.x02s-' + [Guid]::NewGuid().ToString('N') + '.tmp')
         $staged += $pending
         [IO.File]::Copy($file.FullName, $pending)
         if ((Get-FileHash -LiteralPath $pending).Hash -ne $expectedHash) { throw "Staged file differs: $pending" }
@@ -59,12 +69,30 @@ try {
         $installed += $target
         Write-Output "$($file.Name) SHA-256 $expectedHash"
     }
+    $companionHash = (Get-FileHash -LiteralPath $companion -Algorithm SHA256).Hash.ToLowerInvariant()
+    $metaJson = @"
+{
+  "id": "X02S_Strike_Wyvern",
+  "artifact": {
+    "fileName": "WyvernFlight.dll",
+    "version": "0.9.0",
+    "category": "release",
+    "type": "plugin",
+    "gameVersion": "0.34.6",
+    "downloadUrl": null,
+    "downloadURL": null,
+    "hash": "sha256:$companionHash",
+    "extends": null,
+    "dependencies": [],
+    "incompatibilities": []
+  }
+}
+"@
+    [IO.File]::WriteAllText((Join-Path $modPluginDir 'meta.json'), $metaJson, [Text.UTF8Encoding]::new($false))
     $sourceLiveries = Join-Path $Output 'WyvernLiveries'
     if (Test-Path -LiteralPath $sourceLiveries -PathType Container) {
-        $targetLiveries = Join-Path $pluginPath 'WyvernLiveries'
-        if (Test-Path -LiteralPath $targetLiveries) { throw "A test livery folder is already installed at $targetLiveries" }
+        $targetLiveries = Join-Path $modPluginDir 'WyvernLiveries'
         Copy-Item -LiteralPath $sourceLiveries -Destination $targetLiveries -Recurse
-        $installedDirs += $targetLiveries
         Write-Output "Staged custom liveries from $sourceLiveries"
     }
 

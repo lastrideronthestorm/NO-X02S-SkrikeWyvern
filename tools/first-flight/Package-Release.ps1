@@ -25,17 +25,39 @@ $bundleHash = (Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash
 $pluginHash = (Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash
 
 $staging = Join-Path $env:TEMP ('x02s-release-stage-' + [Guid]::NewGuid().ToString('N'))
-$pluginsDir = Join-Path $staging 'BepInEx\plugins'
-New-Item -ItemType Directory -Force -Path $pluginsDir | Out-Null
+$modDir = Join-Path $staging 'BepInEx\plugins\X02S_Strike_Wyvern'
+New-Item -ItemType Directory -Force -Path $modDir | Out-Null
 try {
-    Copy-Item -LiteralPath $bundle -Destination $pluginsDir
-    Copy-Item -LiteralPath $plugin -Destination $pluginsDir
+    Copy-Item -LiteralPath $bundle -Destination $modDir
+    Copy-Item -LiteralPath $plugin -Destination $modDir
     $sourceLiveries = Join-Path $Source 'WyvernLiveries'
     if (Test-Path -LiteralPath $sourceLiveries -PathType Container) {
-        Copy-Item -LiteralPath $sourceLiveries -Destination (Join-Path $pluginsDir 'WyvernLiveries') -Recurse
+        Copy-Item -LiteralPath $sourceLiveries -Destination (Join-Path $modDir 'WyvernLiveries') -Recurse
     } else {
-        & (Join-Path $PSScriptRoot 'New-TestLivery.ps1') -OutputRoot (Join-Path $pluginsDir 'WyvernLiveries') | Out-Null
+        & (Join-Path $PSScriptRoot 'New-TestLivery.ps1') -OutputRoot (Join-Path $modDir 'WyvernLiveries') | Out-Null
     }
+
+    $metaPath = Join-Path $modDir 'meta.json'
+    $metaJson = @"
+{
+  "id": "X02S_Strike_Wyvern",
+  "artifact": {
+    "fileName": "WyvernFlight.dll",
+    "version": "$Version",
+    "category": "release",
+    "type": "plugin",
+    "gameVersion": "0.34.6",
+    "downloadUrl": null,
+    "downloadURL": null,
+    "hash": "sha256:$($pluginHash.ToLowerInvariant())",
+    "extends": null,
+    "dependencies": [],
+    "incompatibilities": []
+  }
+}
+"@
+    [IO.File]::WriteAllText($metaPath, $metaJson, [Text.UTF8Encoding]::new($false))
+    $metaHash = (Get-FileHash -LiteralPath $metaPath -Algorithm SHA256).Hash
 
     $installText = @"
 X-02S Strike Wyvern for Nuclear Option (Private Test Build v$Version)
@@ -50,10 +72,12 @@ Requirements
 Installation
 ------------
 1. Close Nuclear Option completely.
-2. Copy both files from this archive's BepInEx\plugins\ folder into:
-      <Nuclear Option>\BepInEx\plugins\
-      - X-02S Strike Wyvern_0.1.0.nobp
+2. Copy the X02S_Strike_Wyvern folder from this archive's BepInEx\plugins\ into:
+      <Nuclear Option>\BepInEx\plugins\X02S_Strike_Wyvern\
+      - meta.json
       - WyvernFlight.dll
+      - X-02S Strike Wyvern_0.1.0.nobp
+      - WyvernLiveries\1_Test_Prototype\
    (Or extract this zip directly into your Nuclear Option root folder so the
    BepInEx\plugins\ paths merge alongside Blueprinter_2.1.2.dll.)
 3. Launch Nuclear Option normally through Steam.
@@ -88,20 +112,21 @@ Controls & Features
     * Select livery index in the stock aircraft customization screen:
       0 = Sol 1 / Mihaly (Default),
       1 = X-02S Test Prototype (sample custom PNG livery in
-          BepInEx\plugins\WyvernLiveries\1_Test_Prototype\ with A0..P15 UV
-          calibration grid to serve as a basis for painting new liveries),
+          BepInEx\plugins\X02S_Strike_Wyvern\WyvernLiveries\1_Test_Prototype\
+          with A0..P15 UV calibration grid to serve as a basis for painting
+          new liveries),
       2 = Erusea Naval / Night Ops, 3 = Arid Strike.
     * To make your own skin without rebuilding Unity, duplicate
-      BepInEx\plugins\WyvernLiveries\1_Test_Prototype\ (see its README.txt),
-      update slotIndex in livery.json, and edit ext1.png / ext2.png / ext3.png.
+      BepInEx\plugins\X02S_Strike_Wyvern\WyvernLiveries\1_Test_Prototype\
+      (see its README.txt), update slotIndex in livery.json, and edit
+      ext1.png / ext2.png / ext3.png.
 - Battle Damage & Ejection:
     * Detached wings, canards, V-tails, nozzles, broken gear struts, and
       jettisoned canopy hide their matching X-02S visual assemblies.
 
 Uninstall
 ---------
-Remove X-02S Strike Wyvern_0.1.0.nobp and WyvernFlight.dll from
-<Nuclear Option>\BepInEx\plugins\.
+Remove the <Nuclear Option>\BepInEx\plugins\X02S_Strike_Wyvern\ folder.
 "@
 
     $noticeText = @"
@@ -115,8 +140,9 @@ Do not upload or publicly redistribute this archive without verified permission.
 "@
 
     $sumsText = @"
-$bundleHash  BepInEx/plugins/X-02S Strike Wyvern_0.1.0.nobp
-$pluginHash  BepInEx/plugins/WyvernFlight.dll
+$metaHash  BepInEx/plugins/X02S_Strike_Wyvern/meta.json
+$bundleHash  BepInEx/plugins/X02S_Strike_Wyvern/X-02S Strike Wyvern_0.1.0.nobp
+$pluginHash  BepInEx/plugins/X02S_Strike_Wyvern/WyvernFlight.dll
 "@
 
     [IO.File]::WriteAllText((Join-Path $staging 'INSTALL.txt'), $installText, [Text.UTF8Encoding]::new($false))

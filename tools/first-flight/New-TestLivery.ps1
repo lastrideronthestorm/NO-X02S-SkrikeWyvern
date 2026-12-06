@@ -132,8 +132,9 @@ for that material while overriding the others.
 
 How to Create Your Own Livery
 -----------------------------
-1. Duplicate this folder inside <Nuclear Option>\BepInEx\plugins\WyvernLiveries\,
-   e.g. rename the copy to "2_My_Custom_Skin".
+1. Duplicate this folder inside <Nuclear Option>\BepInEx\plugins\X02S_Strike_Wyvern\WyvernLiveries\
+   (e.g. rename the copy to "2_My_Custom_Skin"; placing folders in
+   <Nuclear Option>\BepInEx\plugins\WyvernLiveries\ also works as a fallback).
 2. Edit "slotIndex" in livery.json (e.g. 2) and "name".
 3. Use this Test Prototype in-game to read the A0..P15 UV cell coordinates on any
    part of the fuselage (EXT1, cyan accents), wings/tail (EXT2, amber accents),
