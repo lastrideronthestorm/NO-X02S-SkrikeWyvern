@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Destination,
-    [string]$Version = '0.9.9'
+    [string]$Version = '0.9.10'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -115,8 +115,10 @@ Controls & Features
         BepInEx\plugins\X02S_Strike_Wyvern\WyvernMusic\soundtrack.mp3
       (See WyvernMusic\README.txt for playlist, .ogg/.wav, F9 mute, and config.)
 - Cockpit & Visual FX:
-    * Recessed cockpit console with twin RPM dials, live flight readouts,
-      square stock radar scope, systems display, and heading/damage annunciator.
+    * Detailed AC7-style front cockpit (angled brow annunciators, dual live
+      ADI pitch/bank displays, compass rings, airspeed/altimeter/AoA/VSI/RPM
+      gauges, square stock tactical radar, weapon bay diagram, side consoles)
+      paired with tandem Pilot + WSO rear cockpit visuals.
     * Twin independent ERG-1000 animated nozzles & segmented amber-orange
       afterburner rings, arresting hook, nav/landing/strobe lights, and 5
       formation slime-light strips tied to Nav Lights.
@@ -146,10 +148,14 @@ Remove the <Nuclear Option>\BepInEx\plugins\X02S_Strike_Wyvern\ folder.
 "@
 
     $noticeText = @"
-NOTICE - PRIVATE TEST BUILD ONLY
-================================
-Model credit: BorisBC created the X-02S Strike Wyvern 3D model used in this
-build (https://sketchfab.com/3d-models/x-02s-strike-wyvern-2e0fc9ab03e44b30817d53ff9c3c2d21).
+NOTICE - PRIVATE TEST BUILD ONLY (FAN PROJECT)
+===============================================
+Model & Asset Credits (Strictly Non-Commercial Fan Project):
+- Exterior X-02S Strike Wyvern 3D model: BorisBC
+  (https://sketchfab.com/3d-models/x-02s-strike-wyvern-2e0fc9ab03e44b30817d53ff9c3c2d21)
+- X-02S Strike Wyvern original aircraft design and first-person cockpit assets:
+  Bandai Namco Entertainment / Project Aces (Ace Combat 7: Skies Unknown).
+  All trademarks, models, and textures remain the property of their respective owners.
 
 Redistribution and sale require permission from all applicable rights holders.
 Do not upload or publicly redistribute this archive without verified permission.

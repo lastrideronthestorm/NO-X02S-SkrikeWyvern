@@ -18,6 +18,8 @@ namespace Wyvern
         private static readonly int EmissiveColor = Shader.PropertyToID("_EmissionColor");
         private static readonly int BaseColorFactor = Shader.PropertyToID("baseColorFactor");
         private static readonly int BaseColorTexture = Shader.PropertyToID("baseColorTexture");
+        private static readonly int BaseMapSt = Shader.PropertyToID("_BaseMap_ST");
+        private static readonly Quaternion Ac7PanelTilt = Quaternion.Euler(12f, 0f, 0f);
         private static readonly Color SlimeOn = new Color(0.55f, 1.35f, 0.45f);
         private static readonly Color[] LiveryTints =
         {
@@ -35,6 +37,28 @@ namespace Wyvern
         private readonly TextMesh annunciator;
         private readonly Transform portRpmNeedle;
         private readonly Transform starboardRpmNeedle;
+        private readonly Transform ac7Root;
+        private readonly Transform adiMain;
+        private readonly Transform adiStandby;
+        private readonly Transform adiRollMain;
+        private readonly Transform adiRollStandby;
+        private readonly Renderer adiMainRenderer;
+        private readonly Renderer adiStandbyRenderer;
+        private readonly Transform compassMain;
+        private readonly Transform compassStandby;
+        private readonly Transform[] compassMainDigits;
+        private readonly Transform[] compassStandbyDigits;
+        private readonly Transform speedNeedle;
+        private readonly Transform alt100Needle;
+        private readonly Transform alt1000Needle;
+        private readonly Transform aoaNeedle;
+        private readonly Transform vsiNeedle;
+        private readonly Transform[] tachLeft;
+        private readonly Transform[] tachRight;
+        private readonly GameObject swpEml;
+        private readonly GameObject swpAam;
+        private readonly GameObject swpAgm;
+        private readonly MaterialPropertyBlock adiBlock = new MaterialPropertyBlock();
         private readonly NavLights navLights;
         private readonly Renderer strobe;
         private readonly Renderer[] slimeLights;
@@ -55,7 +79,39 @@ namespace Wyvern
             this.status = status;
             portRpmNeedle = board.Find(Bindings.PortRpmNeedle);
             starboardRpmNeedle = board.Find(Bindings.StarboardRpmNeedle);
-            if (portRpmNeedle != null && starboardRpmNeedle != null)
+            ac7Root = board.Find(Bindings.Ac7CockpitRoot);
+            if (ac7Root != null)
+            {
+                adiMain = ac7Root.Find(Bindings.Ac7AdiMain);
+                adiStandby = ac7Root.Find(Bindings.Ac7AdiStandby);
+                adiRollMain = ac7Root.Find(Bindings.Ac7AdiRollMain);
+                adiRollStandby = ac7Root.Find(Bindings.Ac7AdiRollStandby);
+                adiMainRenderer = adiMain != null ? adiMain.GetComponent<Renderer>() : null;
+                adiStandbyRenderer = adiStandby != null ? adiStandby.GetComponent<Renderer>() : null;
+                compassMain = ac7Root.Find(Bindings.Ac7CompassMain);
+                compassStandby = ac7Root.Find(Bindings.Ac7CompassStandby);
+                compassMainDigits = CollectDigitChildren(compassMain);
+                compassStandbyDigits = CollectDigitChildren(compassStandby);
+                speedNeedle = ac7Root.Find(Bindings.Ac7SpeedNeedle);
+                alt100Needle = ac7Root.Find(Bindings.Ac7Alt100Needle);
+                alt1000Needle = ac7Root.Find(Bindings.Ac7Alt1000Needle);
+                aoaNeedle = ac7Root.Find(Bindings.Ac7AoaNeedle);
+                vsiNeedle = ac7Root.Find(Bindings.Ac7VsiNeedle);
+                tachLeft = CollectTachNeedles(ac7Root, 1);
+                tachRight = CollectTachNeedles(ac7Root, 2);
+                var swpRoot = ac7Root.Find(Bindings.Ac7MfdWeaponOverlay);
+                if (swpRoot != null)
+                {
+                    swpEml = swpRoot.Find(Bindings.Ac7SwpEml)?.gameObject;
+                    swpAam = swpRoot.Find(Bindings.Ac7SwpAam)?.gameObject;
+                    swpAgm = swpRoot.Find(Bindings.Ac7SwpAgm)?.gameObject;
+                }
+                flight.characterSize = 0.00072f;
+                status.characterSize = 0.00066f;
+                flight.lineSpacing = status.lineSpacing = 1.06f;
+                annunciator = CreateReadout(board.Find(Bindings.CockpitAnnunciator), "", 0.00072f);
+            }
+            else if (portRpmNeedle != null && starboardRpmNeedle != null)
             {
                 flight.characterSize = status.characterSize = 0.00118f;
                 flight.lineSpacing = status.lineSpacing = 1.18f;
@@ -68,6 +124,24 @@ namespace Wyvern
             this.strobe = strobe;
             this.slimeLights = slimeLights;
             this.liveryTargets = liveryTargets;
+        }
+
+        private static Transform[] CollectDigitChildren(Transform compass)
+        {
+            if (compass == null)
+                return Array.Empty<Transform>();
+            var list = new Transform[compass.childCount];
+            for (var i = 0; i < compass.childCount; i++)
+                list[i] = compass.GetChild(i);
+            return list;
+        }
+
+        private static Transform[] CollectTachNeedles(Transform root, int startNumber)
+        {
+            var needles = new Transform[5];
+            for (var i = 0; i < 5; i++)
+                needles[i] = root.Find($"{Bindings.Ac7TachPrefix}{startNumber + i * 2:00}");
+            return needles;
         }
 
         internal static WyvernPresentation Bind(Aircraft owner, Transform[] nodes, Turbojet[] engines)
@@ -124,6 +198,8 @@ namespace Wyvern
                 }
             }
             UpdateLivery();
+            if (ac7Root != null)
+                UpdateAc7Instruments();
             if (Time.unscaledTime < nextReadout)
                 return;
             nextReadout = Time.unscaledTime + 0.1f;
@@ -139,6 +215,19 @@ namespace Wyvern
             var caution = damage == null ? "NOMINAL" : damage.GetCaution(left.Operable, right.Operable);
             var speed = aircraft.speed * 3.6f;
             var fuel = aircraft.GetFuelLevel();
+            if (ac7Root != null)
+            {
+                flight.text = $"SPD  {speed:F0} km/h\nAGL  {aircraft.radarAlt:F0} m\nFUEL {fuel:P0}\nRPM  {left.Rpm:P0}/{right.Rpm:P0}";
+                status.text = $"GEAR {gearLabel}  WG {wingLabel}\nHOOK {hookLabel} {FitDisplayName(selectedName)}({selectedQty})";
+                if (annunciator != null)
+                {
+                    var heading = Mathf.RoundToInt(Mathf.Repeat(aircraft.transform.eulerAngles.y, 360f)) % 360;
+                    annunciator.text = $"HDG {heading:000}   {caution}";
+                    annunciator.color = caution == "NOMINAL" ? new Color(0.62f, 0.91f, 0.63f) : new Color(1f, 0.73f, 0.32f);
+                }
+                UpdateSwpOverlay(station);
+                return;
+            }
             if (portRpmNeedle != null && starboardRpmNeedle != null)
             {
                 portRpmNeedle.localRotation = RpmRotation(left.Rpm);
@@ -152,6 +241,106 @@ namespace Wyvern
             }
             flight.text = $"FLIGHT\n\nSPD  {speed:F0} km/h\nRAD  {aircraft.radarAlt:F0} m\nFUEL  {fuel:P0}\nL RPM  {left.Rpm:P0}\nR RPM  {right.Rpm:P0}";
             status.text = $"X-02S SYSTEMS\n\nGEAR  {gearLabel}\nWING  {wingLabel}\nSEL  {selectedName}\nQTY  {selectedQty}\nHOOK  {hookLabel}\nSTAT  {caution}";
+        }
+
+        private void UpdateAc7Instruments()
+        {
+            var pitchDeg = Mathf.Asin(Mathf.Clamp(aircraft.transform.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
+            var bankDeg = Mathf.Atan2(-aircraft.transform.right.y, aircraft.transform.up.y) * Mathf.Rad2Deg;
+            var headingDeg = Mathf.Repeat(aircraft.transform.eulerAngles.y, 360f);
+
+            var adiRot = Ac7PanelTilt * Quaternion.Euler(0f, 0f, bankDeg);
+            if (adiMain != null) adiMain.localRotation = adiRot;
+            if (adiStandby != null) adiStandby.localRotation = adiRot;
+            if (adiRollMain != null) adiRollMain.localRotation = adiRot;
+            if (adiRollStandby != null) adiRollStandby.localRotation = adiRot;
+            adiBlock.SetVector(BaseMapSt, new Vector4(1f, 1f, 0f, Mathf.Clamp(pitchDeg / 90f, -1f, 1f) * 0.23f));
+            if (adiMainRenderer != null) adiMainRenderer.SetPropertyBlock(adiBlock);
+            if (adiStandbyRenderer != null) adiStandbyRenderer.SetPropertyBlock(adiBlock);
+
+            var compassZ = headingDeg - 90f;
+            var compassRot = Ac7PanelTilt * Quaternion.Euler(0f, 0f, compassZ);
+            var counterRot = Quaternion.Euler(0f, 0f, -compassZ);
+            if (compassMain != null) compassMain.localRotation = compassRot;
+            if (compassStandby != null) compassStandby.localRotation = compassRot;
+            for (var i = 0; i < compassMainDigits.Length; i++)
+                compassMainDigits[i].localRotation = counterRot;
+            for (var i = 0; i < compassStandbyDigits.Length; i++)
+                compassStandbyDigits[i].localRotation = counterRot;
+
+            var speedKmh = Mathf.Max(0f, aircraft.speed * 3.6f);
+            if (speedNeedle != null)
+                speedNeedle.localRotation = Ac7PanelTilt * Quaternion.Euler(0f, 0f, 180f - (speedKmh / 1000f) * 360f);
+            var altM = Mathf.Max(0f, aircraft.radarAlt);
+            if (alt100Needle != null)
+                alt100Needle.localRotation = Ac7PanelTilt * Quaternion.Euler(0f, 0f, 180f - (altM / 1000f) * 360f);
+            if (alt1000Needle != null)
+                alt1000Needle.localRotation = Ac7PanelTilt * Quaternion.Euler(0f, 0f, 180f - (altM / 10000f) * 360f);
+
+            var aoaDeg = 0f;
+            if (aircraft.rb != null && aircraft.speed > 5f)
+            {
+                var localVel = aircraft.transform.InverseTransformDirection(aircraft.rb.velocity);
+                aoaDeg = Mathf.Atan2(-localVel.y, Mathf.Max(1f, localVel.z)) * Mathf.Rad2Deg;
+            }
+            if (aoaNeedle != null)
+                aoaNeedle.localRotation = Ac7PanelTilt * Quaternion.Euler(0f, 0f, -23f - Mathf.Clamp(aoaDeg, -15f, 30f) * 1.15f);
+
+            var climbMps = aircraft.rb != null ? aircraft.rb.velocity.y : 0f;
+            if (vsiNeedle != null)
+                vsiNeedle.localRotation = Ac7PanelTilt * Quaternion.Euler(0f, 0f, Mathf.Clamp(climbMps / 40f, -1f, 1f) * 45f);
+
+            UpdateTachColumn(tachLeft, left.Operable ? left.Rpm : 0f);
+            UpdateTachColumn(tachRight, right.Operable ? right.Rpm : 0f);
+        }
+
+        private static void UpdateTachColumn(Transform[] column, float rpmRatio)
+        {
+            if (column == null)
+                return;
+            var r = Mathf.Clamp01(rpmRatio);
+            for (var i = 0; i < column.Length; i++)
+            {
+                if (column[i] == null)
+                    continue;
+                var val = i == 0 ? (r > 0.05f ? 0.80f : 0f) :
+                          i == 1 ? Mathf.Clamp01(r * 0.9f + 0.1f) :
+                          i == 2 ? Mathf.Pow(r, 0.85f) : r;
+                column[i].localRotation = Ac7PanelTilt * Quaternion.Euler(0f, 0f, (1f - val) * 240f);
+            }
+        }
+
+        private void UpdateSwpOverlay(WeaponStation station)
+        {
+            if (swpEml == null && swpAam == null && swpAgm == null)
+                return;
+            var info = station?.WeaponInfo;
+            var showEml = false;
+            var showAam = false;
+            var showAgm = false;
+
+            if (info != null && info.shortName == Bindings.RailgunShortName)
+            {
+                showEml = true;
+            }
+            else if (info != null && !info.gun)
+            {
+                var label = (info.shortName + " " + info.weaponName).ToUpperInvariant();
+                if (label.Contains("AAM") || label.Contains("IRM") || label.Contains("ASR") ||
+                    label.Contains("MRM") || label.Contains("SCYTHE"))
+                    showAam = true;
+                else
+                    showAgm = true;
+            }
+            else if (aircraft.weaponStations != null &&
+                aircraft.weaponStations.Any(s => s?.WeaponInfo != null && s.WeaponInfo.shortName == Bindings.RailgunShortName))
+            {
+                showEml = true;
+            }
+
+            if (swpEml != null && swpEml.activeSelf != showEml) swpEml.SetActive(showEml);
+            if (swpAam != null && swpAam.activeSelf != showAam) swpAam.SetActive(showAam);
+            if (swpAgm != null && swpAgm.activeSelf != showAgm) swpAgm.SetActive(showAgm);
         }
 
         private static Quaternion RpmRotation(float ratio) =>

@@ -4,19 +4,978 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using Blueprinter;
+using UnityEditor;
 using UnityEngine;
+using UnityEngine.Rendering;
+using Wyvern;
+using Object = UnityEngine.Object;
 
 public static partial class WyvernFirstFlight
 {
     private const string PrivateCockpitAssets = Generated + "/PrivateCockpit";
+    private const float Ac7Scale = 10.10f;
+    private const float Ac7OffsetY = 0.3379f;
+    private const float Ac7OffsetZ = -3.12055f;
+    private static readonly Quaternion Ac7PanelTilt = Quaternion.Euler(12f, 0f, 0f);
+    private static readonly Vector3 Ac7PanelNormalToPilot = new Vector3(0f, 0.20791f, -0.97815f);
 
+    private static readonly Dictionary<string, string> Ac7InstrumentBindings = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["SpeedometerKMH"] = Bindings.Ac7SpeedNeedle,
+        ["AltimeterB_100m"] = Bindings.Ac7Alt100Needle,
+        ["AltimeterB_1000m"] = Bindings.Ac7Alt1000Needle,
+        ["AngleOfAttack"] = Bindings.Ac7AoaNeedle,
+        ["VariometerM"] = Bindings.Ac7VsiNeedle,
+        ["Compass_01"] = Bindings.Ac7CompassMain,
+        ["Compass_14"] = Bindings.Ac7CompassStandby,
+        ["AttitudeIndZ"] = Bindings.Ac7AdiRollMain,
+        ["AttitudeIndZ_02"] = Bindings.Ac7AdiRollStandby,
+        ["Tachometer_01"] = Bindings.Ac7TachPrefix + "01",
+        ["Tachometer_02"] = Bindings.Ac7TachPrefix + "02",
+        ["Tachometer_03"] = Bindings.Ac7TachPrefix + "03",
+        ["Tachometer_04"] = Bindings.Ac7TachPrefix + "04",
+        ["Tachometer_05"] = Bindings.Ac7TachPrefix + "05",
+        ["Tachometer_06"] = Bindings.Ac7TachPrefix + "06",
+        ["Tachometer_07"] = Bindings.Ac7TachPrefix + "07",
+        ["Tachometer_08"] = Bindings.Ac7TachPrefix + "08",
+        ["Tachometer_09"] = Bindings.Ac7TachPrefix + "09",
+        ["Tachometer_10"] = Bindings.Ac7TachPrefix + "10",
+    };
+
+    /// <summary>
+    /// Replaces the front cockpit interior with the supplied Ace Combat 7 first-person cockpit asset
+    /// when <c>X02S_FIRST_FLIGHT_COCKPIT</c> points to a GLB containing <c>x02s_CP_Inst</c>.
+    /// </summary>
+    private static bool TryFitAc7FirstPersonCockpit(GameObject root, Transform[] visualNodes)
+    {
+        var source = Environment.GetEnvironmentVariable("X02S_FIRST_FLIGHT_COCKPIT");
+        if (string.IsNullOrEmpty(source) || !File.Exists(source))
+            return false;
+
+        CockpitGlb gltf;
+        byte[] bin;
+        int cockpitMatIndex;
+        if (!TryLoadAc7Glb(source, out gltf, out bin, out cockpitMatIndex))
+            return false;
+
+        BlueprinterAssets.EnsureFolder(PrivateCockpitAssets);
+        TrimHostCockpitToRearTub(root, visualNodes);
+
+        var primitives = gltf.meshes.SelectMany(mesh => mesh.primitives).ToArray();
+        var bodyPrim = primitives.Single(item => gltf.materials[item.material].name == "x02s_CP_Inst");
+        var digitsPrim = primitives.FirstOrDefault(item => gltf.materials[item.material].name == "x02s_CP_Digits_Inst");
+
+        var materials = BuildAc7Materials(source, gltf, bin);
+
+        var cockpit = FindNode(visualNodes, "Cockpit_26");
+        var board = AddPresentationNode(cockpit, Bindings.CockpitBoard,
+            root.transform.TransformPoint(new Vector3(0f, 0.535f, 7.395f)));
+        board.rotation = root.transform.rotation;
+
+        var ac7Root = new GameObject(Bindings.Ac7CockpitRoot) { layer = board.gameObject.layer }.transform;
+        ac7Root.SetParent(board, false);
+
+        var canopyVoxels = BuildCanopyVoxelSet(root, FindNode(visualNodes, "Canopy_18"));
+        var jointNames = MapJointNames(gltf);
+        var jointPositions = MapJointAircraftPositions(gltf);
+
+        int staticTris;
+        int gaugeParts;
+        BuildAc7BodyAndGauges(root, ac7Root, bin, gltf, bodyPrim, jointNames, jointPositions, canopyVoxels,
+            materials.Cockpit, out staticTris, out gaugeParts);
+
+        var digitCount = 0;
+        if (digitsPrim != null)
+        {
+            digitCount = BuildAc7CompassDigits(root, ac7Root, bin, gltf, digitsPrim, jointNames, materials.Digits);
+        }
+
+        MountAdiDisk(root, ac7Root, Bindings.Ac7AdiMain, new Vector3(-0.20015f, 0.50235f, 7.38915f),
+            0.0410f, materials.Adi);
+        MountAdiDisk(root, ac7Root, Bindings.Ac7AdiStandby, new Vector3(0.14485f, 0.70820f, 7.33445f),
+            0.0195f, materials.Adi);
+
+        MountSquareRadarScope(root, board);
+        MountMfdWeaponOverlays(root, ac7Root, materials);
+        MountCompactLcdReadouts(root, board, materials.ReadoutBg);
+
+        Debug.Log($"[Wyvern cockpit] Mounted AC7 1st-person cockpit ({staticTris} static tris, {gaugeParts} live gauges, " +
+            $"{digitCount} compass digits, dual ADIs, square tacScreen, SWP weapon overlays).");
+        return true;
+    }
+
+    private static bool TryLoadAc7Glb(string source, out CockpitGlb gltf, out byte[] bin, out int cockpitMatIndex)
+    {
+        const uint GlbSignature = 0x46546c67;
+        const uint JsonChunk = 0x4e4f534a;
+        const uint BinaryChunk = 0x004e4942;
+
+        using (var reader = new BinaryReader(File.OpenRead(source)))
+        {
+            if (reader.ReadUInt32() != GlbSignature || reader.ReadUInt32() != 2 ||
+                reader.ReadUInt32() != reader.BaseStream.Length)
+                throw new InvalidDataException("Expected a complete glTF 2 cockpit GLB.");
+            var jsonLength = reader.ReadInt32();
+            if (reader.ReadUInt32() != JsonChunk || jsonLength <= 0 || jsonLength > reader.BaseStream.Length - 28)
+                throw new InvalidDataException("The cockpit GLB has an invalid JSON chunk.");
+            gltf = JsonUtility.FromJson<CockpitGlb>(Encoding.UTF8.GetString(reader.ReadBytes(jsonLength)));
+            cockpitMatIndex = Array.FindIndex(gltf.materials ?? Array.Empty<CockpitMaterial>(),
+                mat => mat != null && mat.name == "x02s_CP_Inst");
+            if (cockpitMatIndex < 0)
+            {
+                bin = Array.Empty<byte>();
+                return false;
+            }
+            var binaryLength = reader.ReadInt32();
+            if (reader.ReadUInt32() != BinaryChunk || binaryLength != reader.BaseStream.Length - reader.BaseStream.Position)
+                throw new InvalidDataException("The cockpit GLB has an invalid binary chunk.");
+            bin = reader.ReadBytes(binaryLength);
+        }
+        return true;
+    }
+
+    private static void TrimHostCockpitToRearTub(GameObject root, Transform[] visualNodes)
+    {
+        var hostTub = FindNode(visualNodes, "Cockpit_mat_Int1_0");
+        var filter = hostTub.GetComponent<MeshFilter>();
+        if (filter == null || filter.sharedMesh == null)
+            return;
+
+        var mesh = filter.sharedMesh;
+        var verts = mesh.vertices;
+        var aircraftPts = new Vector3[verts.Length];
+        for (var i = 0; i < verts.Length; i++)
+            aircraftPts[i] = root.transform.InverseTransformPoint(hostTub.TransformPoint(verts[i]));
+
+        var before = 0;
+        var after = 0;
+        for (var sub = 0; sub < mesh.subMeshCount; sub++)
+        {
+            var tris = mesh.GetTriangles(sub);
+            before += tris.Length / 3;
+            var kept = new List<int>(tris.Length);
+            for (var i = 0; i < tris.Length; i += 3)
+            {
+                var c = (aircraftPts[tris[i]] + aircraftPts[tris[i + 1]] + aircraftPts[tris[i + 2]]) / 3f;
+                if (c.z < 6.32f)
+                {
+                    kept.Add(tris[i]);
+                    kept.Add(tris[i + 1]);
+                    kept.Add(tris[i + 2]);
+                }
+            }
+            after += kept.Count / 3;
+            mesh.SetTriangles(kept, sub);
+        }
+        mesh.RecalculateBounds();
+        EditorUtility.SetDirty(mesh);
+        Debug.Log($"[Wyvern cockpit] Trimmed host Cockpit_mat_Int1_0 to rear WSO tub ({before} -> {after} tris).");
+    }
+
+    private sealed class Ac7Materials
+    {
+        public Material Cockpit;
+        public Material Adi;
+        public Material Digits;
+        public Material Swp1;
+        public Material Swp2;
+        public Material Swp3;
+        public Material ReadoutBg;
+    }
+
+    private static Ac7Materials BuildAc7Materials(string glbPath, CockpitGlb gltf, byte[] bin)
+    {
+        var cpDir = Path.Combine(Path.GetDirectoryName(glbPath) ?? string.Empty, "CP");
+
+        byte[] LoadPngBytes(string looseFileName, string glbImageName, bool required)
+        {
+            var loosePath = Path.Combine(cpDir, looseFileName);
+            if (File.Exists(loosePath))
+                return File.ReadAllBytes(loosePath);
+
+            if (!string.IsNullOrEmpty(glbImageName) && gltf.images != null)
+            {
+                var img = gltf.images.FirstOrDefault(item => item != null && item.name == glbImageName);
+                if (img != null && gltf.bufferViews != null && img.bufferView >= 0 && img.bufferView < gltf.bufferViews.Length)
+                {
+                    var bv = gltf.bufferViews[img.bufferView];
+                    if (bv.byteOffset >= 0 && bv.byteLength > 0 && (long)bv.byteOffset + bv.byteLength <= bin.Length)
+                    {
+                        var bytes = new byte[bv.byteLength];
+                        Buffer.BlockCopy(bin, bv.byteOffset, bytes, 0, bv.byteLength);
+                        return bytes;
+                    }
+                }
+            }
+
+            if (required)
+                throw new FileNotFoundException($"Missing required cockpit texture {looseFileName} / {glbImageName}.");
+            return null;
+        }
+
+        var rawD = LoadPngBytes("x02s_CP_D.png", "x02s_CP_D", true);
+        var texD = WriteAndImportTexture(PrivateCockpitAssets + "/WyvernAc7Cockpit_D.png", rawD,
+            TextureImporterType.Default, true, TextureImporterAlphaSource.None, 4096,
+            TextureImporterCompression.CompressedHQ, true, 8);
+
+        var rawN = LoadPngBytes("x02s_CP_N.png", "x02s_CP_N", false);
+        Texture2D texN = null;
+        if (rawN != null)
+        {
+            var invertedNormal = InvertNormalMapGreen(rawN);
+            texN = WriteAndImportTexture(PrivateCockpitAssets + "/WyvernAc7Cockpit_N.png", invertedNormal,
+                TextureImporterType.NormalMap, false, TextureImporterAlphaSource.None, 2048,
+                TextureImporterCompression.Compressed, true, 4);
+        }
+
+        Texture2D texMs = null;
+        Texture2D texE = null;
+        var rawMrec = LoadPngBytes("x02s_CP_MREC.png", null, false);
+        if (rawMrec != null)
+        {
+            byte[] msPng;
+            byte[] ePng;
+            BuildMetallicAndEmissivePngs(rawD, rawMrec, out msPng, out ePng);
+            texMs = WriteAndImportTexture(PrivateCockpitAssets + "/WyvernAc7Cockpit_MS.png", msPng,
+                TextureImporterType.Default, false, TextureImporterAlphaSource.FromInput, 2048,
+                TextureImporterCompression.Compressed, true, 4);
+            texE = WriteAndImportTexture(PrivateCockpitAssets + "/WyvernAc7Cockpit_E.png", ePng,
+                TextureImporterType.Default, true, TextureImporterAlphaSource.None, 4096,
+                TextureImporterCompression.CompressedHQ, true, 8);
+        }
+
+        var rawAdi = LoadPngBytes("x02s_CP_ADIM_D.png", "x02s_CP_ADIM_D", true);
+        var texAdi = WriteAndImportTexture(PrivateCockpitAssets + "/WyvernAc7Adi_D.png", rawAdi,
+            TextureImporterType.Default, true, TextureImporterAlphaSource.None, 2048,
+            TextureImporterCompression.CompressedHQ, false, 8);
+
+        Texture2D ImportSwp(string fileName, string assetName)
+        {
+            var bytes = LoadPngBytes(fileName, null, false);
+            if (bytes == null)
+                return null;
+            return WriteAndImportTexture(PrivateCockpitAssets + "/" + assetName, bytes,
+                TextureImporterType.Default, true, TextureImporterAlphaSource.None, 512,
+                TextureImporterCompression.CompressedHQ, true, 4);
+        }
+
+        var texSwp1 = ImportSwp("x02s_CP_MFD_SWP1_M.png", "WyvernAc7Swp1.png");
+        var texSwp2 = ImportSwp("x02s_CP_MFD_SWP2_M.png", "WyvernAc7Swp2.png");
+        var texSwp3 = ImportSwp("x02s_CP_MFD_SWP3_M.png", "WyvernAc7Swp3.png");
+
+        var litShader = Shader.Find("Universal Render Pipeline/Lit")
+            ?? throw new InvalidOperationException("URP Lit shader is required for the AC7 cockpit.");
+        var unlitShader = Shader.Find("Universal Render Pipeline/Unlit")
+            ?? throw new InvalidOperationException("URP Unlit shader is required for AC7 cockpit displays.");
+
+        var cockpitMat = new Material(litShader) { name = "WyvernAc7Cockpit" };
+        cockpitMat.SetTexture("_BaseMap", texD);
+        cockpitMat.SetColor("_BaseColor", Color.white);
+        cockpitMat.SetFloat("_Cull", (int)CullMode.Back);
+        if (texN != null)
+        {
+            cockpitMat.SetTexture("_BumpMap", texN);
+            cockpitMat.SetFloat("_BumpScale", 1.0f);
+            cockpitMat.EnableKeyword("_NORMALMAP");
+        }
+        if (texMs != null)
+        {
+            cockpitMat.SetTexture("_MetallicGlossMap", texMs);
+            cockpitMat.SetFloat("_Smoothness", 0.85f);
+            cockpitMat.EnableKeyword("_METALLICSPECGLOSSMAP");
+        }
+        else
+        {
+            cockpitMat.SetFloat("_Metallic", 0.10f);
+            cockpitMat.SetFloat("_Smoothness", 0.35f);
+        }
+        if (texE != null)
+        {
+            cockpitMat.SetTexture("_EmissionMap", texE);
+            cockpitMat.SetColor("_EmissionColor", new Color(2.4f, 2.4f, 2.4f, 1f));
+            cockpitMat.EnableKeyword("_EMISSION");
+            cockpitMat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+        }
+        cockpitMat = StoreAsset(cockpitMat, PrivateCockpitAssets + "/WyvernAc7Cockpit.mat");
+
+        var adiMat = new Material(unlitShader) { name = "WyvernAc7Adi" };
+        adiMat.SetTexture("_BaseMap", texAdi);
+        adiMat.SetColor("_BaseColor", new Color(1.15f, 1.15f, 1.15f, 1f));
+        adiMat.SetFloat("_Cull", (int)CullMode.Back);
+        adiMat = StoreAsset(adiMat, PrivateCockpitAssets + "/WyvernAc7Adi.mat");
+
+        Material CreateAdditiveUnlit(string matName, Texture2D tex, Color tint, int queueOffset)
+        {
+            var mat = new Material(unlitShader) { name = matName, renderQueue = (int)RenderQueue.Transparent + queueOffset };
+            mat.SetTexture("_BaseMap", tex);
+            mat.SetColor("_BaseColor", tint);
+            mat.SetFloat("_Surface", 1f);
+            mat.SetFloat("_Blend", 2f);
+            mat.SetFloat("_SrcBlend", (int)BlendMode.One);
+            mat.SetFloat("_DstBlend", (int)BlendMode.One);
+            mat.SetFloat("_ZWrite", 0f);
+            mat.SetFloat("_Cull", (int)CullMode.Off);
+            mat.SetOverrideTag("RenderType", "Transparent");
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            return StoreAsset(mat, PrivateCockpitAssets + "/" + matName + ".mat");
+        }
+
+        var digitsMat = CreateAdditiveUnlit("WyvernAc7Digits", texE != null ? texE : texD,
+            new Color(1.8f, 1.8f, 1.8f, 1f), 5);
+        var swpColor = new Color(0.08f, 0.78f, 1.95f, 1f);
+        var swp1Mat = texSwp1 != null ? CreateAdditiveUnlit("WyvernAc7Swp1", texSwp1, swpColor, 6) : null;
+        var swp2Mat = texSwp2 != null ? CreateAdditiveUnlit("WyvernAc7Swp2", texSwp2, swpColor, 6) : null;
+        var swp3Mat = texSwp3 != null ? CreateAdditiveUnlit("WyvernAc7Swp3", texSwp3, swpColor, 6) : null;
+
+        var bgMat = new Material(unlitShader) { name = "WyvernAc7ReadoutBg" };
+        bgMat.SetColor("_BaseColor", new Color(0.012f, 0.020f, 0.018f, 1f));
+        bgMat.SetFloat("_Cull", (int)CullMode.Back);
+        bgMat = StoreAsset(bgMat, PrivateCockpitAssets + "/WyvernAc7ReadoutBg.mat");
+
+        return new Ac7Materials
+        {
+            Cockpit = cockpitMat,
+            Adi = adiMat,
+            Digits = digitsMat,
+            Swp1 = swp1Mat,
+            Swp2 = swp2Mat,
+            Swp3 = swp3Mat,
+            ReadoutBg = bgMat,
+        };
+    }
+
+    private static Texture2D WriteAndImportTexture(string assetPath, byte[] pngBytes, TextureImporterType type,
+        bool sRgb, TextureImporterAlphaSource alphaSource, int maxSize, TextureImporterCompression compression,
+        bool mipmapEnabled, int anisoLevel)
+    {
+        if (!File.Exists(assetPath) || !File.ReadAllBytes(assetPath).SequenceEqual(pngBytes))
+        {
+            File.WriteAllBytes(assetPath, pngBytes);
+            AssetDatabase.ImportAsset(assetPath, ImportAssetOptions.ForceSynchronousImport);
+        }
+        var importer = (TextureImporter)AssetImporter.GetAtPath(assetPath);
+        if (importer.textureType != type || importer.sRGBTexture != sRgb || importer.alphaSource != alphaSource ||
+            importer.maxTextureSize != maxSize || importer.textureCompression != compression ||
+            importer.mipmapEnabled != mipmapEnabled || importer.wrapMode != TextureWrapMode.Clamp ||
+            importer.anisoLevel != anisoLevel)
+        {
+            importer.textureType = type;
+            importer.sRGBTexture = sRgb;
+            importer.alphaSource = alphaSource;
+            importer.maxTextureSize = maxSize;
+            importer.textureCompression = compression;
+            importer.mipmapEnabled = mipmapEnabled;
+            importer.anisoLevel = anisoLevel;
+            importer.wrapMode = TextureWrapMode.Clamp;
+            importer.filterMode = FilterMode.Bilinear;
+            importer.SaveAndReimport();
+        }
+        return RequireAsset<Texture2D>(assetPath);
+    }
+
+    private static byte[] InvertNormalMapGreen(byte[] rawNormalPng)
+    {
+        var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
+        try
+        {
+            if (!tex.LoadImage(rawNormalPng, false))
+                throw new InvalidDataException("Could not decode AC7 cockpit normal map.");
+            var pixels = tex.GetPixels32();
+            for (var i = 0; i < pixels.Length; i++)
+                pixels[i].g = (byte)(255 - pixels[i].g);
+            tex.SetPixels32(pixels);
+            return tex.EncodeToPNG();
+        }
+        finally
+        {
+            Object.DestroyImmediate(tex);
+        }
+    }
+
+    private static void BuildMetallicAndEmissivePngs(byte[] rawDiffusePng, byte[] rawMrecPng,
+        out byte[] msPng, out byte[] ePng)
+    {
+        var texD = new Texture2D(2, 2, TextureFormat.RGBA32, false, false);
+        var texM = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
+        var outMs = null as Texture2D;
+        var outE = null as Texture2D;
+        try
+        {
+            if (!texD.LoadImage(rawDiffusePng, false) || !texM.LoadImage(rawMrecPng, false))
+                throw new InvalidDataException("Could not decode AC7 cockpit diffuse or MREC map.");
+            if (texD.width != texM.width || texD.height != texM.height)
+                throw new InvalidDataException($"Diffuse ({texD.width}x{texD.height}) and MREC ({texM.width}x{texM.height}) sizes differ.");
+
+            var w = texD.width;
+            var h = texD.height;
+            var dPix = texD.GetPixels32();
+            var mPix = texM.GetPixels32();
+            var msPix = new Color32[dPix.Length];
+            var ePix = new Color32[dPix.Length];
+
+            for (var i = 0; i < dPix.Length; i++)
+            {
+                var d = dPix[i];
+                var m = mPix[i];
+                msPix[i] = new Color32(m.r, m.r, m.r, (byte)(255 - m.g));
+                var emit = m.b / 255f;
+                ePix[i] = new Color32(
+                    (byte)Mathf.Clamp(Mathf.RoundToInt(d.r * emit), 0, 255),
+                    (byte)Mathf.Clamp(Mathf.RoundToInt(d.g * emit), 0, 255),
+                    (byte)Mathf.Clamp(Mathf.RoundToInt(d.b * emit), 0, 255),
+                    255);
+            }
+
+            outMs = new Texture2D(w, h, TextureFormat.RGBA32, false, true);
+            outMs.SetPixels32(msPix);
+            msPng = outMs.EncodeToPNG();
+
+            outE = new Texture2D(w, h, TextureFormat.RGBA32, false, false);
+            outE.SetPixels32(ePix);
+            ePng = outE.EncodeToPNG();
+        }
+        finally
+        {
+            Object.DestroyImmediate(texD);
+            Object.DestroyImmediate(texM);
+            if (outMs != null) Object.DestroyImmediate(outMs);
+            if (outE != null) Object.DestroyImmediate(outE);
+        }
+    }
+
+    private static HashSet<long> BuildCanopyVoxelSet(GameObject root, Transform canopyRoot)
+    {
+        var voxels = new HashSet<long>();
+        foreach (var filter in canopyRoot.GetComponentsInChildren<MeshFilter>(false))
+        {
+            if (filter.sharedMesh == null || !filter.gameObject.activeInHierarchy)
+                continue;
+            foreach (var v in filter.sharedMesh.vertices)
+            {
+                var p = root.transform.InverseTransformPoint(filter.transform.TransformPoint(v));
+                var gx = Mathf.RoundToInt(p.x * 30f);
+                var gy = Mathf.RoundToInt(p.y * 30f);
+                var gz = Mathf.RoundToInt(p.z * 30f);
+                for (var dx = -1; dx <= 1; dx++)
+                for (var dy = -1; dy <= 1; dy++)
+                for (var dz = -1; dz <= 1; dz++)
+                    voxels.Add(PackVoxelKey(gx + dx, gy + dy, gz + dz));
+            }
+        }
+        return voxels;
+    }
+
+    private static bool HitsCanopy(Vector3 a, Vector3 b, Vector3 c, Vector3 centroid, HashSet<long> voxels)
+    {
+        return PointHitsCanopy(a, voxels) || PointHitsCanopy(b, voxels) ||
+            PointHitsCanopy(c, voxels) || PointHitsCanopy(centroid, voxels);
+    }
+
+    private static bool PointHitsCanopy(Vector3 p, HashSet<long> voxels)
+    {
+        if (p.y <= 0.62f)
+            return false;
+        return voxels.Contains(PackVoxelKey(
+            Mathf.RoundToInt(p.x * 30f),
+            Mathf.RoundToInt(p.y * 30f),
+            Mathf.RoundToInt(p.z * 30f)));
+    }
+
+    private static long PackVoxelKey(int gx, int gy, int gz) =>
+        (((long)(gx + 2000) & 0xFFFFFL) << 40) |
+        (((long)(gy + 2000) & 0xFFFFFL) << 20) |
+        ((long)(gz + 2000) & 0xFFFFFL);
+
+    private static string[] MapJointNames(CockpitGlb gltf)
+    {
+        var joints = gltf.skins[0].joints;
+        var names = new string[joints.Length];
+        for (var i = 0; i < joints.Length; i++)
+            names[i] = gltf.nodes[joints[i]]?.name ?? string.Empty;
+        return names;
+    }
+
+    private static Dictionary<string, Vector3> MapJointAircraftPositions(CockpitGlb gltf)
+    {
+        var result = new Dictionary<string, Vector3>(StringComparer.Ordinal);
+        foreach (var nodeIdx in gltf.skins[0].joints)
+        {
+            var node = gltf.nodes[nodeIdx];
+            if (node == null || string.IsNullOrEmpty(node.name) || node.translation == null || node.translation.Length < 3)
+                continue;
+            var gltfPos = new Vector3(node.translation[0], node.translation[1], node.translation[2]);
+            result[node.name] = Ac7ToAircraft(gltfPos, clampTub: false);
+        }
+        return result;
+    }
+
+    private static Vector3 Ac7ToAircraft(Vector3 g, bool clampTub = true)
+    {
+        var ux = g.z * Ac7Scale;
+        var uy = g.y * Ac7Scale + Ac7OffsetY;
+        var uz = g.x * Ac7Scale + Ac7OffsetZ;
+        if (clampTub && uy < 0.45f && Mathf.Abs(ux) > 0.525f)
+            ux = Mathf.Sign(ux) * 0.525f;
+        return new Vector3(ux, uy, uz);
+    }
+
+    private static Vector3 Ac7NormalToAircraft(Vector3 n) =>
+        new Vector3(n.z, n.y, n.x).normalized;
+
+    private static void ReadPrimitiveGeometry(byte[] bin, CockpitGlb gltf, CockpitPrimitive primitive,
+        out Vector3[] positions, out Vector3[] normals, out Vector2[] uv, out int[] dominantJoint, out int[] indices)
+    {
+        var attrs = primitive.attributes;
+        positions = ReadAccessor(bin, gltf, attrs.POSITION, 5126, "VEC3", 12,
+            (data, o) => new Vector3(
+                BitConverter.ToSingle(data, o),
+                BitConverter.ToSingle(data, o + 4),
+                BitConverter.ToSingle(data, o + 8)));
+        normals = ReadAccessor(bin, gltf, attrs.NORMAL, 5126, "VEC3", 12,
+            (data, o) => new Vector3(
+                BitConverter.ToSingle(data, o),
+                BitConverter.ToSingle(data, o + 4),
+                BitConverter.ToSingle(data, o + 8)));
+        uv = ReadAccessor(bin, gltf, attrs.TEXCOORD_0, 5126, "VEC2", 8,
+            (data, o) => new Vector2(
+                BitConverter.ToSingle(data, o),
+                1f - BitConverter.ToSingle(data, o + 4)));
+
+        var jointType = gltf.accessors[attrs.JOINTS_0].componentType;
+        if (jointType != 5121 && jointType != 5123)
+            throw new InvalidDataException($"Unsupported JOINTS_0 componentType {jointType}.");
+        var joints = ReadAccessor(bin, gltf, attrs.JOINTS_0, jointType, "VEC4", jointType == 5121 ? 4 : 8,
+            (data, o) => jointType == 5121
+                ? new[] { (int)data[o], data[o + 1], data[o + 2], data[o + 3] }
+                : new[]
+                {
+                    (int)BitConverter.ToUInt16(data, o),
+                    BitConverter.ToUInt16(data, o + 2),
+                    BitConverter.ToUInt16(data, o + 4),
+                    BitConverter.ToUInt16(data, o + 6)
+                });
+        var weights = ReadAccessor(bin, gltf, attrs.WEIGHTS_0, 5126, "VEC4", 16,
+            (data, o) => new[]
+            {
+                BitConverter.ToSingle(data, o),
+                BitConverter.ToSingle(data, o + 4),
+                BitConverter.ToSingle(data, o + 8),
+                BitConverter.ToSingle(data, o + 12)
+            });
+
+        dominantJoint = new int[positions.Length];
+        for (var i = 0; i < positions.Length; i++)
+        {
+            var best = 0;
+            var bestW = weights[i][0];
+            for (var k = 1; k < 4; k++)
+            {
+                if (weights[i][k] > bestW)
+                {
+                    bestW = weights[i][k];
+                    best = k;
+                }
+            }
+            dominantJoint[i] = joints[i][best];
+        }
+
+        var indexType = gltf.accessors[primitive.indices].componentType;
+        if (indexType != 5123 && indexType != 5125)
+            throw new InvalidDataException($"Unsupported index componentType {indexType}.");
+        indices = ReadAccessor(bin, gltf, primitive.indices, indexType, "SCALAR", indexType == 5123 ? 2 : 4,
+            (data, o) => indexType == 5123 ? (int)BitConverter.ToUInt16(data, o) : checked((int)BitConverter.ToUInt32(data, o)));
+    }
+
+    private static T[] ReadAccessor<T>(byte[] bin, CockpitGlb gltf, int accessorIndex,
+        int expectedComponentType, string expectedType, int elementSize, Func<byte[], int, T> read)
+    {
+        var acc = gltf.accessors[accessorIndex];
+        var bv = gltf.bufferViews[acc.bufferView];
+        var stride = bv.byteStride == 0 ? elementSize : bv.byteStride;
+        if (acc.componentType != expectedComponentType || acc.type != expectedType || acc.count <= 0 ||
+            stride < elementSize || acc.byteOffset < 0 || bv.buffer != 0 || bv.byteOffset < 0 ||
+            (long)bv.byteOffset + bv.byteLength > bin.Length ||
+            (long)acc.byteOffset + (long)(acc.count - 1) * stride + elementSize > bv.byteLength)
+            throw new InvalidDataException($"Invalid cockpit GLB accessor {accessorIndex}.");
+
+        var result = new T[acc.count];
+        var start = bv.byteOffset + acc.byteOffset;
+        for (var i = 0; i < result.Length; i++)
+            result[i] = read(bin, start + i * stride);
+        return result;
+    }
+
+    private static void BuildAc7BodyAndGauges(GameObject root, Transform ac7Root, byte[] bin, CockpitGlb gltf,
+        CockpitPrimitive bodyPrim, string[] jointNames, Dictionary<string, Vector3> jointPositions,
+        HashSet<long> canopyVoxels, Material cockpitMat, out int staticTris, out int gaugeParts)
+    {
+        Vector3[] rawPos;
+        Vector3[] rawNorm;
+        Vector2[] rawUv;
+        int[] dominantJoint;
+        int[] indices;
+        ReadPrimitiveGeometry(bin, gltf, bodyPrim, out rawPos, out rawNorm, out rawUv, out dominantJoint, out indices);
+
+        var staticList = new List<int>(indices.Length);
+        var gaugeBuckets = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+
+        for (var t = 0; t < indices.Length; t += 3)
+        {
+            var ia = indices[t];
+            var ib = indices[t + 1];
+            var ic = indices[t + 2];
+            var bone = jointNames[dominantJoint[ia]];
+
+            if (Ac7InstrumentBindings.ContainsKey(bone))
+            {
+                if (!gaugeBuckets.TryGetValue(bone, out var list))
+                {
+                    list = new List<int>(128);
+                    gaugeBuckets.Add(bone, list);
+                }
+                list.Add(ia);
+                list.Add(ib);
+                list.Add(ic);
+                continue;
+            }
+
+            var ua = Ac7ToAircraft(rawPos[ia]);
+            var ub = Ac7ToAircraft(rawPos[ib]);
+            var uc = Ac7ToAircraft(rawPos[ic]);
+            var c = (ua + ub + uc) / 3f;
+
+            var isSeat = Mathf.Abs(c.x) < 0.24f && c.z < 6.62f && c.y > 0.35f;
+            var isDash = c.z >= 7.18f && Mathf.Abs(c.x) < 0.40f && c.y <= 0.81f;
+            if (c.z < 6.32f || isSeat)
+                continue;
+            if (!isDash && ((c.y > 0.81f && c.z < 7.45f) || HitsCanopy(ua, ub, uc, c, canopyVoxels)))
+                continue;
+
+            staticList.Add(ia);
+            staticList.Add(ib);
+            staticList.Add(ic);
+        }
+
+        MountTransformedBucket(root, ac7Root, "WyvernAc7CockpitStatic", staticList, rawPos, rawNorm, rawUv, cockpitMat,
+            Quaternion.identity, false);
+        staticTris = staticList.Count / 3;
+
+        gaugeParts = 0;
+        foreach (var pair in Ac7InstrumentBindings)
+        {
+            if (!gaugeBuckets.TryGetValue(pair.Key, out var bucket) || bucket.Count == 0)
+                continue;
+            if (!jointPositions.TryGetValue(pair.Key, out var pivotAircraft))
+                continue;
+
+            var pivot = new GameObject(pair.Value) { layer = ac7Root.gameObject.layer }.transform;
+            pivot.SetParent(ac7Root, false);
+            pivot.localPosition = ac7Root.InverseTransformPoint(root.transform.TransformPoint(pivotAircraft));
+            pivot.localRotation = Ac7PanelTilt;
+
+            MountTransformedBucket(root, pivot, pair.Value + "Mesh", bucket, rawPos, rawNorm, rawUv, cockpitMat,
+                Quaternion.identity, false);
+            gaugeParts++;
+        }
+    }
+
+    private static int BuildAc7CompassDigits(GameObject root, Transform ac7Root, byte[] bin, CockpitGlb gltf,
+        CockpitPrimitive digitsPrim, string[] jointNames, Material digitsMat)
+    {
+        Vector3[] rawPos;
+        Vector3[] rawNorm;
+        Vector2[] rawUv;
+        int[] dominantJoint;
+        int[] indices;
+        ReadPrimitiveGeometry(bin, gltf, digitsPrim, out rawPos, out rawNorm, out rawUv, out dominantJoint, out indices);
+
+        var mainParent = ac7Root.Find(Bindings.Ac7CompassMain);
+        var standbyParent = ac7Root.Find(Bindings.Ac7CompassStandby);
+        if (mainParent == null || standbyParent == null)
+            return 0;
+
+        var byBone = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        for (var t = 0; t < indices.Length; t += 3)
+        {
+            var bone = jointNames[dominantJoint[indices[t]]];
+            if (!byBone.TryGetValue(bone, out var list))
+            {
+                list = new List<int>(6);
+                byBone.Add(bone, list);
+            }
+            list.Add(indices[t]);
+            list.Add(indices[t + 1]);
+            list.Add(indices[t + 2]);
+        }
+
+        var count = 0;
+        foreach (var entry in byBone.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        {
+            var bone = entry.Key;
+            int number;
+            if (!bone.StartsWith("Compass_", StringComparison.Ordinal) ||
+                !int.TryParse(bone.Substring("Compass_".Length), out number))
+                continue;
+
+            var isMain = number >= 2 && number <= 13;
+            var parent = isMain ? mainParent : (number >= 15 && number <= 26 ? standbyParent : null);
+            if (parent == null)
+                continue;
+
+            var uniqueVerts = entry.Value.Distinct().ToArray();
+            var centerAircraft = Vector3.zero;
+            foreach (var vi in uniqueVerts)
+                centerAircraft += Ac7ToAircraft(rawPos[vi], clampTub: false);
+            centerAircraft /= uniqueVerts.Length;
+
+            var digitPivot = new GameObject(bone) { layer = parent.gameObject.layer }.transform;
+            digitPivot.SetParent(parent, false);
+            digitPivot.localPosition = parent.InverseTransformPoint(root.transform.TransformPoint(centerAircraft));
+            digitPivot.localRotation = Quaternion.identity;
+
+            MountTransformedBucket(root, digitPivot, "WyvernDigit_" + bone, entry.Value, rawPos, rawNorm, rawUv, digitsMat,
+                Quaternion.identity, offsetTowardPilot: true);
+            count++;
+        }
+        return count;
+    }
+
+    private static void MountTransformedBucket(GameObject root, Transform space, string meshName, List<int> triIndices,
+        Vector3[] rawPos, Vector3[] rawNorm, Vector2[] rawUv, Material material, Quaternion unused, bool offsetTowardPilot)
+    {
+        if (triIndices.Count == 0)
+            return;
+
+        var remap = new Dictionary<int, int>(triIndices.Count);
+        var verts = new List<Vector3>(triIndices.Count);
+        var norms = new List<Vector3>(triIndices.Count);
+        var uvs = new List<Vector2>(triIndices.Count);
+        var tris = new int[triIndices.Count];
+
+        var depthBias = offsetTowardPilot ? Ac7PanelNormalToPilot * 0.0004f : Vector3.zero;
+        for (var i = 0; i < triIndices.Count; i++)
+        {
+            var src = triIndices[i];
+            int dst;
+            if (!remap.TryGetValue(src, out dst))
+            {
+                dst = verts.Count;
+                remap.Add(src, dst);
+                var ptAircraft = Ac7ToAircraft(rawPos[src]) + depthBias;
+                var nmAircraft = Ac7NormalToAircraft(rawNorm[src]);
+                verts.Add(space.InverseTransformPoint(root.transform.TransformPoint(ptAircraft)));
+                norms.Add(space.InverseTransformDirection(root.transform.TransformDirection(nmAircraft)).normalized);
+                uvs.Add(rawUv[src]);
+            }
+            tris[i] = dst;
+        }
+
+        // Ac7ToAircraft swaps X and Z axes (det = -1); reverse winding so front faces point outward in Unity.
+        for (var i = 0; i < tris.Length; i += 3)
+        {
+            var tmp = tris[i + 1];
+            tris[i + 1] = tris[i + 2];
+            tris[i + 2] = tmp;
+        }
+
+        var mesh = new Mesh { name = meshName };
+        if (verts.Count > 65000)
+            mesh.indexFormat = IndexFormat.UInt32;
+        mesh.SetVertices(verts);
+        mesh.SetNormals(norms);
+        mesh.SetUVs(0, uvs);
+        mesh.SetTriangles(tris, 0);
+        mesh.RecalculateTangents();
+        mesh.RecalculateBounds();
+
+        var assetPath = $"{PrivateCockpitAssets}/{meshName}.asset";
+        var targetTransform = space.name == meshName ? space : null;
+        if (targetTransform == null && space.GetComponent<MeshFilter>() == null)
+        {
+            targetTransform = space;
+        }
+        else if (targetTransform == null)
+        {
+            targetTransform = new GameObject(meshName) { layer = space.gameObject.layer }.transform;
+            targetTransform.SetParent(space, false);
+        }
+        AddPresentationSurface(targetTransform, StoreAsset(mesh, assetPath), material);
+    }
+
+    private static void MountAdiDisk(GameObject root, Transform ac7Root, string name, Vector3 aircraftCenter,
+        float radius, Material adiMat)
+    {
+        const int segments = 32;
+        var verts = new Vector3[segments + 1];
+        var uvs = new Vector2[segments + 1];
+        var tris = new int[segments * 3];
+
+        verts[0] = Vector3.zero;
+        uvs[0] = new Vector2(0.500f, 0.500f);
+        for (var i = 0; i < segments; i++)
+        {
+            var angle = -i * Mathf.PI * 2f / segments;
+            var x = Mathf.Cos(angle) * radius;
+            var y = Mathf.Sin(angle) * radius;
+            verts[i + 1] = new Vector3(x, y, 0f);
+            uvs[i + 1] = new Vector2(0.500f + (x / radius) * 0.4435f, 0.500f + (y / radius) * 0.1029f);
+            var next = i == segments - 1 ? 1 : i + 2;
+            tris[i * 3] = 0;
+            tris[i * 3 + 1] = i + 1;
+            tris[i * 3 + 2] = next;
+        }
+
+        var mesh = new Mesh { name = name, vertices = verts, uv = uvs, triangles = tris };
+        mesh.RecalculateNormals();
+        mesh.RecalculateTangents();
+        mesh.RecalculateBounds();
+
+        var node = new GameObject(name) { layer = ac7Root.gameObject.layer }.transform;
+        node.SetParent(ac7Root, false);
+        node.localPosition = ac7Root.InverseTransformPoint(root.transform.TransformPoint(aircraftCenter));
+        node.localRotation = Ac7PanelTilt;
+        AddPresentationSurface(node, StoreAsset(mesh, $"{PrivateCockpitAssets}/{name}.asset"), adiMat);
+    }
+
+    private static void MountSquareRadarScope(GameObject root, Transform board)
+    {
+        var tactical = FindNode(root.GetComponentsInChildren<Transform>(true), "tacScreen");
+        const float radarHalfSize = 0.063f;
+        var radar = PanelFace("WyvernRadarScope", new[]
+        {
+            new Vector2(-radarHalfSize, -radarHalfSize), new Vector2(-radarHalfSize, radarHalfSize),
+            new Vector2(radarHalfSize, radarHalfSize), new Vector2(radarHalfSize, -radarHalfSize)
+        });
+        // Preserve exact 512x512 square Radar rect from the 1024x512 stock Ifrit texture (x=32..544).
+        radar.uv = radar.uv.Select(uv => new Vector2((32f + uv.x * 512f) / 1024f, uv.y)).ToArray();
+        radar.RecalculateTangents();
+
+        tactical.SetParent(board, false);
+        tactical.localPosition = board.InverseTransformPoint(root.transform.TransformPoint(
+            MfdPoint(0.06644f, 0.4990f, 0.0015f)));
+        tactical.localRotation = Ac7PanelTilt;
+        tactical.localScale = Vector3.one;
+        tactical.GetComponent<MeshFilter>().sharedMesh = StoreAsset(radar, VisualAssets + "/WyvernRadarScope.asset");
+    }
+
+    private static void MountMfdWeaponOverlays(GameObject root, Transform ac7Root, Ac7Materials materials)
+    {
+        if (materials.Swp1 == null && materials.Swp2 == null && materials.Swp3 == null)
+            return;
+
+        var overlayRoot = new GameObject(Bindings.Ac7MfdWeaponOverlay) { layer = ac7Root.gameObject.layer }.transform;
+        overlayRoot.SetParent(ac7Root, false);
+        overlayRoot.localPosition = ac7Root.InverseTransformPoint(root.transform.TransformPoint(
+            MfdPoint(0.20060f, 0.53579f, 0.0012f)));
+        overlayRoot.localRotation = Ac7PanelTilt;
+
+        const float halfW = 0.13288f * 0.5f;
+        const float halfH = 0.21163f * 0.5f;
+        const float uMin = 0.1381f * 4.995122f - 0.52439f;
+        const float uMax = 0.2678f * 4.995122f - 0.52439f;
+        const float vTop = 1f - (0.2563f * 4.995122f - 1.282926f);
+        const float vBottom = 1f - (0.4556f * 4.995122f - 1.282926f);
+
+        var mesh = new Mesh
+        {
+            name = Bindings.Ac7MfdWeaponOverlay,
+            vertices = new[]
+            {
+                new Vector3(-halfW, -halfH, 0f),
+                new Vector3(-halfW,  halfH, 0f),
+                new Vector3( halfW,  halfH, 0f),
+                new Vector3( halfW, -halfH, 0f),
+            },
+            uv = new[]
+            {
+                new Vector2(uMin, vBottom),
+                new Vector2(uMin, vTop),
+                new Vector2(uMax, vTop),
+                new Vector2(uMax, vBottom),
+            },
+            triangles = new[] { 0, 1, 2, 0, 2, 3 },
+        };
+        mesh.RecalculateNormals();
+        mesh.RecalculateTangents();
+        mesh.RecalculateBounds();
+        mesh = StoreAsset(mesh, PrivateCockpitAssets + "/" + Bindings.Ac7MfdWeaponOverlay + ".asset");
+
+        void AddLayer(string layerName, Material mat, bool activeByDefault)
+        {
+            if (mat == null)
+                return;
+            var node = new GameObject(layerName) { layer = overlayRoot.gameObject.layer }.transform;
+            node.SetParent(overlayRoot, false);
+            AddPresentationSurface(node, mesh, mat);
+            node.gameObject.SetActive(activeByDefault);
+        }
+
+        AddLayer(Bindings.Ac7SwpEml, materials.Swp3, true);
+        AddLayer(Bindings.Ac7SwpAam, materials.Swp1, false);
+        AddLayer(Bindings.Ac7SwpAgm, materials.Swp2, false);
+    }
+
+    private static void MountCompactLcdReadouts(GameObject root, Transform board, Material bgMat)
+    {
+        void MountSlot(string textName, Vector3 bgAircraft, Vector2 bgSize, Vector3 textAircraft)
+        {
+            var bg = PanelFace(textName + "Bg", new[]
+            {
+                new Vector2(-bgSize.x * 0.5f, -bgSize.y * 0.5f),
+                new Vector2(-bgSize.x * 0.5f,  bgSize.y * 0.5f),
+                new Vector2( bgSize.x * 0.5f,  bgSize.y * 0.5f),
+                new Vector2( bgSize.x * 0.5f, -bgSize.y * 0.5f),
+            });
+            var bgNode = new GameObject(textName + "Bg") { layer = board.gameObject.layer }.transform;
+            bgNode.SetParent(board, false);
+            bgNode.localPosition = board.InverseTransformPoint(root.transform.TransformPoint(bgAircraft));
+            bgNode.localRotation = Ac7PanelTilt;
+            AddPresentationSurface(bgNode, StoreAsset(bg, $"{PrivateCockpitAssets}/{textName}Bg.asset"), bgMat);
+
+            var anchor = new GameObject(textName) { layer = board.gameObject.layer }.transform;
+            anchor.SetParent(board, false);
+            anchor.localPosition = board.InverseTransformPoint(root.transform.TransformPoint(textAircraft));
+            anchor.localRotation = Ac7PanelTilt;
+        }
+
+        // Top-center annunciator window (HDG + caution) above the brow buttons.
+        var annBase = new Vector3(0f, 0.7739f, 7.3189f);
+        MountSlot(Bindings.CockpitAnnunciator,
+            annBase + Ac7PanelNormalToPilot * 0.0012f,
+            new Vector2(0.110f, 0.011f),
+            annBase + new Vector3(-0.050f, 0.0046f, 0f) + Ac7PanelNormalToPilot * 0.0018f);
+
+        // Upper telemetry window directly above the live square tacScreen radar.
+        MountSlot(Bindings.FlightReadout,
+            MfdPoint(0.0664f, 0.602f, 0.0014f),
+            new Vector2(0.124f, 0.058f),
+            MfdPoint(0.011f, 0.627f, 0.0020f));
+
+        // Compact lower-right status bar beneath the X-02S wireframe planform.
+        MountSlot(Bindings.StatusReadout,
+            MfdPoint(0.2000f, 0.451f, 0.0014f),
+            new Vector2(0.126f, 0.030f),
+            MfdPoint(0.140f, 0.463f, 0.0020f));
+    }
+
+    private static Vector3 MfdPoint(float x, float y, float frontOffsetMeters) =>
+        new Vector3(x, y, 7.37349f + (y - 0.43228f) * 0.21255f) + Ac7PanelNormalToPilot * frontOffsetMeters;
+
+    // Fallback donor-assembly importer for earlier exterior glTFs (no-op when x02s_00_CP_Inst is absent).
     private static void FitSuppliedControls(Transform port, Transform starboard)
     {
         var source = Environment.GetEnvironmentVariable("X02S_FIRST_FLIGHT_COCKPIT");
         if (string.IsNullOrEmpty(source))
             return;
 
-        ReadSuppliedCockpit(source, out var positions, out var normals, out var uv, out var indices, out var image);
+        byte[] image;
+        Vector3[] positions;
+        Vector3[] normals;
+        Vector2[] uv;
+        int[] indices;
+        if (!TryReadLegacySuppliedCockpit(source, out positions, out normals, out uv, out indices, out image))
+            return;
+
         var components = FindCockpitComponents(positions, indices);
         BlueprinterAssets.EnsureFolder(PrivateCockpitAssets);
         var texture = new Texture2D(2, 2, TextureFormat.RGBA32, true) { name = "WyvernCockpitAtlas" };
@@ -35,7 +994,6 @@ public static partial class WyvernFirstFlight
         material.SetFloat("_Smoothness", 0.24f);
         material = StoreAsset(material, PrivateCockpitAssets + "/WyvernDonorControls.mat");
 
-        // Seeds identify the welded parts of each assembly in the prepared GLB.
         MountAssembly(port, "WyvernPortDonorAssembly",
             new[] { 15, 159, 391, 439, 443, 447, 451, 455, 471 }, 255, 0.070f);
         MountAssembly(starboard, "WyvernStarboardDonorAssembly",
@@ -79,8 +1037,14 @@ public static partial class WyvernFirstFlight
                 triangles.Add(remap[indices[i + 1]]);
             }
 
-            var mesh = new Mesh { name = name, vertices = points, normals = fittedNormals,
-                uv = selection.Select(i => uv[i]).ToArray(), triangles = triangles.ToArray() };
+            var mesh = new Mesh
+            {
+                name = name,
+                vertices = points,
+                normals = fittedNormals,
+                uv = selection.Select(i => uv[i]).ToArray(),
+                triangles = triangles.ToArray()
+            };
             mesh.RecalculateTangents();
             mesh.RecalculateBounds();
             var node = new GameObject(name) { layer = mount.gameObject.layer }.transform;
@@ -103,7 +1067,6 @@ public static partial class WyvernFirstFlight
             return i;
         }
 
-        // Weld for discovery. Keep the original vertices and UV seams in the mounted mesh.
         var seams = new Dictionary<Vector3Int, int>();
         for (var i = 0; i < positions.Length; i++)
         {
@@ -122,81 +1085,65 @@ public static partial class WyvernFirstFlight
         return Enumerable.Range(0, positions.Length).Select(Root).ToArray();
     }
 
-
-    private static void ReadSuppliedCockpit(string source, out Vector3[] vertices, out Vector3[] normals,
+    private static bool TryReadLegacySuppliedCockpit(string source, out Vector3[] vertices, out Vector3[] normals,
         out Vector2[] uv, out int[] triangles, out byte[] image)
     {
-        const uint GlbSignature = 0x46546c67;
-        const uint JsonChunk = 0x4e4f534a;
-        const uint BinaryChunk = 0x004e4942;
+        vertices = Array.Empty<Vector3>();
+        normals = Array.Empty<Vector3>();
+        uv = Array.Empty<Vector2>();
+        triangles = Array.Empty<int>();
+        image = Array.Empty<byte>();
+
+        CockpitGlb gltf;
+        byte[] bin;
         using (var reader = new BinaryReader(File.OpenRead(source)))
         {
-            if (reader.ReadUInt32() != GlbSignature || reader.ReadUInt32() != 2 ||
+            if (reader.ReadUInt32() != 0x46546c67 || reader.ReadUInt32() != 2 ||
                 reader.ReadUInt32() != reader.BaseStream.Length)
-                throw new InvalidDataException("Expected a complete glTF 2 cockpit reference.");
+                return false;
             var jsonLength = reader.ReadInt32();
-            if (reader.ReadUInt32() != JsonChunk || jsonLength <= 0 || jsonLength > reader.BaseStream.Length - 28)
-                throw new InvalidDataException("The cockpit GLB has an invalid JSON chunk.");
-            var gltf = JsonUtility.FromJson<CockpitGlb>(Encoding.UTF8.GetString(reader.ReadBytes(jsonLength)));
+            if (reader.ReadUInt32() != 0x4e4f534a || jsonLength <= 0 || jsonLength > reader.BaseStream.Length - 28)
+                return false;
+            gltf = JsonUtility.FromJson<CockpitGlb>(Encoding.UTF8.GetString(reader.ReadBytes(jsonLength)));
             var binaryLength = reader.ReadInt32();
-            if (reader.ReadUInt32() != BinaryChunk || binaryLength != reader.BaseStream.Length - reader.BaseStream.Position)
-                throw new InvalidDataException("The cockpit GLB has an invalid binary chunk.");
-            var binaryStart = reader.BaseStream.Position;
-            var primitive = gltf.meshes.SelectMany(mesh => mesh.primitives)
-                .Single(item => gltf.materials[item.material].name == "x02s_00_CP_Inst");
-            var material = gltf.materials[primitive.material];
-            var atlas = gltf.images[gltf.textures[material.pbrMetallicRoughness.baseColorTexture.index].source];
-            var imageView = gltf.bufferViews[atlas.bufferView];
-            if (atlas.mimeType != "image/png" || imageView.buffer != 0 || imageView.byteOffset < 0 ||
-                imageView.byteLength <= 0 || (long)imageView.byteOffset + imageView.byteLength > binaryLength)
-                throw new InvalidDataException("Missing embedded PNG atlas for the cockpit.");
-            reader.BaseStream.Position = binaryStart + imageView.byteOffset;
-            image = reader.ReadBytes(imageView.byteLength);
-
-            Vector3 ReadVector(BinaryReader r) => new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
-            vertices = ReadCockpitAttribute(reader, gltf, binaryStart, binaryLength, primitive.attributes.POSITION,
-                5126, "VEC3", 12, ReadVector);
-            normals = ReadCockpitAttribute(reader, gltf, binaryStart, binaryLength, primitive.attributes.NORMAL,
-                5126, "VEC3", 12, ReadVector);
-            uv = ReadCockpitAttribute(reader, gltf, binaryStart, binaryLength, primitive.attributes.TEXCOORD_0,
-                5126, "VEC2", 8, r => new Vector2(r.ReadSingle(), 1f - r.ReadSingle()));
-            var indexType = gltf.accessors[primitive.indices].componentType;
-            if (indexType != 5123 && indexType != 5125)
-                throw new InvalidDataException("Unsupported cockpit index format.");
-            triangles = ReadCockpitAttribute(reader, gltf, binaryStart, binaryLength, primitive.indices,
-                indexType, "SCALAR", indexType == 5123 ? 2 : 4,
-                r => indexType == 5123 ? r.ReadUInt16() : checked((int)r.ReadUInt32()));
-            var vertexCount = vertices.Length;
-            if (vertexCount != normals.Length || vertices.Length != uv.Length || triangles.Length % 3 != 0 ||
-                triangles.Any(index => index < 0 || index >= vertexCount))
-                throw new InvalidDataException("Cockpit mesh attributes or triangles do not match.");
+            if (reader.ReadUInt32() != 0x004e4942 || binaryLength != reader.BaseStream.Length - reader.BaseStream.Position)
+                return false;
+            bin = reader.ReadBytes(binaryLength);
         }
-    }
 
-    private static T[] ReadCockpitAttribute<T>(BinaryReader reader, CockpitGlb gltf, long binaryStart,
-        int binaryLength, int index, int componentType, string type, int size, Func<BinaryReader, T> read)
-    {
-        var accessor = gltf.accessors[index];
-        var view = gltf.bufferViews[accessor.bufferView];
-        var stride = view.byteStride == 0 ? size : view.byteStride;
-        if (accessor.componentType != componentType || accessor.type != type || accessor.count <= 0 ||
-            stride < size || accessor.byteOffset < 0 || view.buffer != 0 || view.byteOffset < 0 ||
-            (long)view.byteOffset + view.byteLength > binaryLength ||
-            (long)accessor.byteOffset + (long)(accessor.count - 1) * stride + size > view.byteLength)
-            throw new InvalidDataException($"Invalid cockpit GLB accessor {index}.");
-        var result = new T[accessor.count];
-        var start = binaryStart + view.byteOffset + accessor.byteOffset;
-        for (var vertex = 0; vertex < result.Length; vertex++)
-        {
-            reader.BaseStream.Position = start + (long)vertex * stride;
-            result[vertex] = read(reader);
-        }
-        return result;
+        var primitive = gltf.meshes.SelectMany(mesh => mesh.primitives)
+            .FirstOrDefault(item => gltf.materials[item.material].name == "x02s_00_CP_Inst");
+        if (primitive == null)
+            return false;
+
+        var material = gltf.materials[primitive.material];
+        var atlas = gltf.images[gltf.textures[material.pbrMetallicRoughness.baseColorTexture.index].source];
+        var imageView = gltf.bufferViews[atlas.bufferView];
+        if (atlas.mimeType != "image/png" || imageView.buffer != 0 || imageView.byteOffset < 0 ||
+            imageView.byteLength <= 0 || (long)imageView.byteOffset + imageView.byteLength > bin.Length)
+            throw new InvalidDataException("Missing embedded PNG atlas for legacy cockpit.");
+        image = new byte[imageView.byteLength];
+        Buffer.BlockCopy(bin, imageView.byteOffset, image, 0, imageView.byteLength);
+
+        vertices = ReadAccessor(bin, gltf, primitive.attributes.POSITION, 5126, "VEC3", 12,
+            (d, o) => new Vector3(BitConverter.ToSingle(d, o), BitConverter.ToSingle(d, o + 4), BitConverter.ToSingle(d, o + 8)));
+        normals = ReadAccessor(bin, gltf, primitive.attributes.NORMAL, 5126, "VEC3", 12,
+            (d, o) => new Vector3(BitConverter.ToSingle(d, o), BitConverter.ToSingle(d, o + 4), BitConverter.ToSingle(d, o + 8)));
+        uv = ReadAccessor(bin, gltf, primitive.attributes.TEXCOORD_0, 5126, "VEC2", 8,
+            (d, o) => new Vector2(BitConverter.ToSingle(d, o), 1f - BitConverter.ToSingle(d, o + 4)));
+        var indexType = gltf.accessors[primitive.indices].componentType;
+        if (indexType != 5123 && indexType != 5125)
+            throw new InvalidDataException("Unsupported cockpit index format.");
+        triangles = ReadAccessor(bin, gltf, primitive.indices, indexType, "SCALAR", indexType == 5123 ? 2 : 4,
+            (d, o) => indexType == 5123 ? (int)BitConverter.ToUInt16(d, o) : checked((int)BitConverter.ToUInt32(d, o)));
+        return true;
     }
 
     #pragma warning disable 0649 // JSON fields are populated by Unity.
     [Serializable] private sealed class CockpitGlb
     {
+        public CockpitNode[] nodes;
+        public CockpitSkin[] skins;
         public CockpitMesh[] meshes;
         public CockpitMaterial[] materials;
         public CockpitTexture[] textures;
@@ -204,14 +1151,16 @@ public static partial class WyvernFirstFlight
         public CockpitView[] bufferViews;
         public CockpitAccessor[] accessors;
     }
+    [Serializable] private sealed class CockpitNode { public string name; public float[] translation; }
+    [Serializable] private sealed class CockpitSkin { public int[] joints; }
     [Serializable] private sealed class CockpitMesh { public CockpitPrimitive[] primitives; }
     [Serializable] private sealed class CockpitPrimitive { public CockpitAttributes attributes; public int material, indices; }
-    [Serializable] private sealed class CockpitAttributes { public int POSITION, NORMAL, TEXCOORD_0; }
+    [Serializable] private sealed class CockpitAttributes { public int POSITION, NORMAL, TEXCOORD_0, JOINTS_0, WEIGHTS_0; }
     [Serializable] private sealed class CockpitMaterial { public string name; public CockpitPbr pbrMetallicRoughness; }
     [Serializable] private sealed class CockpitPbr { public CockpitTextureBinding baseColorTexture; }
     [Serializable] private sealed class CockpitTextureBinding { public int index; }
     [Serializable] private sealed class CockpitTexture { public int source; }
-    [Serializable] private sealed class CockpitImage { public int bufferView; public string mimeType; }
+    [Serializable] private sealed class CockpitImage { public string name; public int bufferView; public string mimeType; }
     [Serializable] private sealed class CockpitView { public int buffer, byteOffset, byteLength, byteStride; }
     [Serializable] private sealed class CockpitAccessor { public int bufferView, byteOffset, count, componentType; public string type; }
     #pragma warning restore 0649

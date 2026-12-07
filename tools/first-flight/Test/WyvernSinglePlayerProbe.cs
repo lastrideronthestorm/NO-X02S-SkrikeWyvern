@@ -378,6 +378,10 @@ namespace Wyvern
                     yield return null;
                     Capture("control-board-detail");
                     yield return new WaitForEndOfFrame();
+                    cockpitLook = new Vector2(34f, 0f);
+                    yield return null;
+                    Capture("control-board-mfd");
+                    yield return new WaitForEndOfFrame();
                     cockpitLook = new Vector2(72f, -40f);
                     yield return null;
                     Capture("port-console-detail");
@@ -396,7 +400,24 @@ namespace Wyvern
                     var cockpitMesh = FindNode(plane, "Cockpit_26");
                     if (!board.IsChildOf(cockpitMesh))
                         throw new InvalidOperationException($"Expected {Bindings.CockpitBoard} under Cockpit_26, got parent={board.parent?.name}.");
-                    if (cockpitMesh.Find("WyvernPortConsole") != null)
+                    if (board.Find(Bindings.Ac7CockpitRoot) != null)
+                    {
+                        var ac7 = board.Find(Bindings.Ac7CockpitRoot);
+                        foreach (var reqName in new[] { Bindings.Ac7AdiMain, Bindings.Ac7AdiStandby })
+                        {
+                            var part = ac7.Find(reqName)?.GetComponent<Renderer>();
+                            if (part == null || !part.enabled)
+                                throw new InvalidOperationException($"Missing or disabled AC7 instrument {reqName}.");
+                        }
+                        foreach (var name in new[] { "Cockpit_mat_Int1_0", "dash.002_mat_sevtf_int_0", "dash.003_mat_sevtf_int_0" })
+                        {
+                            var original = FindNode(plane, name);
+                            if (!original.gameObject.activeInHierarchy || !original.GetComponent<MeshRenderer>().enabled)
+                                throw new InvalidOperationException($"The AC7 front cockpit disabled the preserved rear surface {name}.");
+                        }
+                        Logger.LogInfo("AC7 1st-person front cockpit and preserved rear WSO surfaces verified active.");
+                    }
+                    else if (cockpitMesh.Find("WyvernPortConsole") != null)
                     {
                         foreach (var name in new[] { "Cockpit_mat_Int1_0", "dash.002_mat_sevtf_int_0", "dash.003_mat_sevtf_int_0" })
                         {
@@ -415,7 +436,7 @@ namespace Wyvern
                     var tacRenderer = board.Find("tacScreen")?.GetComponent<Renderer>();
                     if (tacRenderer == null || !tacRenderer.enabled)
                         throw new InvalidOperationException("Cockpit tacScreen renderer was missing or disabled in cockpit view.");
-                    if (board.Find(Bindings.CockpitLegend) != null)
+                    if (board.Find(Bindings.CockpitLegend) != null || board.Find(Bindings.Ac7CockpitRoot) != null)
                     {
                         var radar = tacRenderer.GetComponent<MeshFilter>().sharedMesh;
                         var surfaceSize = Vector3.Scale(radar.bounds.size, tacRenderer.transform.lossyScale);

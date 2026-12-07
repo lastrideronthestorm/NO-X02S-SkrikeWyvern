@@ -269,8 +269,8 @@ public static partial class WyvernFirstFlight
         var stock = root.GetComponentsInChildren<Transform>(true);
         var camera = FindNode(stock, "helmetCamPoint");
         var seat = FindNode(visualNodes, "pasted__pasted__acesSeat1_21");
-        // Balance pilot eye height beneath the sloping windscreen bow while keeping over-the-nose runway visibility clear.
-        var eyePosition = seat.position + root.transform.TransformVector(new Vector3(0f, 0.96f, 0.05f));
+        // Balance pilot eye height beneath the sloping windscreen bow while framing the front instrument brow and MFD.
+        var eyePosition = seat.position + root.transform.TransformVector(new Vector3(0f, 0.91f, -0.11f));
 
         var pilot0 = root.GetComponentInChildren<Pilot>(true)
             ?? throw new InvalidOperationException("Missing stock front Pilot component.");

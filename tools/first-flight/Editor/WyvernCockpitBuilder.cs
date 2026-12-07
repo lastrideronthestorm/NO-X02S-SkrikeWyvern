@@ -7,6 +7,9 @@ public static partial class WyvernFirstFlight
 {
     private static void FitCockpitBoard(GameObject root, Transform[] visualNodes)
     {
+        if (TryFitAc7FirstPersonCockpit(root, visualNodes))
+            return;
+
         var cockpit = FindNode(visualNodes, "Cockpit_26");
         var tactical = FindNode(root.GetComponentsInChildren<Transform>(true), "tacScreen");
         var board = AddPresentationNode(cockpit, Bindings.CockpitBoard,
