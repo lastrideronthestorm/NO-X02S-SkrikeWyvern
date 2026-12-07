@@ -82,26 +82,42 @@ namespace Wyvern
                     damage.gearBroken = true;
                 };
             }
-            owner.onEject += damage.HideCanopy;
+            owner.onEject += damage.JettisonCanopy;
             return damage;
         }
 
-        internal void HideCanopy()
+        internal bool CanopyHidden => canopyHidden;
+
+        internal void JettisonCanopy()
         {
             if (canopyHidden || canopyGroup == null)
                 return;
             canopyHidden = true;
+
+            var debris = UnityEngine.Object.Instantiate(canopyGroup,
+                canopyGroup.transform.position, canopyGroup.transform.rotation);
+            debris.name = "WyvernJettisonedCanopy";
+            debris.transform.localScale = canopyGroup.transform.lossyScale;
+            debris.SetActive(true);
+            foreach (var col in debris.GetComponentsInChildren<Collider>(true))
+                col.enabled = false;
+            var rb = debris.AddComponent<Rigidbody>();
+            rb.mass = 100f;
+            rb.drag = 0.12f;
+            rb.angularDrag = 0.08f;
+            rb.interpolation = RigidbodyInterpolation.Interpolate;
+            var baseVel = aircraft.cockpit != null && aircraft.cockpit.rb != null
+                ? aircraft.cockpit.rb.GetPointVelocity(debris.transform.position)
+                : (aircraft.rb != null ? aircraft.rb.velocity : Vector3.zero);
+            rb.velocity = baseVel + aircraft.transform.up * 16f - aircraft.transform.forward * 6f;
+            rb.angularVelocity = aircraft.transform.right * -3.5f;
+            UnityEngine.Object.Destroy(debris, 10f);
+
             canopyGroup.SetActive(false);
         }
 
         internal void Update()
         {
-            if (!canopyHidden && (aircraft.HasEjected() ||
-                aircraft.pilots.Any(pilot => pilot != null && pilot.ejected)))
-            {
-                HideCanopy();
-            }
-
             for (var index = 0; index < partBindings.Length; index++)
             {
                 var binding = partBindings[index];
@@ -112,7 +128,7 @@ namespace Wyvern
 
         internal string GetCaution(bool leftEngineOperable, bool rightEngineOperable)
         {
-            if (canopyHidden)
+            if (canopyHidden || aircraft.HasEjected())
                 return "EJECTED";
             if (!leftEngineOperable && !rightEngineOperable)
                 return "DUAL ENG";

@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Wyvern
 {
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.7")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.8")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -48,15 +48,17 @@ namespace Wyvern
             harmony = new Harmony(PluginId);
             harmony.Patch(AccessTools.DeclaredMethod(typeof(Aircraft), "Awake"),
                 postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnAircraftAwake)));
-            harmony.Patch(AccessTools.DeclaredMethod(typeof(Aircraft), "SpawnEjectingPilot"),
-                prefix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(AlignEjectionOrigin)),
-                finalizer: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(RestoreEjectionOrigin)));
-            var jettison = AccessTools.DeclaredMethod(typeof(Aircraft), "UserCode_RpcJettisonCanopy_1196305304")
-                ?? AccessTools.DeclaredMethod(typeof(Aircraft), "RpcJettisonCanopy");
-            if (jettison != null)
+            var openCanopies = AccessTools.DeclaredMethod(typeof(Aircraft), "OpenCanopies");
+            if (openCanopies != null)
             {
-                harmony.Patch(jettison,
-                    postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnCanopyJettison)));
+                harmony.Patch(openCanopies,
+                    postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnCanopyOpen)));
+            }
+            var canopyEject = AccessTools.DeclaredMethod(typeof(Canopy), "Eject");
+            if (canopyEject != null)
+            {
+                harmony.Patch(canopyEject,
+                    postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnCanopyEject)));
             }
             foreach (var methodName in new[] { "PlayMusic", "CrossFadeMusic", "QueueMusicClip" })
             {
@@ -69,33 +71,26 @@ namespace Wyvern
             }
         }
 
+        private static readonly AccessTools.FieldRef<Canopy, AeroPart> CanopyAttachedPart =
+            AccessTools.FieldRefAccess<Canopy, AeroPart>("attachedPart");
+
         private static bool AllowStockMusic() => !WyvernMusicController.IsSuppressingStockMusic;
 
-        private static void OnCanopyJettison(Aircraft __instance)
+        private static void OnCanopyOpen(Aircraft __instance)
         {
             if (__instance == null || __instance.definition?.jsonKey != Bindings.AircraftId)
                 return;
-            __instance.GetComponent<WyvernMotion>()?.OnCanopyJettisoned();
+            __instance.GetComponent<WyvernMotion>()?.OnCanopyOpened();
         }
 
-        private static void AlignEjectionOrigin(Aircraft __instance, int __0, out (Transform Pilot, Vector3 Position) __state)
+        private static void OnCanopyEject(Canopy __instance)
         {
-            __state = default;
-            if (__0 != 0 || __instance.definition?.jsonKey != Bindings.AircraftId)
+            if (__instance == null)
                 return;
-            var anchor = __instance.GetComponentsInChildren<Transform>(true)
-                .FirstOrDefault(node => node.name == Bindings.EjectionOrigin);
-            if (anchor == null)
+            var owner = __instance.GetComponentInParent<Aircraft>() ?? CanopyAttachedPart(__instance)?.parentUnit as Aircraft;
+            if (owner == null || owner.definition?.jsonKey != Bindings.AircraftId)
                 return;
-            var pilot = __instance.pilots[__0].transform;
-            __state = (pilot, pilot.localPosition);
-            pilot.position = anchor.position;
-        }
-
-        private static void RestoreEjectionOrigin((Transform Pilot, Vector3 Position) __state)
-        {
-            if (__state.Pilot != null)
-                __state.Pilot.localPosition = __state.Position;
+            owner.GetComponent<WyvernMotion>()?.OnCanopyJettisoned();
         }
 
         private void OnDestroy()
@@ -167,6 +162,7 @@ namespace Wyvern
         private CosmeticTrack canopy;
         private CosmeticTrack wingtips;
         private bool localCosmetics;
+        private bool canopyOpenedBySystem;
         private Surface[] surfaces;
         private Wheel[] wheels;
         private Turbojet[] engines;
@@ -625,13 +621,19 @@ namespace Wyvern
             if (local != localCosmetics)
             {
                 localCosmetics = local;
-                ResetCosmetics();
-                if (local)
+                if (local && !canopyOpenedBySystem && !aircraft.HasEjected() &&
+                    (damageVisuals == null || !damageVisuals.CanopyHidden))
+                {
+                    ResetCosmetics();
                     Log("cosmetics reset: canopy closed, wingtips spread");
+                }
             }
             UpdateAutoWingGeometry();
+            var canopyIntact = damageVisuals == null || !damageVisuals.CanopyHidden;
             if (!local)
             {
+                if (canopyIntact)
+                    canopy.Advance(visual, Time.deltaTime, Log);
                 wingtips.AdvanceAndSample(visual, Time.deltaTime, Log);
                 ApplyFoldAeroAndStealth();
                 return;
@@ -647,7 +649,8 @@ namespace Wyvern
                 if (wingtipKey != KeyCode.None && keyboard.GetKeyDown(wingtipKey))
                     TryToggleCosmetic(false);
             }
-            canopy.Advance(visual, Time.deltaTime, Log);
+            if (canopyIntact)
+                canopy.Advance(visual, Time.deltaTime, Log);
             wingtips.AdvanceAndSample(visual, Time.deltaTime, Log);
             ApplyFoldAeroAndStealth();
         }
@@ -655,19 +658,29 @@ namespace Wyvern
         private void ResetCosmetics()
         {
             autoWingFold = false;
+            canopyOpenedBySystem = false;
             canopy.Reset(visual);
             wingtips.Reset(visual);
             if (wingAeroParts != null)
                 ApplyFoldAeroAndStealth();
         }
 
-        internal void OnCanopyJettisoned() => damageVisuals?.HideCanopy();
+        internal void OnCanopyOpened()
+        {
+            if (canopy == null || (damageVisuals != null && damageVisuals.CanopyHidden))
+                return;
+            canopyOpenedBySystem = true;
+            canopy.SetTarget(1f, Log, "open canopies");
+        }
+
+        internal void OnCanopyJettisoned() => damageVisuals?.JettisonCanopy();
 
         internal bool TryToggleCosmetic(bool isCanopy)
         {
             if (!ready || canopy == null || !IsLocalSinglePlayer() || !Application.isFocused ||
                 !GameManager.flightControlsEnabled || GameplayUI.GameIsPaused || Time.timeScale <= 0f ||
                 CursorManager.GetFlags() != CursorFlags.None ||
+                (isCanopy && (canopyOpenedBySystem || (damageVisuals != null && damageVisuals.CanopyHidden))) ||
                 !aircraft.pilots.Any(pilot => pilot != null && !pilot.dead &&
                     !pilot.ejected && pilot.currentState == pilot.playerState) ||
                 aircraft.rb == null || aircraft.rb.velocity.sqrMagnitude >= StationarySpeed * StationarySpeed ||

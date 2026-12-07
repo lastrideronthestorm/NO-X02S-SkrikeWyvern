@@ -183,6 +183,21 @@ namespace Wyvern
 
                 var preview = (Aircraft)AccessTools.Field(typeof(AircraftSelectionMenu), "previewAircraft").GetValue(menu)
                     ?? throw new InvalidOperationException("AircraftSelectionMenu did not spawn a preview aircraft.");
+                if (preview.pilots == null || preview.pilots.Length != 2)
+                    throw new InvalidOperationException($"Expected 2 pilots on menu preview, found {preview.pilots?.Length ?? 0}.");
+                for (var pIdx = 0; pIdx < preview.pilots.Length; pIdx++)
+                {
+                    var p = preview.pilots[pIdx];
+                    var smr = (SkinnedMeshRenderer)AccessTools.Field(typeof(Pilot), "skinnedMeshRenderer").GetValue(p);
+                    if (smr == null || smr.sharedMesh == null || smr.enabled)
+                        throw new InvalidOperationException($"Preview pilot[{pIdx}] invalid state: smr={smr}, mesh={smr?.sharedMesh}, enabled={smr?.enabled}.");
+                }
+                var previewMotion = preview.GetComponent("WyvernMotion")
+                    ?? throw new InvalidOperationException("Menu preview missing WyvernMotion.");
+                var previewCanopyTrack = AccessTools.Field(previewMotion.GetType(), "canopy").GetValue(previewMotion);
+                var previewCanopyPos = (float)AccessTools.Property(previewCanopyTrack.GetType(), "Position").GetValue(previewCanopyTrack);
+                if (previewCanopyPos < 0.95f || !FindNode(preview, "Canopy_18").gameObject.activeInHierarchy)
+                    throw new InvalidOperationException($"Menu preview canopy did not open cleanly (pos={previewCanopyPos:F2}).");
                 var loadoutSelector = AccessTools.Field(typeof(AircraftSelectionMenu), "loadoutSelector").GetValue(menu)
                     ?? throw new InvalidOperationException("AircraftSelectionMenu is missing loadoutSelector.");
                 var selectors = (IList)AccessTools.Field(loadoutSelector.GetType(), "weaponSelectors").GetValue(loadoutSelector);
@@ -391,6 +406,51 @@ namespace Wyvern
                     Capture("cockpit-right");
                     yield return new WaitForEndOfFrame();
                     cockpitLook = Vector2.zero;
+                    if (plane.pilots == null || plane.pilots.Length != 2)
+                        throw new InvalidOperationException($"Expected 2 tandem pilots on Wyvern, found {plane.pilots?.Length ?? 0}.");
+                    for (var pIdx = 0; pIdx < plane.pilots.Length; pIdx++)
+                    {
+                        var p = plane.pilots[pIdx];
+                        var smr = (SkinnedMeshRenderer)AccessTools.Field(typeof(Pilot), "skinnedMeshRenderer").GetValue(p);
+                        if (smr == null || smr.sharedMesh == null || smr.sharedMaterial == null)
+                            throw new InvalidOperationException($"Pilot[{pIdx}] missing SkinnedMeshRenderer/mesh/material: smr={smr}, mesh={smr?.sharedMesh}, mat={smr?.sharedMaterial}.");
+                        if (smr.enabled)
+                            throw new InvalidOperationException($"Pilot[{pIdx}] SkinnedMeshRenderer remained enabled in cockpit view.");
+                    }
+
+                    CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+                    chaseTarget = new Vector3(0f, 0.72f, 6.0f);
+                    chaseCapture = new Vector3(3.4f, 1.35f, 6.8f);
+                    yield return null;
+                    yield return null;
+                    for (var pIdx = 0; pIdx < plane.pilots.Length; pIdx++)
+                    {
+                        var p = plane.pilots[pIdx];
+                        var smr = (SkinnedMeshRenderer)AccessTools.Field(typeof(Pilot), "skinnedMeshRenderer").GetValue(p);
+                        if (!smr.enabled)
+                            throw new InvalidOperationException($"Pilot[{pIdx}] SkinnedMeshRenderer stayed disabled in external chase view.");
+                        var b = smr.bounds;
+                        var pLocal = plane.transform.InverseTransformPoint(p.transform.position);
+                        var headNode = p.GetComponentsInChildren<Transform>(true).FirstOrDefault(n => n.name == "head");
+                        var hLocal = headNode != null ? plane.transform.InverseTransformPoint(headNode.position) : pLocal;
+                        var bMin = plane.transform.InverseTransformPoint(b.min);
+                        var bMax = plane.transform.InverseTransformPoint(b.max);
+                        Logger.LogInfo($"Pilot[{pIdx}] ({p.name}) fit: root={pLocal:F3}, head={hLocal:F3}, worldBoundsCenter={plane.transform.InverseTransformPoint(b.center):F3}, approxY=({bMin.y:F3}..{bMax.y:F3}).");
+                    }
+                    Capture("pilot-cockpit-closeup");
+                    yield return new WaitForEndOfFrame();
+
+                    ToggleCosmetic(plane, true, true);
+                    yield return new WaitForSeconds(1.0f);
+                    Capture("pilot-cockpit-open");
+                    yield return new WaitForEndOfFrame();
+
+                    ToggleCosmetic(plane, true, true);
+                    yield return new WaitForSeconds(1.0f);
+                    chaseCapture = Vector3.zero;
+                    chaseTarget = Vector3.zero;
+                    CameraStateManager.i.SwitchState(CameraStateManager.i.cockpitState);
+                    yield return null;
                 }
             }
             else if (checkPresentation)
@@ -868,18 +928,31 @@ namespace Wyvern
                 throw new InvalidOperationException($"Cockpit board airborne drift too high: maxBoardPosDrift={maxBoardPosDrift:F5}m, maxBoardRotDrift={maxBoardRotDrift:F4}deg, cockpitPartMaxDrift={maxCockpitDrift:F5}m ({driftSamples} samples).");
             Logger.LogInfo($"Cockpit board airborne stability verified: maxBoardPosDrift={maxBoardPosDrift:F5}m, maxBoardRotDrift={maxBoardRotDrift:F4}deg, cockpitPartMaxDrift={maxCockpitDrift:F5}m ({driftSamples} samples).");
 
+            chaseTarget = new Vector3(0f, 0.8f, 3.5f);
+            chaseCapture = new Vector3(6.8f, 2.8f, 1.5f);
             var seat = ejectionAnchor.GlobalPosition();
+            var canopyGroup = FindNode(plane, "Canopy_18").gameObject;
             plane.StartEjectionSequence();
             deadline = Time.realtimeSinceStartup + 8f;
-            while (!pilot.ejected)
+            while (!plane.pilots.All(item => item != null && item.ejected))
             {
                 CheckDeadline(deadline, "The stock ejection sequence did not complete.");
                 yield return null;
             }
+            yield return new WaitForSeconds(0.15f);
+            var debris = GameObject.Find("WyvernJettisonedCanopy");
+            if (canopyGroup.activeInHierarchy || debris == null || debris.GetComponent<Rigidbody>() == null)
+                throw new InvalidOperationException($"Airborne canopy jettison failed: airframeCanopyActive={canopyGroup.activeInHierarchy}, debris={debris}, rb={debris?.GetComponent<Rigidbody>()}.");
+            if (plane.pilots.Any(item => item.gameObject.activeSelf))
+                throw new InvalidOperationException("Seated pilot visuals remained active after airborne ejection.");
+            CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+            yield return null;
             Capture("ejection");
             yield return new WaitForEndOfFrame();
+            chaseCapture = Vector3.zero;
+            chaseTarget = Vector3.zero;
             yield return null;
-            Logger.LogInfo($"Presentation verified: live control board, dry power, two burners, independent engine shutdown, throttle cut, and ejection from fitted seat near {seat}.");
+            Logger.LogInfo($"Presentation verified: live control board, dry power, two burners, independent engine shutdown, throttle cut, tandem pilots, and airborne ejection near {seat}.");
         }
 
         private IEnumerable<object> CheckAirborneLoadout(Aircraft plane, Pilot pilot, string mode)
@@ -1211,21 +1284,33 @@ namespace Wyvern
             Capture("battle-damage");
             yield return new WaitForEndOfFrame();
 
-            var pilot = plane.pilots[0];
+            var closedCanopyRot = canopyGroup.transform.localRotation;
             plane.StartEjectionSequence();
             var deadline = Time.realtimeSinceStartup + 8f;
-            while (!pilot.ejected && canopyGroup.activeInHierarchy)
+            while (plane.pilots.Any(item => item == null || !item.ejected) ||
+                   Quaternion.Angle(closedCanopyRot, canopyGroup.transform.localRotation) < 20f)
             {
-                CheckDeadline(deadline, "Ejection did not complete during canopy jettison check.");
+                CheckDeadline(deadline, "Parked exit / canopy open did not complete.");
                 yield return null;
             }
-            yield return new WaitForSeconds(0.2f);
-            if (canopyGroup.activeInHierarchy)
-                throw new InvalidOperationException("Canopy_18 remained visible after canopy jettison / ejection.");
-            Capture("canopy-jettison");
+            yield return new WaitForSeconds(0.15f);
+            var canopyOpenAngle = Quaternion.Angle(closedCanopyRot, canopyGroup.transform.localRotation);
+            if (!canopyGroup.activeInHierarchy || canopyOpenAngle < 20f)
+                throw new InvalidOperationException($"Canopy_18 vanished or did not open on parked exit: active={canopyGroup.activeInHierarchy}, openAngle={canopyOpenAngle:F1} deg.");
+            if (plane.pilots.Any(item => item.gameObject.activeSelf))
+                throw new InvalidOperationException("Seated pilot visuals remained active after parked cockpit exit.");
+            var dismountedCount = FindObjectsOfType<PilotDismounted>().Length;
+            if (dismountedCount < 2)
+                throw new InvalidOperationException($"Expected >=2 dismounted pilots on tandem parked exit, found {dismountedCount}.");
+            chaseTarget = new Vector3(0f, 0.8f, 5.8f);
+            chaseCapture = new Vector3(5.2f, 2.0f, 6.8f);
+            CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+            yield return null;
+            Capture("parked-exit-canopy-open");
             yield return new WaitForEndOfFrame();
             chaseCapture = Vector3.zero;
-            Logger.LogInfo($"Damage and livery verified: slime lights={slimeRenderers.Length}, night-ops tint={tinted.r:F2}, detached PortWingGroup_47 & StarElevonROT_50, MFD status updated, canopy jettisoned.");
+            chaseTarget = Vector3.zero;
+            Logger.LogInfo($"Damage and livery verified: slime lights={slimeRenderers.Length}, night-ops tint={tinted.r:F2}, detached PortWingGroup_47 & StarElevonROT_50, MFD status updated, parked exit canopy open ({canopyOpenAngle:F1} deg) with {dismountedCount} dismounted pilots.");
         }
 
         private IEnumerable<object> CheckWeaponsAndRailgun(Aircraft plane)

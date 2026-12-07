@@ -184,7 +184,10 @@ public static partial class WyvernFirstFlight
                 filter.sharedMesh = null;
         }
         foreach (var skin in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
-            skin.sharedMesh = null;
+        {
+            if (skin.GetComponentInParent<Pilot>() == null)
+                skin.sharedMesh = null;
+        }
         foreach (var group in root.GetComponentsInChildren<LODGroup>(true))
             group.enabled = false;
     }
@@ -267,9 +270,53 @@ public static partial class WyvernFirstFlight
         var camera = FindNode(stock, "helmetCamPoint");
         var seat = FindNode(visualNodes, "pasted__pasted__acesSeat1_21");
         // Balance pilot eye height beneath the sloping windscreen bow while keeping over-the-nose runway visibility clear.
-        var eyePosition = seat.position + root.transform.TransformVector(new Vector3(0, 0.96f, 0.05f));
+        var eyePosition = seat.position + root.transform.TransformVector(new Vector3(0f, 0.96f, 0.05f));
+
+        var pilot0 = root.GetComponentInChildren<Pilot>(true)
+            ?? throw new InvalidOperationException("Missing stock front Pilot component.");
+        pilot0.transform.position = root.transform.TransformPoint(new Vector3(0f, 0.22f, 6.72f));
+        pilot0.transform.localScale = Vector3.one;
+        // Position the cockpit camera after seating pilot0 so helmetCamPoint keeps its exact over-the-nose alignment.
         camera.position = eyePosition;
-        Debug.Log($"[Wyvern fit] Pilot camera {camera.position:F3}, forward {camera.forward:F3}");
+
+        var wsoObject = Object.Instantiate(pilot0.gameObject, pilot0.transform.parent);
+        wsoObject.name = "WSO";
+        var clonedCam = wsoObject.GetComponentsInChildren<Transform>(true)
+            .FirstOrDefault(node => node.name == "helmetCamPoint");
+        if (clonedCam != null)
+            Object.DestroyImmediate(clonedCam.gameObject);
+        wsoObject.transform.position = root.transform.TransformPoint(new Vector3(0f, 0.54f, 5.22f));
+        wsoObject.transform.localRotation = pilot0.transform.localRotation;
+        wsoObject.transform.localScale = Vector3.one;
+
+        var wso = wsoObject.GetComponent<Pilot>()
+            ?? throw new InvalidOperationException("Cloned WSO object is missing a Pilot component.");
+        var wsoSkin = wsoObject.GetComponentInChildren<SkinnedMeshRenderer>(true);
+        var wsoAnimator = wsoObject.GetComponentInChildren<Animator>(true);
+        var wsoCollider = wsoObject.GetComponent<Collider>();
+        if (wsoSkin == null || wsoSkin.sharedMesh == null || wsoAnimator == null || wsoCollider == null)
+            throw new InvalidOperationException("WSO pilot is missing required SkinnedMeshRenderer, Animator, or Collider.");
+        var pilot0Skin = pilot0.GetComponentInChildren<SkinnedMeshRenderer>(true);
+        if (pilot0Skin == null || pilot0Skin.sharedMesh == null)
+            throw new InvalidOperationException("Front pilot is missing SkinnedMeshRenderer mesh.");
+
+        var wsoProps = new SerializedObject(wso);
+        wsoProps.FindProperty("exitDirection").enumValueIndex = 1; // Right
+        wsoProps.FindProperty("skinnedMeshRenderer").objectReferenceValue = wsoSkin;
+        wsoProps.FindProperty("animator").objectReferenceValue = wsoAnimator;
+        wsoProps.FindProperty("pilotCollider").objectReferenceValue = wsoCollider;
+        wsoProps.FindProperty("aircraft").objectReferenceValue = root.GetComponent<Aircraft>();
+        wsoProps.ApplyModifiedPropertiesWithoutUndo();
+
+        var aircraftProps = new SerializedObject(root.GetComponent<Aircraft>());
+        var pilotsProp = aircraftProps.FindProperty("pilots");
+        pilotsProp.arraySize = 2;
+        pilotsProp.GetArrayElementAtIndex(0).objectReferenceValue = pilot0;
+        pilotsProp.GetArrayElementAtIndex(1).objectReferenceValue = wso;
+        aircraftProps.ApplyModifiedPropertiesWithoutUndo();
+
+        Debug.Log($"[Wyvern fit] Front pilot {pilot0.transform.position:F3}, WSO {wso.transform.position:F3}, " +
+            $"camera {camera.position:F3}, forward {camera.forward:F3}");
     }
 
     private static void TunePropulsionAndFuel(GameObject root)

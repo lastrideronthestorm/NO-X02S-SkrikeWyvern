@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Destination,
-    [string]$Version = '0.9.7'
+    [string]$Version = '0.9.8'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,7 +45,7 @@ try {
 {
   "id": "X-02S Strike Wyvern",
   "displayName": "X-02S Strike Wyvern",
-  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, deployable ventral EML railgun with custom HUD icon, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, recessed panoramic 3-zone cockpit MFD, carrier compatibility, drop-in custom PNG liveries, and drop-in WyvernMusic custom soundtrack support.",
+  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, tandem pilot and WSO cockpit visuals, deployable ventral EML railgun with custom HUD icon, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, recessed panoramic 3-zone cockpit MFD, carrier compatibility, drop-in custom PNG liveries, and drop-in WyvernMusic custom soundtrack support.",
   "artifact": {
     "fileName": "WyvernFlight.dll",
     "version": "$Version",
@@ -132,9 +132,13 @@ Controls & Features
       BepInEx\plugins\X02S_Strike_Wyvern\WyvernLiveries\1_Test_Prototype\
       (see its README.txt), update slotIndex in livery.json, and edit
       ext1.png / ext2.png / ext3.png.
-- Battle Damage & Ejection:
+- Crew & Canopy:
+    * Tandem pilot + rear-seat WSO rendered visibly in external views and
+      hidden automatically in cockpit view; parked exit swings the canopy
+      open while in-flight ejection physically jettisons the canopy.
+- Battle Damage:
     * Detached wings, canards, V-tails, nozzles, broken gear struts, and
-      jettisoned canopy hide their matching X-02S visual assemblies.
+      in-flight ejected canopy hide their matching X-02S visual assemblies.
 
 Uninstall
 ---------

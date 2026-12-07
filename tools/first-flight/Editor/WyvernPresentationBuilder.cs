@@ -169,10 +169,8 @@ public static partial class WyvernFirstFlight
         }
 
         var seat = FindNode(model, "pasted__pasted__acesSeat1_21");
-        var seatBounds = BoundsOf(seat.GetComponentsInChildren<MeshRenderer>(true));
         var pilot = root.GetComponentInChildren<Pilot>(true);
-        AddPresentationNode(seat, Bindings.EjectionOrigin, pilot.transform.position + root.transform.forward *
-            Vector3.Dot(seatBounds.center - pilot.transform.position, root.transform.forward));
+        AddPresentationNode(seat, Bindings.EjectionOrigin, pilot.transform.position);
     }
 
     private static Transform AddPresentationNode(Transform parent, string name, Vector3 position)
