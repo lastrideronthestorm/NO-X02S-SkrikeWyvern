@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Destination,
-    [string]$Version = '0.9.8'
+    [string]$Version = '0.9.9'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -115,8 +115,8 @@ Controls & Features
         BepInEx\plugins\X02S_Strike_Wyvern\WyvernMusic\soundtrack.mp3
       (See WyvernMusic\README.txt for playlist, .ogg/.wav, F9 mute, and config.)
 - Cockpit & Visual FX:
-    * Live 3-display cockpit board (FLIGHT, stock tactical MFD, X-02S SYSTEMS
-      with GEAR, WING, SEL/ammo, HOOK, and live damage STAT cautions).
+    * Recessed cockpit console with twin RPM dials, live flight readouts,
+      square stock radar scope, systems display, and heading/damage annunciator.
     * Twin independent ERG-1000 animated nozzles & segmented amber-orange
       afterburner rings, arresting hook, nav/landing/strobe lights, and 5
       formation slime-light strips tied to Nav Lights.

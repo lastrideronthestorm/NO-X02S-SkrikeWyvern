@@ -77,7 +77,7 @@ try {
   "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, tandem pilot and WSO cockpit visuals, deployable ventral EML railgun with custom HUD icon, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, recessed panoramic 3-zone cockpit MFD, carrier compatibility, drop-in custom PNG liveries, and drop-in WyvernMusic custom soundtrack support.",
   "artifact": {
     "fileName": "WyvernFlight.dll",
-    "version": "0.9.8",
+    "version": "0.9.9",
     "category": "release",
     "type": "plugin",
     "gameVersion": "0.34.6",

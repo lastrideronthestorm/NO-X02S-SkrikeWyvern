@@ -8,56 +8,6 @@ using Wyvern;
 
 public static partial class WyvernFirstFlight
 {
-    private static void FitCockpitBoard(GameObject root, Transform[] visualNodes)
-    {
-        var nodes = root.GetComponentsInChildren<Transform>(true);
-        var cockpitMesh = FindNode(visualNodes, "Cockpit_26");
-        var tactical = FindNode(nodes, "tacScreen");
-        var board = AddPresentationNode(cockpitMesh, Bindings.CockpitBoard,
-            root.transform.TransformPoint(new Vector3(0f, 0.5240f, 7.3016f)));
-        board.rotation = root.transform.rotation * Quaternion.Euler(24.44f, 0f, 0f);
-        var bezel = PresentationMaterial("WyvernPanelBezel", new Color(0.025f, 0.042f, 0.038f),
-            new Color(0.012f, 0.028f, 0.022f));
-        var glass = PresentationMaterial("WyvernPanelGlass", new Color(0.018f, 0.062f, 0.038f),
-            new Color(0.016f, 0.068f, 0.040f));
-        var panelMesh = StoreAsset(PanelFace("WyvernPanelFace", new[]
-        {
-            new Vector2(-0.313f, -0.137f), new Vector2(-0.313f, 0.137f),
-            new Vector2(0.313f, 0.137f), new Vector2(0.313f, -0.137f)
-        }), VisualAssets + "/WyvernPanelFace.asset");
-        AddPresentationSurface(board, panelMesh, bezel);
-
-        var sideDisplay = StoreAsset(PanelFace("WyvernSideDisplay", new[]
-        {
-            new Vector2(-0.069f, -0.114f), new Vector2(-0.069f, 0.114f),
-            new Vector2(0.069f, 0.114f), new Vector2(0.069f, -0.114f)
-        }), VisualAssets + "/WyvernSideDisplay.asset");
-        foreach (var x in new[] { -0.236f, 0.236f })
-        {
-            var screen = AddPresentationNode(board, "Display Glass", board.position);
-            screen.localPosition = new Vector3(x, 0.002f, -0.0012f);
-            screen.localScale = Vector3.one;
-            AddPresentationSurface(screen, sideDisplay, glass);
-        }
-
-        var display = StoreAsset(PanelFace("WyvernDisplay", new[]
-        {
-            new Vector2(-0.159f, -0.114f), new Vector2(-0.159f, 0.114f),
-            new Vector2(0.159f, 0.114f), new Vector2(0.159f, -0.114f)
-        }), VisualAssets + "/WyvernDisplay.asset");
-        // Retain the stock renderer and its live tactical material.
-        tactical.SetParent(board, false);
-        tactical.localPosition = new Vector3(0f, 0.002f, -0.0015f);
-        tactical.localRotation = Quaternion.identity;
-        tactical.localScale = Vector3.one;
-        tactical.GetComponent<MeshFilter>().sharedMesh = display;
-
-        var flight = AddPresentationNode(board, Bindings.FlightReadout, board.position);
-        flight.localPosition = new Vector3(-0.295f, 0.094f, -0.0024f);
-        var status = AddPresentationNode(board, Bindings.StatusReadout, board.position);
-        status.localPosition = new Vector3(0.177f, 0.094f, -0.0024f);
-    }
-
     private static void FitVisualEffects(GameObject root, Transform[] model)
     {
         var stock = root.GetComponentsInChildren<Transform>(true);

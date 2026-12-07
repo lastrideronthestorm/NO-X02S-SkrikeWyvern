@@ -32,6 +32,9 @@ namespace Wyvern
         private readonly Burner right;
         private readonly TextMesh flight;
         private readonly TextMesh status;
+        private readonly TextMesh annunciator;
+        private readonly Transform portRpmNeedle;
+        private readonly Transform starboardRpmNeedle;
         private readonly NavLights navLights;
         private readonly Renderer strobe;
         private readonly Renderer[] slimeLights;
@@ -43,13 +46,24 @@ namespace Wyvern
         private float nextReadout;
 
         private WyvernPresentation(Aircraft aircraft, Burner left, Burner right, TextMesh flight, TextMesh status,
-            NavLights navLights, Renderer strobe, Renderer[] slimeLights, LiveryTarget[] liveryTargets)
+            NavLights navLights, Renderer strobe, Renderer[] slimeLights, LiveryTarget[] liveryTargets, Transform board)
         {
             this.aircraft = aircraft;
             this.left = left;
             this.right = right;
             this.flight = flight;
             this.status = status;
+            portRpmNeedle = board.Find(Bindings.PortRpmNeedle);
+            starboardRpmNeedle = board.Find(Bindings.StarboardRpmNeedle);
+            if (portRpmNeedle != null && starboardRpmNeedle != null)
+            {
+                flight.characterSize = status.characterSize = 0.00118f;
+                flight.lineSpacing = status.lineSpacing = 1.18f;
+                CreateReadout(board.Find(Bindings.CockpitLegend), "TACTICAL SCOPE", 0.00105f);
+                annunciator = CreateReadout(board.Find(Bindings.CockpitAnnunciator), "", 0.0012f);
+                CreateReadout(board.Find(Bindings.PortRpmLegend), "L RPM", 0.00088f);
+                CreateReadout(board.Find(Bindings.StarboardRpmLegend), "R RPM", 0.00088f);
+            }
             this.navLights = navLights;
             this.strobe = strobe;
             this.slimeLights = slimeLights;
@@ -89,7 +103,7 @@ namespace Wyvern
             return new WyvernPresentation(owner, BindBurner("L"), BindBurner("R"),
                 CreateReadout(board.Find(Bindings.FlightReadout)), CreateReadout(board.Find(Bindings.StatusReadout)),
                 owner.GetComponentInChildren<NavLights>(true), Find(Bindings.Strobe)?.GetComponent<Renderer>(),
-                slimeLights, liveryTargets);
+                slimeLights, liveryTargets, board);
         }
 
         internal void Update(float wingPosition, float hookAmount, WyvernDamageVisuals damage)
@@ -125,9 +139,26 @@ namespace Wyvern
             var caution = damage == null ? "NOMINAL" : damage.GetCaution(left.Operable, right.Operable);
             var speed = aircraft.speed * 3.6f;
             var fuel = aircraft.GetFuelLevel();
+            if (portRpmNeedle != null && starboardRpmNeedle != null)
+            {
+                portRpmNeedle.localRotation = RpmRotation(left.Rpm);
+                starboardRpmNeedle.localRotation = RpmRotation(right.Rpm);
+                flight.text = $"SPD   {speed:F0} km/h\nAGL   {aircraft.radarAlt:F0} m\nFUEL  {fuel:P0}\nL RPM {left.Rpm:P0}\nR RPM {right.Rpm:P0}";
+                status.text = $"GEAR  {gearLabel}\nWING  {wingLabel}\nHOOK  {hookLabel}\nQTY   {selectedQty}\n{FitDisplayName(selectedName)}";
+                var heading = Mathf.RoundToInt(Mathf.Repeat(aircraft.transform.eulerAngles.y, 360f)) % 360;
+                annunciator.text = $"HDG {heading:000}   {caution}";
+                annunciator.color = caution == "NOMINAL" ? new Color(0.62f, 0.91f, 0.63f) : new Color(1f, 0.73f, 0.32f);
+                return;
+            }
             flight.text = $"FLIGHT\n\nSPD  {speed:F0} km/h\nRAD  {aircraft.radarAlt:F0} m\nFUEL  {fuel:P0}\nL RPM  {left.Rpm:P0}\nR RPM  {right.Rpm:P0}";
             status.text = $"X-02S SYSTEMS\n\nGEAR  {gearLabel}\nWING  {wingLabel}\nSEL  {selectedName}\nQTY  {selectedQty}\nHOOK  {hookLabel}\nSTAT  {caution}";
         }
+
+        private static Quaternion RpmRotation(float ratio) =>
+            Quaternion.Euler(0f, 0f, Mathf.Lerp(225f, -45f, Mathf.Clamp01(ratio)));
+
+        private static string FitDisplayName(string name) =>
+            name.Length <= 21 ? name : name.Substring(0, 20) + "…";
 
         private void UpdateLivery()
         {
@@ -200,17 +231,18 @@ namespace Wyvern
             }
         }
 
-        private static TextMesh CreateReadout(Transform anchor)
+        private static TextMesh CreateReadout(Transform anchor, string value = "", float size = 0.00145f)
         {
             var text = anchor.gameObject.AddComponent<TextMesh>();
             var font = Resources.GetBuiltinResource<Font>("Arial.ttf");
             text.font = font;
             text.GetComponent<MeshRenderer>().sharedMaterial = font.material;
             text.color = new Color(0.46f, 0.92f, 0.58f);
-            text.characterSize = 0.00145f;
+            text.characterSize = size;
             text.fontSize = 72;
             text.lineSpacing = 1.22f;
             text.anchor = TextAnchor.UpperLeft;
+            text.text = value;
             return text;
         }
 

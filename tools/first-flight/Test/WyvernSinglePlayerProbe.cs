@@ -391,6 +391,19 @@ namespace Wyvern
                     var tacRenderer = board.Find("tacScreen")?.GetComponent<Renderer>();
                     if (tacRenderer == null || !tacRenderer.enabled)
                         throw new InvalidOperationException("Cockpit tacScreen renderer was missing or disabled in cockpit view.");
+                    if (board.Find(Bindings.CockpitLegend) != null)
+                    {
+                        var radar = tacRenderer.GetComponent<MeshFilter>().sharedMesh;
+                        var surfaceSize = Vector3.Scale(radar.bounds.size, tacRenderer.transform.lossyScale);
+                        var uv = radar.uv;
+                        var sampledWidth = (uv.Max(p => p.x) - uv.Min(p => p.x)) * 1024f;
+                        var sampledHeight = (uv.Max(p => p.y) - uv.Min(p => p.y)) * 512f;
+                        if (Mathf.Abs(surfaceSize.x / surfaceSize.y - 1f) > 0.005f ||
+                            Mathf.Abs(sampledWidth - 512f) > 0.5f || Mathf.Abs(sampledHeight - 512f) > 0.5f ||
+                            Mathf.Abs(uv.Min(p => p.x) * 1024f - 32f) > 0.5f)
+                            throw new InvalidOperationException("The radar scope stretched or sampled outside the stock Radar region.");
+                        Logger.LogInfo($"Radar scope verified: {sampledWidth:F0}×{sampledHeight:F0} source pixels on a {surfaceSize.x:F3}×{surfaceSize.y:F3} m surface.");
+                    }
                     var flight = board.Find(Bindings.FlightReadout).GetComponent<TextMesh>();
                     var status = board.Find(Bindings.StatusReadout).GetComponent<TextMesh>();
                     if (flight == null || !flight.text.Contains("RPM") || status == null || !status.text.Contains("DOWN"))
@@ -1259,8 +1272,9 @@ namespace Wyvern
             if (restored.r < 0.95f || block.GetTexture("baseColorTexture") != null)
                 throw new InvalidOperationException($"Default livery did not restore cleanly: baseColorFactor={restored}, customTex={block.GetTexture("baseColorTexture")}.");
 
-            var status = plane.GetComponentsInChildren<Transform>(true)
-                .Single(node => node.name == Bindings.StatusReadout).GetComponent<TextMesh>();
+            var board = FindNode(plane, Bindings.CockpitBoard);
+            var status = (board.Find(Bindings.CockpitAnnunciator) ?? board.Find(Bindings.StatusReadout))
+                .GetComponent<TextMesh>();
             if (!status.text.Contains("NOMINAL"))
                 throw new InvalidOperationException($"Expected NOMINAL MFD status before damage, got: {status.text}");
 

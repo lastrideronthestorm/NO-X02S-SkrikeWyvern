@@ -17,6 +17,12 @@ namespace Wyvern
         internal const string RailgunMountKey = "X02S_EML_Railgun";
         internal const string RailgunShortName = "EML";
         internal const string CockpitBoard = "WyvernCockpitBoard";
+        internal const string CockpitLegend = "WyvernCockpitLegend";
+        internal const string CockpitAnnunciator = "WyvernCockpitAnnunciator";
+        internal const string PortRpmLegend = "WyvernPortRpmLegend";
+        internal const string StarboardRpmLegend = "WyvernStarboardRpmLegend";
+        internal const string PortRpmNeedle = "WyvernPortRpmNeedle";
+        internal const string StarboardRpmNeedle = "WyvernStarboardRpmNeedle";
         internal const string FlightReadout = "WyvernFlightReadout";
         internal const string StatusReadout = "WyvernStatusReadout";
         internal const string BurnerRing = "WyvernBurnerRing";
