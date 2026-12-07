@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -9,113 +10,121 @@ public static partial class WyvernFirstFlight
 {
     private const string PrivateCockpitAssets = Generated + "/PrivateCockpit";
 
-    private static bool FitSuppliedCockpit(GameObject aircraft, Transform cockpit, Transform board, Transform[] modelNodes)
+    private static void FitSuppliedControls(Transform port, Transform starboard)
     {
         var source = Environment.GetEnvironmentVariable("X02S_FIRST_FLIGHT_COCKPIT");
         if (string.IsNullOrEmpty(source))
-            return false;
+            return;
 
-        // The front panel in the supplied cockpit primitive is identified by its textured display rectangle.
-        var sourceDisplayCenter = new Vector3(1.042025f, 0.019635f, 0.000305f);
-        var displayCenter = aircraft.transform.TransformPoint(new Vector3(0f, 0.524f, 7.3016f));
-        const float scale = 10.8f;
-        var interior = AddPresentationNode(cockpit, "WyvernSuppliedInterior", displayCenter);
-        interior.rotation = aircraft.transform.rotation;
+        ReadSuppliedCockpit(source, out var positions, out var normals, out var uv, out var indices, out var image);
+        var components = FindCockpitComponents(positions, indices);
         BlueprinterAssets.EnsureFolder(PrivateCockpitAssets);
-        var mesh = ReadSuppliedInterior(source, sourceDisplayCenter, scale, out var image);
-        FitInteriorToFuselage(mesh, interior, aircraft.transform, FindNode(modelNodes, "MainBody_mat_Wyvern_ext1_0"));
         var texture = new Texture2D(2, 2, TextureFormat.RGBA32, true) { name = "WyvernCockpitAtlas" };
         if (!texture.LoadImage(image, true))
             throw new InvalidDataException("Could not decode the cockpit atlas.");
         texture.wrapMode = TextureWrapMode.Clamp;
         texture.anisoLevel = 4;
         texture = StoreAsset(texture, PrivateCockpitAssets + "/WyvernCockpitAtlas.asset");
+
         var shader = Shader.Find("Universal Render Pipeline/Lit");
         if (shader == null)
             throw new InvalidOperationException("URP Lit is required for the cockpit material.");
-        var material = new Material(shader) { name = "WyvernTexturedInterior" };
+        var material = new Material(shader) { name = "WyvernDonorControls" };
         material.SetTexture("_BaseMap", texture);
         material.SetColor("_BaseColor", Color.white);
-        material.SetFloat("_Smoothness", 0.21f);
-        material.SetTexture("_EmissionMap", texture);
-        material.SetColor("_EmissionColor", new Color(0.22f, 0.22f, 0.22f));
-        material.EnableKeyword("_EMISSION");
-        material.SetFloat("_Cull", 0f);
-        material = StoreAsset(material, PrivateCockpitAssets + "/WyvernTexturedInterior.mat");
-        mesh = StoreAsset(mesh, PrivateCockpitAssets + "/WyvernSuppliedInterior.asset");
-        AddPresentationSurface(interior, mesh, material);
+        material.SetFloat("_Smoothness", 0.24f);
+        material = StoreAsset(material, PrivateCockpitAssets + "/WyvernDonorControls.mat");
 
-        // The model's own canopy mechanism and seats remain in their established moving hierarchies.
-        foreach (var node in modelNodes.Where(node => node.name == "Cockpit_mat_Int1_0" ||
-            node.name.StartsWith("dash.002_mat_", StringComparison.Ordinal) ||
-            node.name.StartsWith("dash.003_mat_", StringComparison.Ordinal)))
-            node.gameObject.SetActive(false);
+        // Seeds identify the welded parts of each assembly in the prepared GLB.
+        MountAssembly(port, "WyvernPortDonorAssembly",
+            new[] { 15, 159, 391, 439, 443, 447, 451, 455, 471 }, 255, 0.070f);
+        MountAssembly(starboard, "WyvernStarboardDonorAssembly",
+            new[] { 519, 523, 527, 2539, 2551, 2571, 3436, 3468 }, 288, 0.105f);
 
-        // Mount live instruments just in front of the front station's baked screen.
-        board.rotation = aircraft.transform.rotation * Quaternion.Euler(12.1f, 0f, 0f);
-        board.position = displayCenter - board.forward * 0.007f;
-        board.localScale *= 0.93f;
-        Debug.Log($"[Wyvern cockpit] Fitted supplied textured interior ({mesh.vertexCount} vertices) to the live front display.");
-        return true;
-    }
-
-    private static void FitInteriorToFuselage(Mesh mesh, Transform interior, Transform aircraft, Transform body)
-    {
-        const float clearance = 0.012f;
-        var shell = body.GetComponent<MeshFilter>().sharedMesh;
-        var bodyToAircraft = aircraft.worldToLocalMatrix * body.localToWorldMatrix;
-        var bodyPoints = shell.vertices.Select(bodyToAircraft.MultiplyPoint3x4).ToArray();
-        var indices = shell.triangles;
-        var vertices = mesh.vertices;
-        var interiorToAircraft = aircraft.worldToLocalMatrix * interior.localToWorldMatrix;
-        var aircraftToInterior = interiorToAircraft.inverse;
-        var fitted = 0;
-
-        // The source cockpit includes tub surfaces sized for a different fuselage.
-        // At each vertex, find the outer skin at the same height and longitudinal station.
-        for (var i = 0; i < vertices.Length; i++)
+        void MountAssembly(Transform mount, string name, int[] seeds, int expectedVertices, float height)
         {
-            var point = interiorToAircraft.MultiplyPoint3x4(vertices[i]);
-            var side = Mathf.Sign(point.x);
-            var width = Mathf.Abs(point.x);
-            if (width < 0.24f)
-                continue;
-            var outerSkin = 0f;
-            for (var j = 0; j < indices.Length; j += 3)
+            if (seeds.Any(seed => seed >= positions.Length))
+                throw new InvalidDataException("The donor cockpit does not contain the expected control assemblies.");
+            var parts = new HashSet<int>(seeds.Select(seed => components[seed]));
+            var selection = Enumerable.Range(0, positions.Length).Where(i => parts.Contains(components[i])).ToArray();
+            if (parts.Count != seeds.Length || selection.Length != expectedVertices ||
+                selection.Any(i => positions[i].x < 0.985f || positions[i].x > 1.020f ||
+                    Mathf.Abs(positions[i].z) < 0.025f || Mathf.Abs(positions[i].z) > 0.043f))
+                throw new InvalidDataException($"The prepared donor GLB does not match the {name} geometry.");
+
+            var bounds = new Bounds(positions[selection[0]], Vector3.zero);
+            foreach (var index in selection)
+                bounds.Encapsulate(positions[index]);
+
+            var scale = new Vector3(0.108f / bounds.size.x, height / bounds.size.y, 0.090f / bounds.size.z);
+            var center = new Vector3(bounds.center.x, bounds.min.y, bounds.center.z);
+            var points = selection.Select(i =>
             {
-                var a = bodyPoints[indices[j]];
-                var b = bodyPoints[indices[j + 1]];
-                var c = bodyPoints[indices[j + 2]];
-                if ((a.y < point.y && b.y < point.y && c.y < point.y) ||
-                    (a.y > point.y && b.y > point.y && c.y > point.y) ||
-                    (a.z < point.z && b.z < point.z && c.z < point.z) ||
-                    (a.z > point.z && b.z > point.z && c.z > point.z))
+                var p = Vector3.Scale(positions[i] - center, scale);
+                return new Vector3(p.z, p.x - 0.068f, -p.y - 0.008f);
+            }).ToArray();
+            var fittedNormals = selection.Select(i =>
+            {
+                var n = normals[i];
+                return new Vector3(n.z / scale.z, n.x / scale.x, -n.y / scale.y).normalized;
+            }).ToArray();
+            var remap = selection.Select((index, fitted) => (index, fitted)).ToDictionary(pair => pair.index, pair => pair.fitted);
+            var triangles = new List<int>();
+            for (var i = 0; i < indices.Length; i += 3)
+            {
+                if (!remap.TryGetValue(indices[i], out var first))
                     continue;
-                var ab = b - a;
-                var ac = c - a;
-                var ap = point - a;
-                var determinant = ab.y * ac.z - ab.z * ac.y;
-                if (Mathf.Abs(determinant) < 1e-8f)
-                    continue;
-                var u = (ap.y * ac.z - ap.z * ac.y) / determinant;
-                var v = (ab.y * ap.z - ab.z * ap.y) / determinant;
-                if (u < 0f || v < 0f || u + v > 1f)
-                    continue;
-                outerSkin = Mathf.Max(outerSkin, side * (a.x + u * ab.x + v * ac.x));
+                triangles.Add(first);
+                triangles.Add(remap[indices[i + 2]]);
+                triangles.Add(remap[indices[i + 1]]);
             }
-            if (outerSkin <= clearance || width <= outerSkin - clearance)
-                continue;
-            point.x = side * (outerSkin - clearance);
-            vertices[i] = aircraftToInterior.MultiplyPoint3x4(point);
-            fitted++;
+
+            var mesh = new Mesh { name = name, vertices = points, normals = fittedNormals,
+                uv = selection.Select(i => uv[i]).ToArray(), triangles = triangles.ToArray() };
+            mesh.RecalculateTangents();
+            mesh.RecalculateBounds();
+            var node = new GameObject(name) { layer = mount.gameObject.layer }.transform;
+            node.SetParent(mount, false);
+            AddPresentationSurface(node, StoreAsset(mesh, $"{PrivateCockpitAssets}/{name}.asset"), material);
+            Debug.Log($"[Wyvern cockpit] Mounted {parts.Count} donor parts on {mount.name} ({triangles.Count / 3} triangles).");
         }
-        mesh.vertices = vertices;
-        mesh.RecalculateBounds();
-        mesh.RecalculateTangents();
-        Debug.Log($"[Wyvern cockpit] Fitted {fitted} interior vertices behind the existing fuselage skin.");
     }
 
-    private static Mesh ReadSuppliedInterior(string source, Vector3 origin, float scale, out byte[] image)
+    private static int[] FindCockpitComponents(Vector3[] positions, int[] indices)
+    {
+        var parents = Enumerable.Range(0, positions.Length).ToArray();
+        int Root(int i)
+        {
+            while (parents[i] != i)
+            {
+                parents[i] = parents[parents[i]];
+                i = parents[i];
+            }
+            return i;
+        }
+
+        // Weld for discovery. Keep the original vertices and UV seams in the mounted mesh.
+        var seams = new Dictionary<Vector3Int, int>();
+        for (var i = 0; i < positions.Length; i++)
+        {
+            var key = Vector3Int.RoundToInt(positions[i] * 100000f);
+            if (seams.TryGetValue(key, out var existing))
+                parents[Root(i)] = Root(existing);
+            else
+                seams.Add(key, i);
+        }
+        for (var i = 0; i < indices.Length; i += 3)
+        {
+            var first = Root(indices[i]);
+            parents[Root(indices[i + 1])] = first;
+            parents[Root(indices[i + 2])] = first;
+        }
+        return Enumerable.Range(0, positions.Length).Select(Root).ToArray();
+    }
+
+
+    private static void ReadSuppliedCockpit(string source, out Vector3[] vertices, out Vector3[] normals,
+        out Vector2[] uv, out int[] triangles, out byte[] image)
     {
         const uint GlbSignature = 0x46546c67;
         const uint JsonChunk = 0x4e4f534a;
@@ -144,30 +153,23 @@ public static partial class WyvernFirstFlight
             reader.BaseStream.Position = binaryStart + imageView.byteOffset;
             image = reader.ReadBytes(imageView.byteLength);
 
-            Vector3 Swizzle(Vector3 v) => new Vector3(v.z, v.y, v.x);
-            var vertices = ReadCockpitAttribute(reader, gltf, binaryStart, binaryLength, primitive.attributes.POSITION,
-                5126, "VEC3", 12, r => Swizzle(new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle()) - origin) * scale);
-            var normals = ReadCockpitAttribute(reader, gltf, binaryStart, binaryLength, primitive.attributes.NORMAL,
-                5126, "VEC3", 12, r => Swizzle(new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle())));
-            var uv = ReadCockpitAttribute(reader, gltf, binaryStart, binaryLength, primitive.attributes.TEXCOORD_0,
+            Vector3 ReadVector(BinaryReader r) => new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+            vertices = ReadCockpitAttribute(reader, gltf, binaryStart, binaryLength, primitive.attributes.POSITION,
+                5126, "VEC3", 12, ReadVector);
+            normals = ReadCockpitAttribute(reader, gltf, binaryStart, binaryLength, primitive.attributes.NORMAL,
+                5126, "VEC3", 12, ReadVector);
+            uv = ReadCockpitAttribute(reader, gltf, binaryStart, binaryLength, primitive.attributes.TEXCOORD_0,
                 5126, "VEC2", 8, r => new Vector2(r.ReadSingle(), 1f - r.ReadSingle()));
             var indexType = gltf.accessors[primitive.indices].componentType;
             if (indexType != 5123 && indexType != 5125)
                 throw new InvalidDataException("Unsupported cockpit index format.");
-            var triangles = ReadCockpitAttribute(reader, gltf, binaryStart, binaryLength, primitive.indices,
+            triangles = ReadCockpitAttribute(reader, gltf, binaryStart, binaryLength, primitive.indices,
                 indexType, "SCALAR", indexType == 5123 ? 2 : 4,
                 r => indexType == 5123 ? r.ReadUInt16() : checked((int)r.ReadUInt32()));
-            if (vertices.Length != normals.Length || vertices.Length != uv.Length || triangles.Length % 3 != 0 ||
-                triangles.Any(index => index < 0 || index >= vertices.Length))
+            var vertexCount = vertices.Length;
+            if (vertexCount != normals.Length || vertices.Length != uv.Length || triangles.Length % 3 != 0 ||
+                triangles.Any(index => index < 0 || index >= vertexCount))
                 throw new InvalidDataException("Cockpit mesh attributes or triangles do not match.");
-            // Swapping the source forward and lateral axes reverses the face winding.
-            for (var i = 0; i < triangles.Length; i += 3)
-                (triangles[i + 1], triangles[i + 2]) = (triangles[i + 2], triangles[i + 1]);
-            var mesh = new Mesh { name = "WyvernSuppliedInterior", vertices = vertices, normals = normals,
-                uv = uv, triangles = triangles };
-            mesh.RecalculateTangents();
-            mesh.RecalculateBounds();
-            return mesh;
         }
     }
 

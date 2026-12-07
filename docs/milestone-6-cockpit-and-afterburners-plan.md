@@ -30,7 +30,7 @@ Milestone 6 is complete when a single candidate passes the visual checks, airbor
 
 ## Reproduce the checks
 
-For a private build with the supplied textured interior, pass `-Cockpit` to `Build-FirstFlight.ps1` with the local prepared GLB containing `x02s_00_CP_Inst` and its embedded PNG. The builder fits the cockpit geometry around the existing seats and mounts the live front instruments over the baked screen. The rear panel and the physical knobs, switches, and labels are visual details. The source asset is kept out of the repository. Omitting the option builds the original mod console.
+The recessed live display and raised keys, knobs, and switches mount to the Wyvern's own dash and side consoles. For the private donor variant, pass `-Cockpit` to `Build-FirstFlight.ps1` with the prepared GLB containing `x02s_00_CP_Inst` and its embedded PNG. The builder extracts the two front-station control assemblies, retains their atlas UVs, and mounts them individually inside the original cockpit. Omitting the option gives the same playable layout with the generated hardware. The donor asset stays outside the repository.
 
 Build the candidate with the standard private Blueprinter project. Run `Test-FirstFlight.ps1 -AutomatedFlight` separately for each probe setting and clear the setting between runs.
 

@@ -378,6 +378,14 @@ namespace Wyvern
                     yield return null;
                     Capture("control-board-detail");
                     yield return new WaitForEndOfFrame();
+                    cockpitLook = new Vector2(72f, -40f);
+                    yield return null;
+                    Capture("port-console-detail");
+                    yield return new WaitForEndOfFrame();
+                    cockpitLook = new Vector2(72f, 40f);
+                    yield return null;
+                    Capture("starboard-console-detail");
+                    yield return new WaitForEndOfFrame();
                     foreach (var canvas in canvases)
                         canvas.enabled = true;
                     yield return null;
@@ -388,6 +396,22 @@ namespace Wyvern
                     var cockpitMesh = FindNode(plane, "Cockpit_26");
                     if (!board.IsChildOf(cockpitMesh))
                         throw new InvalidOperationException($"Expected {Bindings.CockpitBoard} under Cockpit_26, got parent={board.parent?.name}.");
+                    if (cockpitMesh.Find("WyvernPortConsole") != null)
+                    {
+                        foreach (var name in new[] { "Cockpit_mat_Int1_0", "dash.002_mat_sevtf_int_0", "dash.003_mat_sevtf_int_0" })
+                        {
+                            var original = FindNode(plane, name);
+                            if (!original.gameObject.activeInHierarchy || !original.GetComponent<MeshRenderer>().enabled)
+                                throw new InvalidOperationException($"The fitted consoles disabled the original cockpit surface {name}.");
+                        }
+                        foreach (var name in new[] { "WyvernPortConsole", "WyvernStarboardConsole" })
+                        {
+                            var controls = cockpitMesh.Find($"{name}/{name}Controls").GetComponent<MeshFilter>().sharedMesh;
+                            if (controls.bounds.size.z < 0.018f)
+                                throw new InvalidOperationException($"{name} has no raised controls.");
+                        }
+                        Logger.LogInfo("Original cockpit shell and both dash surfaces active with raised side-console controls.");
+                    }
                     var tacRenderer = board.Find("tacScreen")?.GetComponent<Renderer>();
                     if (tacRenderer == null || !tacRenderer.enabled)
                         throw new InvalidOperationException("Cockpit tacScreen renderer was missing or disabled in cockpit view.");
@@ -456,6 +480,10 @@ namespace Wyvern
                     ToggleCosmetic(plane, true, true);
                     yield return new WaitForSeconds(1.0f);
                     Capture("pilot-cockpit-open");
+                    yield return new WaitForEndOfFrame();
+                    chaseCapture = new Vector3(3.6f, 0.82f, 7.02f);
+                    yield return null;
+                    Capture("pilot-cockpit-sill");
                     yield return new WaitForEndOfFrame();
 
                     ToggleCosmetic(plane, true, true);
