@@ -30,6 +30,8 @@ Milestone 6 is complete when a single candidate passes the visual checks, airbor
 
 ## Reproduce the checks
 
+For a private build with the supplied textured interior, pass `-Cockpit` to `Build-FirstFlight.ps1` with the local prepared GLB containing `x02s_00_CP_Inst` and its embedded PNG. The builder fits the cockpit geometry around the existing seats and mounts the live front instruments over the baked screen. The rear panel and the physical knobs, switches, and labels are visual details. The source asset is kept out of the repository. Omitting the option builds the original mod console.
+
 Build the candidate with the standard private Blueprinter project. Run `Test-FirstFlight.ps1 -AutomatedFlight` separately for each probe setting and clear the setting between runs.
 
 - `X02S_PROBE_PRESENTATION=1` captures the forward view, panel, and side views. In flight it checks dry power, full afterburner, left-engine shutdown, throttle cut, and a stock ejection. `X02S_PROBE_TIME_OF_DAY` sets the mission hour for a matched dusk or night run.

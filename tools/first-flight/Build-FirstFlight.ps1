@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory)][string]$Project,
     [Parameter(Mandatory)][string]$Model,
     [Parameter(Mandatory)][string]$Output,
+    [string]$Cockpit,
     [string]$Unity = 'C:\Program Files\Unity 2022.3.62f2\Editor\Unity.exe',
     [string]$Game = 'C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option',
     [switch]$Inspect
@@ -12,6 +13,7 @@ $Project = (Resolve-Path -LiteralPath $Project).Path
 $Model = (Resolve-Path -LiteralPath $Model).Path
 $Unity = (Resolve-Path -LiteralPath $Unity).Path
 $Output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
+if ($Cockpit) { $Cockpit = (Resolve-Path -LiteralPath $Cockpit).Path }
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path.TrimEnd('\') + '\'
 foreach ($privatePath in @($Project, $Output)) {
     if (($privatePath.TrimEnd('\') + '\').StartsWith($repo, [StringComparison]::OrdinalIgnoreCase)) {
@@ -55,8 +57,10 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'WyvernBindings.cs') -Destinatio
 $method = if ($Inspect) { 'Inspect' } else { 'Build' }
 $log = Join-Path $Output ('unity-' + $method.ToLowerInvariant() + '.log')
 $previousOutput = $env:X02S_FIRST_FLIGHT_OUTPUT
+$previousCockpit = $env:X02S_FIRST_FLIGHT_COCKPIT
 try {
     $env:X02S_FIRST_FLIGHT_OUTPUT = $Output
+    $env:X02S_FIRST_FLIGHT_COCKPIT = $Cockpit
     $unityArgs = @('-batchmode', '-nographics', '-quit', '-projectPath', ('"' + $Project + '"'),
         '-executeMethod', "WyvernFirstFlight.$method", '-logFile', ('"' + $log + '"'))
     $editorProcess = Start-Process -FilePath $Unity -ArgumentList $unityArgs -WindowStyle Hidden -PassThru
@@ -66,6 +70,7 @@ try {
     }
 } finally {
     $env:X02S_FIRST_FLIGHT_OUTPUT = $previousOutput
+    $env:X02S_FIRST_FLIGHT_COCKPIT = $previousCockpit
 }
 if ($Inspect) { Get-Item -LiteralPath $log; return }
 

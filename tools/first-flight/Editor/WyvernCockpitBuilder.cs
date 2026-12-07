@@ -12,6 +12,7 @@ public static partial class WyvernFirstFlight
         var board = AddPresentationNode(cockpit, Bindings.CockpitBoard,
             root.transform.TransformPoint(new Vector3(0f, 0.5240f, 7.3016f)));
         board.rotation = root.transform.rotation * Quaternion.Euler(24.44f, 0f, 0f);
+        var hasSuppliedInterior = FitSuppliedCockpit(root, cockpit, board, visualNodes);
 
         var shell = PresentationMaterial("WyvernConsoleHousing", new Color(0.13f, 0.14f, 0.14f), Color.black);
         var frame = PresentationMaterial("WyvernConsoleFrame", new Color(0.24f, 0.24f, 0.22f),
@@ -32,14 +33,22 @@ public static partial class WyvernFirstFlight
             new Vector2(-0.211f, 0.135f), new Vector2(0.211f, 0.135f),
             new Vector2(0.312f, 0.086f), new Vector2(0.312f, -0.136f)
         }, 0f);
-        housing.Mount(board, "WyvernConsoleShell", shell);
+        if (hasSuppliedInterior)
+        {
+            var backdrop = new CockpitFaces();
+            backdrop.Rectangle(Rect.MinMaxRect(-0.314f, -0.122f, 0.314f, 0.122f), 0f);
+            backdrop.Mount(board, "WyvernLiveDisplayBacking", glass);
+        }
+        else
+            housing.Mount(board, "WyvernConsoleShell", shell);
 
         var frames = new CockpitFaces();
         var screens = new CockpitFaces();
         var trim = new CockpitFaces();
         var keyCaps = new CockpitFaces();
         var warningStrip = new CockpitFaces();
-        warningStrip.Rectangle(new Rect(-0.101f, 0.156f, 0.202f, 0.04f), 0.002f);
+        warningStrip.Rectangle(hasSuppliedInterior ? new Rect(-0.124f, 0.15f, 0.248f, 0.046f) :
+            new Rect(-0.101f, 0.156f, 0.202f, 0.04f), hasSuppliedInterior ? -0.020f : 0.002f);
         warningStrip.Mount(board, "WyvernAnnunciatorGlass", glass);
         foreach (var region in new[]
         {
@@ -54,7 +63,7 @@ public static partial class WyvernFirstFlight
         }
 
         // Panel keys are molded into the bezel. They are visual details, with game controls unchanged.
-        for (var i = 0; i < 10; i++)
+        for (var i = 0; !hasSuppliedInterior && i < 10; i++)
         {
             var x = (i - 4.5f) * 0.049f;
             keyCaps.Polygon(new[]
@@ -66,7 +75,7 @@ public static partial class WyvernFirstFlight
             trim.Segment(new Vector2(x - 0.005f, -0.119f), new Vector2(x + 0.005f, -0.119f),
                 0.0011f, -0.0038f);
         }
-        foreach (var x in new[] { -0.299f, 0.299f })
+        foreach (var x in hasSuppliedInterior ? new float[0] : new[] { -0.299f, 0.299f })
         {
             foreach (var y in new[] { -0.119f, 0.072f })
             {
@@ -114,7 +123,8 @@ public static partial class WyvernFirstFlight
         trim.Segment(new Vector2(0.1935f, 0.009f), new Vector2(0.2095f, 0.009f), 0.00125f, -0.0045f);
         frames.Mount(board, "WyvernMfdBezels", frame);
         screens.Mount(board, "WyvernMfdGlass", glass);
-        keyCaps.Mount(board, "WyvernKeyCaps", keys);
+        if (!hasSuppliedInterior)
+            keyCaps.Mount(board, "WyvernKeyCaps", keys);
         trim.Mount(board, "WyvernInstrumentLegends", marks);
 
         // The 1024×512 Ifrit texture places its 512px-square Radar rect at x=32..544.
@@ -137,6 +147,8 @@ public static partial class WyvernFirstFlight
         MountCockpitText(board, Bindings.StatusReadout, 0.131f, 0.008f);
         MountCockpitText(board, Bindings.CockpitLegend, -0.049f, 0.132f);
         MountCockpitText(board, Bindings.CockpitAnnunciator, -0.081f, 0.185f);
+        if (hasSuppliedInterior)
+            board.Find(Bindings.CockpitAnnunciator).localPosition = new Vector3(-0.086f, 0.181f, -0.023f);
         MountCockpitText(board, Bindings.PortRpmLegend, -0.263f, 0.092f);
         MountCockpitText(board, Bindings.StarboardRpmLegend, -0.183f, 0.092f);
     }
