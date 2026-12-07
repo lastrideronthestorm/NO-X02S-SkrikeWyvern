@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Destination,
-    [string]$Version = '0.9.6'
+    [string]$Version = '0.9.7'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,7 +45,7 @@ try {
 {
   "id": "X-02S Strike Wyvern",
   "displayName": "X-02S Strike Wyvern",
-  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, deployable ventral EML railgun with custom HUD icon, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, 3-screen cockpit MFD board, carrier compatibility, drop-in custom PNG liveries, and drop-in WyvernMusic custom soundtrack support.",
+  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, deployable ventral EML railgun with custom HUD icon, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, recessed panoramic 3-zone cockpit MFD, carrier compatibility, drop-in custom PNG liveries, and drop-in WyvernMusic custom soundtrack support.",
   "artifact": {
     "fileName": "WyvernFlight.dll",
     "version": "$Version",

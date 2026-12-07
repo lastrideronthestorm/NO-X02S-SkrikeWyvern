@@ -59,7 +59,7 @@ namespace Wyvern
         internal static WyvernPresentation Bind(Aircraft owner, Transform[] nodes, Turbojet[] engines)
         {
             Transform Find(string name) => Array.Find(nodes, node => node.name == name);
-            var board = owner.cockpit.GetComponentsInChildren<Transform>(true)
+            var board = Find(Bindings.CockpitBoard) ?? owner.cockpit?.GetComponentsInChildren<Transform>(true)
                 .FirstOrDefault(node => node.name == Bindings.CockpitBoard);
             if (board == null)
                 return null; // The companion can still load the Milestone 5 bundle.
@@ -120,12 +120,13 @@ namespace Wyvern
             var wingLabel = wingPosition >= 0.99f ? "SPREAD" : wingPosition <= 0.01f ? "FOLDED" : "TRANSIT";
             var hookLabel = hookAmount >= 0.5f ? "DOWN" : "UP";
             var station = aircraft.weaponManager?.currentWeaponStation;
-            var selected = station?.WeaponInfo == null ? "—" : $"{station.WeaponInfo.shortName} ({station.Ammo})";
+            var selectedName = station?.WeaponInfo == null ? "—" : station.WeaponInfo.shortName;
+            var selectedQty = station?.WeaponInfo == null ? "—" : station.Ammo.ToString();
             var caution = damage == null ? "NOMINAL" : damage.GetCaution(left.Operable, right.Operable);
             var speed = aircraft.speed * 3.6f;
             var fuel = aircraft.GetFuelLevel();
             flight.text = $"FLIGHT\n\nSPD  {speed:F0} km/h\nRAD  {aircraft.radarAlt:F0} m\nFUEL  {fuel:P0}\nL RPM  {left.Rpm:P0}\nR RPM  {right.Rpm:P0}";
-            status.text = $"X-02S SYSTEMS\nGEAR  {gearLabel}\nWING  {wingLabel}\nSEL  {selected}\nHOOK  {hookLabel}\nSTAT  {caution}";
+            status.text = $"X-02S SYSTEMS\n\nGEAR  {gearLabel}\nWING  {wingLabel}\nSEL  {selectedName}\nQTY  {selectedQty}\nHOOK  {hookLabel}\nSTAT  {caution}";
         }
 
         private void UpdateLivery()
@@ -205,9 +206,10 @@ namespace Wyvern
             var font = Resources.GetBuiltinResource<Font>("Arial.ttf");
             text.font = font;
             text.GetComponent<MeshRenderer>().sharedMaterial = font.material;
-            text.color = new Color(0.46f, 0.89f, 0.54f);
-            text.characterSize = 0.00110f;
+            text.color = new Color(0.46f, 0.92f, 0.58f);
+            text.characterSize = 0.00145f;
             text.fontSize = 72;
+            text.lineSpacing = 1.22f;
             text.anchor = TextAnchor.UpperLeft;
             return text;
         }

@@ -39,6 +39,11 @@ namespace Wyvern
         private Quaternion parkedNozzle;
         private bool nozzleMoved;
         private bool autoFoldObserved;
+        private Transform boardTransform;
+        private Vector3 boardRefPos;
+        private Quaternion boardRefRot = Quaternion.identity;
+        private Vector3 cockpitRefPos;
+        private bool hasBoardRef;
 
         private void Awake()
         {
@@ -333,10 +338,16 @@ namespace Wyvern
                 .Select(engine => engine.name + " damage=" + engine.damageFactor.ToString("F2") + " fire=" + engine.engineFire)));
             Capture("cockpit");
             yield return new WaitForEndOfFrame();
-            var board = plane.cockpit.GetComponentsInChildren<Transform>(true).FirstOrDefault(node => node.name == Bindings.CockpitBoard);
+            var board = plane.GetComponentsInChildren<Transform>(true).FirstOrDefault(node => node.name == Bindings.CockpitBoard);
             if (board != null)
             {
-                cockpitLook = new Vector2(32f, 0f);
+                boardTransform = board;
+                boardRefPos = plane.transform.InverseTransformPoint(board.position);
+                boardRefRot = Quaternion.Inverse(plane.transform.rotation) * board.rotation;
+                if (plane.cockpit != null)
+                    cockpitRefPos = plane.transform.InverseTransformPoint(plane.cockpit.transform.position);
+                hasBoardRef = true;
+                cockpitLook = new Vector2(46f, 0f);
                 yield return null;
                 Capture("control-board");
                 yield return new WaitForEndOfFrame();
@@ -359,6 +370,12 @@ namespace Wyvern
                 cockpitLook = Vector2.zero;
                 if (checkPresentation)
                 {
+                    var cockpitMesh = FindNode(plane, "Cockpit_26");
+                    if (!board.IsChildOf(cockpitMesh))
+                        throw new InvalidOperationException($"Expected {Bindings.CockpitBoard} under Cockpit_26, got parent={board.parent?.name}.");
+                    var tacRenderer = board.Find("tacScreen")?.GetComponent<Renderer>();
+                    if (tacRenderer == null || !tacRenderer.enabled)
+                        throw new InvalidOperationException("Cockpit tacScreen renderer was missing or disabled in cockpit view.");
                     var flight = board.Find(Bindings.FlightReadout).GetComponent<TextMesh>();
                     var status = board.Find(Bindings.StatusReadout).GetComponent<TextMesh>();
                     if (flight == null || !flight.text.Contains("RPM") || status == null || !status.text.Contains("DOWN"))
@@ -761,6 +778,23 @@ namespace Wyvern
             __0.transform.SetPositionAndRotation(position, Quaternion.LookRotation(target - position, aircraft.up));
         }
 
+        private void SampleAirborneBoardDrift(Aircraft plane, ref float maxBoardPosDrift, ref float maxBoardRotDrift,
+            ref float maxCockpitDrift, ref int samples)
+        {
+            if (!hasBoardRef || boardTransform == null || plane == null)
+                return;
+            var pos = plane.transform.InverseTransformPoint(boardTransform.position);
+            var rot = Quaternion.Inverse(plane.transform.rotation) * boardTransform.rotation;
+            maxBoardPosDrift = Mathf.Max(maxBoardPosDrift, Vector3.Distance(boardRefPos, pos));
+            maxBoardRotDrift = Mathf.Max(maxBoardRotDrift, Quaternion.Angle(boardRefRot, rot));
+            if (plane.cockpit != null)
+            {
+                var cockpitPos = plane.transform.InverseTransformPoint(plane.cockpit.transform.position);
+                maxCockpitDrift = Mathf.Max(maxCockpitDrift, Vector3.Distance(cockpitRefPos, cockpitPos));
+            }
+            samples++;
+        }
+
         private IEnumerable<object> CheckPresentation(Aircraft plane, Pilot pilot)
         {
             var left = FindNode(plane, Bindings.BurnerRing + "L").GetComponent<Renderer>();
@@ -769,6 +803,10 @@ namespace Wyvern
                 .FirstOrDefault(node => node.name == Bindings.BurnerPlume + "L")?.GetComponent<Renderer>();
             var leftEngine = engines.Single(engine => engine.name == "engine_L");
             var ejectionAnchor = FindNode(plane, Bindings.EjectionOrigin);
+            var maxBoardPosDrift = 0f;
+            var maxBoardRotDrift = 0f;
+            var maxCockpitDrift = 0f;
+            var driftSamples = 0;
             pilot.SwitchState(pilot.playerState);
             driven = plane;
             throttle = 0.82f;
@@ -778,6 +816,7 @@ namespace Wyvern
             while (left.enabled || right.enabled)
             {
                 CheckDeadline(deadline, "Burner rings did not fade below the afterburner threshold.");
+                SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
                 yield return null;
             }
             Capture("dry-power");
@@ -787,17 +826,29 @@ namespace Wyvern
             while (!left.enabled || !right.enabled)
             {
                 CheckDeadline(deadline, "Both burner rings did not ignite at full throttle.");
+                SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
                 yield return null;
             }
-            yield return new WaitForSeconds(0.5f);
+            var waitUntil = Time.time + 0.5f;
+            while (Time.time < waitUntil)
+            {
+                SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
+                yield return null;
+            }
             Capture("both-afterburners");
             yield return new WaitForEndOfFrame();
             chaseCapture = new Vector3(5.2f, 1.5f, -18f);
+            SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
             yield return null;
             Capture("afterburner-rear-quarter");
 
             AccessTools.DeclaredMethod(typeof(Turbojet), "KillEngine").Invoke(leftEngine, null);
-            yield return new WaitForSeconds(0.75f);
+            waitUntil = Time.time + 0.75f;
+            while (Time.time < waitUntil)
+            {
+                SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
+                yield return null;
+            }
             if (left.enabled || !right.enabled || (leftPlume != null && !leftPlume.forceRenderingOff))
                 throw new InvalidOperationException($"Burners after left engine shutdown: left ring={left.enabled}, right ring={right.enabled}, left plume masked={leftPlume?.forceRenderingOff}.");
             Capture("right-afterburner");
@@ -807,11 +858,15 @@ namespace Wyvern
             while (left.enabled || right.enabled)
             {
                 CheckDeadline(deadline, "The burner rings remained on after the throttle was closed.");
+                SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
                 yield return null;
             }
             Capture("throttle-closed");
             yield return new WaitForEndOfFrame();
             chaseCapture = Vector3.zero;
+            if (driftSamples < 10 || maxBoardPosDrift >= 0.0005f || maxBoardRotDrift >= 0.01f)
+                throw new InvalidOperationException($"Cockpit board airborne drift too high: maxBoardPosDrift={maxBoardPosDrift:F5}m, maxBoardRotDrift={maxBoardRotDrift:F4}deg, cockpitPartMaxDrift={maxCockpitDrift:F5}m ({driftSamples} samples).");
+            Logger.LogInfo($"Cockpit board airborne stability verified: maxBoardPosDrift={maxBoardPosDrift:F5}m, maxBoardRotDrift={maxBoardRotDrift:F4}deg, cockpitPartMaxDrift={maxCockpitDrift:F5}m ({driftSamples} samples).");
 
             var seat = ejectionAnchor.GlobalPosition();
             plane.StartEjectionSequence();
@@ -915,6 +970,14 @@ namespace Wyvern
                 var sideBay = label == "IRM-S2";
                 var doorNames = mode == "EML" ? new[] { "RailgunPodDoor1_1" } : new[] { "BarDoor1_250" };
                 var doors = doorNames.Select(name => FindNode(plane, name)).ToArray();
+                if (mode == "EML")
+                {
+                    var cannonBefore = plane.weaponStations.Single(item => item.WeaponInfo != null &&
+                        item.WeaponInfo.gun && item != station);
+                    if (manager.currentWeaponStation != cannonBefore)
+                        manager.SetActiveStation(cannonBefore.Number);
+                    yield return new WaitForSeconds(1.8f);
+                }
                 var closed = doors.Select(door => door.localRotation).ToArray();
                 var pylonNode = sideBay ? FindNode(plane, "PortOuterPylon_262") : null;
                 var hpNode = sideBay
@@ -935,7 +998,7 @@ namespace Wyvern
                 }
                 float DoorAngle() => doors.Select((door, index) => Quaternion.Angle(closed[index], door.localRotation)).Max();
                 manager.SetActiveStation(station.Number);
-                yield return new WaitForSeconds(1.2f);
+                yield return new WaitForSeconds(mode == "EML" ? 1.6f : 1.2f);
                 var gun = station.Weapons.OfType<Gun>().SingleOrDefault();
                 var recoil = gun == null ? null : AccessTools.Field(typeof(Gun), "recoilEnergy");
                 var recoilBefore = recoil == null ? 0f : (float)recoil.GetValue(gun);
@@ -950,10 +1013,15 @@ namespace Wyvern
                 var prevElevonRot = elevon != null ? elevon.localRotation : Quaternion.identity;
                 var maxElevonStep = 0f;
                 var elevonSamples = 0;
+                var maxBoardPosDrift = 0f;
+                var maxBoardRotDrift = 0f;
+                var maxCockpitDrift = 0f;
+                var boardSamples = 0;
                 void SampleEmlChecks(bool measureStep)
                 {
                     if (mode != "EML")
                         return;
+                    SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref boardSamples);
                     foreach (var doorIndex in Enumerable.Range(0, sideBayDoors.Length))
                         maxSideBayDoor = Mathf.Max(maxSideBayDoor, Quaternion.Angle(closedSideBayDoors[doorIndex], sideBayDoors[doorIndex].localRotation));
                     var rot = elevon.localRotation;
@@ -1036,10 +1104,10 @@ namespace Wyvern
                 }
                 if (station.Ammo != ammo - 1 || maxDoor < 10f || !released ||
                     (sideBay && (maxPylonDrop < 0.10f || maxHpDrop < 0.10f)) ||
-                    (mode == "EML" && (maxSideBayDoor >= 0.5f || elevonSamples < 10 || maxElevonStep >= 3.0f)) ||
+                    (mode == "EML" && (maxSideBayDoor >= 0.5f || elevonSamples < 10 || maxElevonStep >= 3.0f || maxBoardPosDrift >= 0.0005f || maxBoardRotDrift >= 0.01f)) ||
                     health.Any(entry => entry.Key == null || entry.Key.hitPoints < entry.Value) ||
                     (recoil != null && recoilAfter <= recoilBefore))
-                    throw new InvalidOperationException($"{label} verification failed: ammo {ammo}->{station.Ammo}, door={maxDoor:F1}°, sideBayDoorMax={maxSideBayDoor:F2}°, elevonMaxStep={maxElevonStep:F2}° ({elevonSamples} samples), pylonDrop={maxPylonDrop:F3}m, hpDrop={maxHpDrop:F3}m, released={released}, recoil={recoilBefore:F2}->{recoilAfter:F2}, radar altitude={plane.radarAlt:F0} m.");
+                    throw new InvalidOperationException($"{label} verification failed: ammo {ammo}->{station.Ammo}, door={maxDoor:F1}°, sideBayDoorMax={maxSideBayDoor:F2}°, elevonMaxStep={maxElevonStep:F2}° ({elevonSamples} samples), boardPosDrift={maxBoardPosDrift:F5}m, boardRotDrift={maxBoardRotDrift:F4}deg, cockpitPartMaxDrift={maxCockpitDrift:F5}m, pylonDrop={maxPylonDrop:F3}m, hpDrop={maxHpDrop:F3}m, released={released}, recoil={recoilBefore:F2}->{recoilAfter:F2}, radar altitude={plane.radarAlt:F0} m.");
 
                 if (mode == "EML")
                 {
@@ -1056,11 +1124,11 @@ namespace Wyvern
                     yield return new WaitForSeconds(1.7f);
                     if (DoorAngle() > 2f)
                         throw new InvalidOperationException("EML did not stow after the live shot.");
-                    if (maxSideBayDoor >= 0.5f || maxElevonStep >= 3.0f)
-                        throw new InvalidOperationException($"EML side bay / elevon regression: sideBayDoorMax={maxSideBayDoor:F2}°, elevonMaxStep={maxElevonStep:F2}° ({elevonSamples} samples).");
+                    if (maxSideBayDoor >= 0.5f || maxElevonStep >= 3.0f || maxBoardPosDrift >= 0.0005f || maxBoardRotDrift >= 0.01f)
+                        throw new InvalidOperationException($"EML side bay / elevon / board regression: sideBayDoorMax={maxSideBayDoor:F2}°, elevonMaxStep={maxElevonStep:F2}° ({elevonSamples} samples), boardPosDrift={maxBoardPosDrift:F5}m, boardRotDrift={maxBoardRotDrift:F4}deg.");
                 }
                 var emlMetrics = mode == "EML"
-                    ? $", sideBayDoorMax={maxSideBayDoor:F2}°, elevonMaxStep={maxElevonStep:F2}° ({elevonSamples} samples)"
+                    ? $", sideBayDoorMax={maxSideBayDoor:F2}°, elevonMaxStep={maxElevonStep:F2}° ({elevonSamples} samples), boardPosDrift={maxBoardPosDrift:F5}m, boardRotDrift={maxBoardRotDrift:F4}deg, cockpitPartMaxDrift={maxCockpitDrift:F5}m"
                     : string.Empty;
                 Logger.LogInfo($"{label} airborne release: ammo {ammo}->{station.Ammo}, door={maxDoor:F1}°{emlMetrics}, recoil={recoilAfter:F2}, own-aircraft health intact.");
             }
@@ -1118,7 +1186,7 @@ namespace Wyvern
             if (restored.r < 0.95f || block.GetTexture("baseColorTexture") != null)
                 throw new InvalidOperationException($"Default livery did not restore cleanly: baseColorFactor={restored}, customTex={block.GetTexture("baseColorTexture")}.");
 
-            var status = plane.cockpit.GetComponentsInChildren<Transform>(true)
+            var status = plane.GetComponentsInChildren<Transform>(true)
                 .Single(node => node.name == Bindings.StatusReadout).GetComponent<TextMesh>();
             if (!status.text.Contains("NOMINAL"))
                 throw new InvalidOperationException($"Expected NOMINAL MFD status before damage, got: {status.text}");

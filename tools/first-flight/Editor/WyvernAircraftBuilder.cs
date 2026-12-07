@@ -90,7 +90,7 @@ public static partial class WyvernFirstFlight
             dimensions = BoundsOf(visual.GetComponentsInChildren<Renderer>(true));
             restPitch = FitLandingGear(root, visualNodes, out spawnHeight);
             FitCockpit(root, visualNodes);
-            FitCockpitBoard(root);
+            FitCockpitBoard(root, visualNodes);
             FitVisualEffects(root, visualNodes);
             FitWeaponHardpoints(root, visualNodes);
             FitAirframeColliders(root);
@@ -269,9 +269,6 @@ public static partial class WyvernFirstFlight
         // Balance pilot eye height beneath the sloping windscreen bow while keeping over-the-nose runway visibility clear.
         var eyePosition = seat.position + root.transform.TransformVector(new Vector3(0, 0.96f, 0.05f));
         camera.position = eyePosition;
-        var tacScreen = stock.FirstOrDefault(node => node.name == "tacScreen");
-        if (tacScreen != null)
-            tacScreen.position += root.transform.TransformVector(new Vector3(0, -0.10f, 0));
         Debug.Log($"[Wyvern fit] Pilot camera {camera.position:F3}, forward {camera.forward:F3}");
     }
 

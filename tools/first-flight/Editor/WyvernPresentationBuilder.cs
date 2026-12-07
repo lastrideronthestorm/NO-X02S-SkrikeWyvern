@@ -8,52 +8,54 @@ using Wyvern;
 
 public static partial class WyvernFirstFlight
 {
-    private static void FitCockpitBoard(GameObject root)
+    private static void FitCockpitBoard(GameObject root, Transform[] visualNodes)
     {
         var nodes = root.GetComponentsInChildren<Transform>(true);
-        var eye = FindNode(nodes, "helmetCamPoint");
+        var cockpitMesh = FindNode(visualNodes, "Cockpit_26");
         var tactical = FindNode(nodes, "tacScreen");
-        var board = AddPresentationNode(tactical.parent, Bindings.CockpitBoard, eye.position +
-            root.transform.TransformVector(new Vector3(0f, -0.20f, 0.32f)));
-        board.rotation = root.transform.rotation * Quaternion.Euler(17f, 0f, 0f);
-        board.localScale *= 0.34f;
-        var bezel = PresentationMaterial("WyvernPanelBezel", new Color(0.16f, 0.19f, 0.18f),
-            new Color(0.025f, 0.035f, 0.030f));
-        var glass = PresentationMaterial("WyvernPanelGlass", new Color(0.035f, 0.090f, 0.052f),
-            new Color(0.015f, 0.055f, 0.028f));
+        var board = AddPresentationNode(cockpitMesh, Bindings.CockpitBoard,
+            root.transform.TransformPoint(new Vector3(0f, 0.5240f, 7.3016f)));
+        board.rotation = root.transform.rotation * Quaternion.Euler(24.44f, 0f, 0f);
+        var bezel = PresentationMaterial("WyvernPanelBezel", new Color(0.025f, 0.042f, 0.038f),
+            new Color(0.012f, 0.028f, 0.022f));
+        var glass = PresentationMaterial("WyvernPanelGlass", new Color(0.018f, 0.062f, 0.038f),
+            new Color(0.016f, 0.068f, 0.040f));
         var panelMesh = StoreAsset(PanelFace("WyvernPanelFace", new[]
         {
-            new Vector2(-0.51f, -0.16f), new Vector2(-0.51f, 0.042f),
-            new Vector2(-0.35f, 0.113f), new Vector2(-0.20f, 0.147f),
-            new Vector2(0.20f, 0.147f), new Vector2(0.35f, 0.113f),
-            new Vector2(0.51f, 0.042f), new Vector2(0.51f, -0.16f)
+            new Vector2(-0.313f, -0.137f), new Vector2(-0.313f, 0.137f),
+            new Vector2(0.313f, 0.137f), new Vector2(0.313f, -0.137f)
         }), VisualAssets + "/WyvernPanelFace.asset");
         AddPresentationSurface(board, panelMesh, bezel);
 
-        var display = StoreAsset(PanelFace("WyvernDisplay", new[]
+        var sideDisplay = StoreAsset(PanelFace("WyvernSideDisplay", new[]
         {
-            new Vector2(-0.14f, -0.10f), new Vector2(-0.14f, 0.10f),
-            new Vector2(0.14f, 0.10f), new Vector2(0.14f, -0.10f)
-        }), VisualAssets + "/WyvernDisplay.asset");
-        foreach (var x in new[] { -0.315f, 0.315f })
+            new Vector2(-0.069f, -0.114f), new Vector2(-0.069f, 0.114f),
+            new Vector2(0.069f, 0.114f), new Vector2(0.069f, -0.114f)
+        }), VisualAssets + "/WyvernSideDisplay.asset");
+        foreach (var x in new[] { -0.236f, 0.236f })
         {
             var screen = AddPresentationNode(board, "Display Glass", board.position);
-            screen.localPosition = new Vector3(x, -0.03f, -0.003f);
+            screen.localPosition = new Vector3(x, 0.002f, -0.0012f);
             screen.localScale = Vector3.one;
-            AddPresentationSurface(screen, display, glass);
+            AddPresentationSurface(screen, sideDisplay, glass);
         }
 
+        var display = StoreAsset(PanelFace("WyvernDisplay", new[]
+        {
+            new Vector2(-0.159f, -0.114f), new Vector2(-0.159f, 0.114f),
+            new Vector2(0.159f, 0.114f), new Vector2(0.159f, -0.114f)
+        }), VisualAssets + "/WyvernDisplay.asset");
         // Retain the stock renderer and its live tactical material.
         tactical.SetParent(board, false);
-        tactical.localPosition = new Vector3(0f, -0.02f, -0.004f);
+        tactical.localPosition = new Vector3(0f, 0.002f, -0.0015f);
         tactical.localRotation = Quaternion.identity;
         tactical.localScale = Vector3.one;
         tactical.GetComponent<MeshFilter>().sharedMesh = display;
 
         var flight = AddPresentationNode(board, Bindings.FlightReadout, board.position);
-        flight.localPosition = new Vector3(-0.436f, 0.052f, -0.006f);
+        flight.localPosition = new Vector3(-0.295f, 0.094f, -0.0024f);
         var status = AddPresentationNode(board, Bindings.StatusReadout, board.position);
-        status.localPosition = new Vector3(0.194f, 0.052f, -0.006f);
+        status.localPosition = new Vector3(0.177f, 0.094f, -0.0024f);
     }
 
     private static void FitVisualEffects(GameObject root, Transform[] model)
@@ -217,9 +219,15 @@ public static partial class WyvernFirstFlight
         var triangles = new List<int>();
         for (var index = 1; index < outline.Length - 1; index++)
             triangles.AddRange(new[] { 0, index, index + 1 });
+        var minX = outline.Min(point => point.x);
+        var maxX = outline.Max(point => point.x);
+        var minY = outline.Min(point => point.y);
+        var maxY = outline.Max(point => point.y);
+        var width = Mathf.Max(1e-5f, maxX - minX);
+        var height = Mathf.Max(1e-5f, maxY - minY);
         var mesh = new Mesh { name = name };
         mesh.vertices = outline.Select(point => new Vector3(point.x, point.y, 0)).ToArray();
-        mesh.uv = outline.Select(point => new Vector2(point.x / 0.28f + 0.5f, point.y / 0.20f + 0.5f)).ToArray();
+        mesh.uv = outline.Select(point => new Vector2((point.x - minX) / width, (point.y - minY) / height)).ToArray();
         mesh.triangles = triangles.ToArray();
         mesh.RecalculateNormals();
         mesh.RecalculateTangents();
