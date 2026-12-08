@@ -51,6 +51,9 @@ if (!(Test-Path -LiteralPath $stagedModel) -or
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Assets/weaponIcon_X02S_EML.png') `
     -Destination (Join-Path $iconFolder 'weaponIcon_X02S_EML.png') -Force
+foreach ($name in @('x02s_cockpit_outline.png', 'x02s_cockpit_folded.png')) {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Assets/$name") -Destination (Join-Path $iconFolder $name) -Force
+}
 Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'Editor') -File | Copy-Item -Destination $editorFolder
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'WyvernBindings.cs') -Destination $editorFolder
 

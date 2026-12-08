@@ -65,41 +65,88 @@ public static partial class WyvernFirstFlight
     private static Material CopyVisualMaterial(Material original, Dictionary<string, byte[]> sourceTextures,
         Dictionary<string, Texture2D> textures)
     {
-        var clone = new Material(original) { name = original.name };
-        foreach (var property in original.GetTexturePropertyNames())
+        var shader = Shader.Find("Universal Render Pipeline/Lit");
+        if (shader == null)
+            throw new InvalidOperationException("URP Lit is required for the exterior materials.");
+
+        var material = new Material(shader) { name = original.name };
+        material.SetColor("_BaseColor", original.GetColor("baseColorFactor"));
+        material.SetFloat("_Cull", original.GetFloat("_CullMode"));
+        material.SetFloat("_Metallic", original.GetFloat("metallicFactor"));
+        material.SetFloat("_Smoothness", 1f - original.GetFloat("roughnessFactor"));
+
+        void CopyMap(string gltf, string urp, TextureImporterType type, bool srgb, string keyword = null)
         {
-            if (!(original.GetTexture(property) is Texture2D source))
-                continue;
-            if (!textures.TryGetValue(source.name, out var texture))
+            if (!original.HasProperty(gltf) || !(original.GetTexture(gltf) is Texture2D source))
+                return;
+            var key = source.name + ":" + urp;
+            if (!textures.TryGetValue(key, out var texture))
             {
                 if (!sourceTextures.TryGetValue(source.name, out var png))
                     throw new InvalidOperationException($"Missing source texture {source.name} for {original.name}.");
-                var colorTexture = property == "baseColorTexture" || property == "emissiveTexture";
-                texture = ImportTexture(source, png, colorTexture);
-                textures.Add(source.name, texture);
+                var packed = urp == "_MetallicGlossMap";
+                texture = ImportTexture(source, packed ? ConvertMetallicRoughness(png) : png, type, srgb, packed);
+                textures.Add(key, texture);
             }
-            clone.SetTexture(property, texture);
+            material.SetTexture(urp, texture);
+            if (keyword != null)
+                material.EnableKeyword(keyword);
         }
-        return StoreAsset(clone, $"{VisualAssets}/{original.name}.mat");
+
+        CopyMap("baseColorTexture", "_BaseMap", TextureImporterType.Default, true);
+        CopyMap("normalTexture", "_BumpMap", TextureImporterType.NormalMap, false, "_NORMALMAP");
+        CopyMap("metallicRoughnessTexture", "_MetallicGlossMap", TextureImporterType.Default, false, "_METALLICSPECGLOSSMAP");
+        if (material.GetTexture("_MetallicGlossMap") != null)
+            material.SetFloat("_Smoothness", 1f);
+        CopyMap("emissiveTexture", "_EmissionMap", TextureImporterType.Default, true, "_EMISSION");
+        if (original.HasProperty("emissiveFactor"))
+        {
+            var emission = original.GetColor("emissiveFactor");
+            material.SetColor("_EmissionColor", emission);
+            if (emission.maxColorComponent > 0f)
+                material.EnableKeyword("_EMISSION");
+        }
+        material.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+        return StoreAsset(material, $"{VisualAssets}/{original.name}.mat");
     }
 
-    private static Texture2D ImportTexture(Texture2D source, byte[] png, bool colorTexture)
+    private static byte[] ConvertMetallicRoughness(byte[] png)
+    {
+        var map = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
+        try
+        {
+            if (!map.LoadImage(png))
+                throw new InvalidDataException("Could not read a glTF metallic-roughness map.");
+            var pixels = map.GetPixels32();
+            // glTF packs roughness in green and metalness in blue. URP Lit reads
+            // metalness from red and smoothness from alpha.
+            for (var i = 0; i < pixels.Length; i++)
+                pixels[i] = new Color32(pixels[i].b, 0, 0, (byte)(255 - pixels[i].g));
+            map.SetPixels32(pixels);
+            return map.EncodeToPNG();
+        }
+        finally { Object.DestroyImmediate(map); }
+    }
+
+    private static Texture2D ImportTexture(Texture2D source, byte[] png, TextureImporterType type, bool colorTexture, bool packed)
     {
         var name = BlueprinterAssets.SanitizeFileName(Path.GetFileName(source.name)).Replace(".png", "");
-        var path = $"{VisualAssets}/{name}.png";
+        var path = $"{VisualAssets}/{name}{(packed ? "_URP" : "")}.png";
         if (!File.Exists(path) || !File.ReadAllBytes(path).SequenceEqual(png))
         {
             File.WriteAllBytes(path, png);
             AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
         }
         var importer = (TextureImporter)AssetImporter.GetAtPath(path);
-        if (importer.maxTextureSize != MaxTextureSize || importer.sRGBTexture != colorTexture ||
-            importer.textureCompression != TextureImporterCompression.Compressed || importer.alphaSource != TextureImporterAlphaSource.None)
+        var alpha = packed ? TextureImporterAlphaSource.FromInput : TextureImporterAlphaSource.None;
+        if (importer.textureType != type || importer.maxTextureSize != MaxTextureSize || importer.sRGBTexture != colorTexture ||
+            importer.textureCompression != TextureImporterCompression.Compressed || importer.alphaSource != alpha)
         {
+            importer.textureType = type;
             importer.maxTextureSize = MaxTextureSize;
             importer.sRGBTexture = colorTexture;
             importer.textureCompression = TextureImporterCompression.Compressed;
-            importer.alphaSource = TextureImporterAlphaSource.None;
+            importer.alphaSource = alpha;
             importer.mipmapEnabled = true;
             importer.wrapMode = source.wrapMode;
             importer.filterMode = source.filterMode;

@@ -10,6 +10,7 @@ using HarmonyLib;
 using NuclearOption.Networking;
 using NuclearOption.SavedMission;
 using UnityEngine;
+using TMPro;
 
 namespace Wyvern
 {
@@ -368,9 +369,16 @@ namespace Wyvern
                 ", wheels=" + WheelState(wheels) + ".");
             Logger.LogInfo("Spawn engines: " + string.Join(", ", engines.Where(engine => engine != null)
                 .Select(engine => engine.name + " damage=" + engine.damageFactor.ToString("F2") + " fire=" + engine.engineFire)));
+            var board = plane.GetComponentsInChildren<Transform>(true).FirstOrDefault(node => node.name == Bindings.CockpitBoard);
+            if (checkPresentation && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_SPAWN_ONLY")) &&
+                board?.Find(Bindings.IntegratedMfd) != null)
+            {
+                foreach (var step in CaptureIntegratedDisplay(plane, board))
+                    yield return step;
+                yield break;
+            }
             Capture("cockpit");
             yield return new WaitForEndOfFrame();
-            var board = plane.GetComponentsInChildren<Transform>(true).FirstOrDefault(node => node.name == Bindings.CockpitBoard);
             if (board != null)
             {
                 boardTransform = board;
@@ -473,17 +481,25 @@ namespace Wyvern
                         var uv = radar.uv;
                         var sampledWidth = (uv.Max(p => p.x) - uv.Min(p => p.x)) * 1024f;
                         var sampledHeight = (uv.Max(p => p.y) - uv.Min(p => p.y)) * 512f;
+                        var integrated = board.Find(Bindings.IntegratedMfd) != null;
+                        var expectedSize = integrated ? 348f : 512f;
+                        var expectedLeft = integrated ? 114f : 32f;
                         if (Mathf.Abs(surfaceSize.x / surfaceSize.y - 1f) > 0.005f ||
-                            Mathf.Abs(sampledWidth - 512f) > 0.5f || Mathf.Abs(sampledHeight - 512f) > 0.5f ||
-                            Mathf.Abs(uv.Min(p => p.x) * 1024f - 32f) > 0.5f)
+                            Mathf.Abs(sampledWidth - expectedSize) > 0.5f || Mathf.Abs(sampledHeight - expectedSize) > 0.5f ||
+                            Mathf.Abs(uv.Min(p => p.x) * 1024f - expectedLeft) > 0.5f)
                             throw new InvalidOperationException("The radar scope stretched or sampled outside the stock Radar region.");
                         Logger.LogInfo($"Radar scope verified: {sampledWidth:F0}×{sampledHeight:F0} source pixels on a {surfaceSize.x:F3}×{surfaceSize.y:F3} m surface.");
                     }
-                    var flight = board.Find(Bindings.FlightReadout).GetComponent<TextMesh>();
-                    var status = board.Find(Bindings.StatusReadout).GetComponent<TextMesh>();
-                    if (flight == null || !flight.text.Contains("RPM") || status == null || !status.text.Contains("DOWN"))
+                    var integratedDisplay = board.Find(Bindings.IntegratedMfd) != null;
+                    Component flight = integratedDisplay ? (Component)board.Find(Bindings.FlightReadout).GetComponentInChildren<TMP_Text>()
+                        : board.Find(Bindings.FlightReadout).GetComponent<TextMesh>();
+                    var flightText = DisplayText(flight);
+                    var statusAnchor = board.Find(Bindings.StatusReadout);
+                    var statusText = DisplayText(integratedDisplay ? (Component)statusAnchor.GetComponentInChildren<TMP_Text>()
+                        : statusAnchor.GetComponent<TextMesh>());
+                    if (!flightText.Contains(integratedDisplay ? "km/h" : "RPM") || !statusText.Contains("DOWN"))
                         throw new InvalidOperationException("The live cockpit readouts were missing or did not show gear down.");
-                    Logger.LogInfo($"Cockpit parked telemetry: speed={plane.speed:F2} m/s, altitude={plane.transform.GlobalPosition().y:F1} m, agl={plane.radarAlt:F1} m, throttle={plane.GetInputs().throttle:F2}, fuel={plane.GetFuelLevel():F3}; flight=[{flight.text.Replace('\n', '|')}], status=[{status.text.Replace('\n', '|')}].");
+                    Logger.LogInfo($"Cockpit parked telemetry: speed={plane.speed:F2} m/s, altitude={plane.transform.GlobalPosition().y:F1} m, agl={plane.radarAlt:F1} m, throttle={plane.GetInputs().throttle:F2}, fuel={plane.GetFuelLevel():F3}; flight=[{flightText.Replace('\n', '|')}], status=[{statusText.Replace('\n', '|')}].");
                     Logger.LogInfo($"Cockpit fit: camera={plane.transform.InverseTransformPoint(CameraStateManager.i.transform.position):F3}, " +
                         $"board={plane.transform.InverseTransformPoint(board.position):F3}, text size={flight.GetComponent<Renderer>().bounds.size:F3}.");
                     cockpitLook = new Vector2(4f, -35f);
@@ -996,6 +1012,48 @@ namespace Wyvern
                 maxCockpitDrift = Mathf.Max(maxCockpitDrift, Vector3.Distance(cockpitRefPos, cockpitPos));
             }
             samples++;
+        }
+
+        private static string DisplayText(Component display) =>
+            display is TMP_Text tmp ? tmp.text : (display as TextMesh)?.text ?? string.Empty;
+
+        private IEnumerable<object> CaptureIntegratedDisplay(Aircraft plane, Transform board)
+        {
+            var radar = board.Find("tacScreen").GetComponent<MeshRenderer>();
+            var flight = board.Find(Bindings.FlightReadout).GetComponentInChildren<TMP_Text>();
+            var throttle = board.Find(Bindings.ThrottleReadout).GetComponentInChildren<TMP_Text>();
+            if (!radar.enabled || flight == null || !flight.text.Contains("km/h") || throttle == null || throttle.text != "0%")
+                throw new InvalidOperationException("The live cockpit radar or parked flight data did not bind.");
+
+            var hud = FindObjectOfType<FlightHud>();
+            var flightCanvas = hud == null ? null : (Canvas)AccessTools.Field(typeof(FlightHud), "canvas").GetValue(hud);
+            var canvases = new[] { flightCanvas, GameplayUI.i.gameplayCanvas }
+                .Where(canvas => canvas != null && canvas.enabled).Distinct().ToArray();
+            foreach (var canvas in canvases)
+                canvas.enabled = false;
+            cockpitLook = new Vector2(34f, 0f);
+            yield return new WaitForSeconds(0.5f);
+            Capture("control-board-mfd");
+            yield return new WaitForEndOfFrame();
+
+            cockpitLook = Vector2.zero;
+            CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+            chaseTarget = new Vector3(0f, 0.6f, 1f);
+            chaseCapture = new Vector3(15f, 6f, 16f);
+            yield return new WaitForSeconds(0.5f);
+            var exterior = FindNode(plane, Bindings.VisualRoot).GetComponentsInChildren<MeshRenderer>()
+                .Where(renderer => renderer.sharedMaterial != null &&
+                    renderer.sharedMaterial.name.StartsWith("mat_Wyvern_ext", StringComparison.Ordinal))
+                .ToArray();
+            if (!exterior.Any(renderer => renderer.enabled && renderer.GetComponent<MeshFilter>()?.sharedMesh != null &&
+                renderer.sharedMaterial.shader.name == "Universal Render Pipeline/Lit"))
+                throw new InvalidOperationException("The exterior airframe has no active URP Lit mesh renderer.");
+            Capture("airframe");
+            yield return new WaitForEndOfFrame();
+            yield return null;
+            foreach (var canvas in canvases)
+                canvas.enabled = true;
+            Logger.LogInfo($"Spawn presentation captured: cockpit and exterior ({exterior.Length} exterior renderers).");
         }
 
         private IEnumerable<object> CheckPresentation(Aircraft plane, Pilot pilot)

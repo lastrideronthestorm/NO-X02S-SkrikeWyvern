@@ -23,6 +23,9 @@ namespace Wyvern
         internal const string StarboardRpmLegend = "WyvernStarboardRpmLegend";
         internal const string PortRpmNeedle = "WyvernPortRpmNeedle";
         internal const string StarboardRpmNeedle = "WyvernStarboardRpmNeedle";
+        internal const string IntegratedMfd = "WyvernIntegratedMfd";
+        internal const string EngineReadout = "WyvernEngineReadout";
+        internal const string ThrottleReadout = "WyvernThrottleReadout";
         internal const string FlightReadout = "WyvernFlightReadout";
         internal const string StatusReadout = "WyvernStatusReadout";
         internal const string Ac7CockpitRoot = "WyvernAc7Cockpit";

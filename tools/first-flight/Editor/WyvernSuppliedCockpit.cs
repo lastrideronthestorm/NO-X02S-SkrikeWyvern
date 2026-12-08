@@ -90,19 +90,23 @@ public static partial class WyvernFirstFlight
             digitCount = BuildAc7CompassDigits(root, ac7Root, bin, gltf, digitsPrim, jointNames, materials.Digits);
         }
 
-        MountAdiDisk(root, ac7Root, Bindings.Ac7AdiMain, new Vector3(-0.20015f, 0.50235f, 7.38915f),
-            0.0410f, materials.Adi);
+        MountAdiDisk(root, ac7Root, Bindings.Ac7AdiMain, MfdPoint(-0.194f, 0.488f, 0.004f),
+            0.038f, materials.Adi);
         MountAdiDisk(root, ac7Root, Bindings.Ac7AdiStandby, new Vector3(0.14485f, 0.70820f, 7.33445f),
             0.0195f, materials.Adi);
 
-        MountMfdBackground(root, board, materials.ReadoutBg);
-        MountEngineReadoutBackground(root, board, materials.ReadoutBg);
-        MountSquareRadarScope(root, board);
-        MountMfdWeaponOverlays(root, ac7Root, materials);
-        MountCompactLcdReadouts(root, board, materials.ReadoutBg);
+        // The MFD now supplies its own heading and attitude framing.
+        foreach (var name in new[] { Bindings.Ac7CompassMain, Bindings.Ac7AdiRollMain })
+        {
+            var instrument = ac7Root.Find(name);
+            if (instrument != null)
+                instrument.gameObject.SetActive(false);
+        }
+        MountIntegratedMfd(root, board, materials.ReadoutBg);
+        MountAnnunciator(root, board, materials.ReadoutBg);
 
-        Debug.Log($"[Wyvern cockpit] Mounted AC7 1st-person cockpit ({staticTris} static tris, {gaugeParts} live gauges, " +
-            $"{digitCount} compass digits, dual ADIs, square tacScreen, SWP weapon overlays).");
+        Debug.Log($"[Wyvern cockpit] Mounted the four-zone MFD and AC7 cockpit ({staticTris} static tris, " +
+            $"{gaugeParts} instrument parts, {digitCount} compass digits).");
         return true;
     }
 
@@ -179,9 +183,6 @@ public static partial class WyvernFirstFlight
         public Material Cockpit;
         public Material Adi;
         public Material Digits;
-        public Material Swp1;
-        public Material Swp2;
-        public Material Swp3;
         public Material ReadoutBg;
     }
 
@@ -254,20 +255,6 @@ public static partial class WyvernFirstFlight
             TextureImporterType.Default, true, TextureImporterAlphaSource.None, 2048,
             TextureImporterCompression.CompressedHQ, false, 8);
 
-        Texture2D ImportSwp(string fileName, string assetName)
-        {
-            var bytes = LoadPngBytes(fileName, null, false);
-            if (bytes == null)
-                return null;
-            return WriteAndImportTexture(PrivateCockpitAssets + "/" + assetName, bytes,
-                TextureImporterType.Default, true, TextureImporterAlphaSource.None, 512,
-                TextureImporterCompression.CompressedHQ, true, 4);
-        }
-
-        var texSwp1 = ImportSwp("x02s_CP_MFD_SWP1_M.png", "WyvernAc7Swp1.png");
-        var texSwp2 = ImportSwp("x02s_CP_MFD_SWP2_M.png", "WyvernAc7Swp2.png");
-        var texSwp3 = ImportSwp("x02s_CP_MFD_SWP3_M.png", "WyvernAc7Swp3.png");
-
         var litShader = Shader.Find("Universal Render Pipeline/Lit")
             ?? throw new InvalidOperationException("URP Lit shader is required for the AC7 cockpit.");
 
@@ -314,7 +301,7 @@ public static partial class WyvernFirstFlight
         adiMat.SetFloat("_Cull", (int)CullMode.Back);
         adiMat = StoreAsset(adiMat, PrivateCockpitAssets + "/WyvernAc7Adi.mat");
 
-        Material CreateAdditiveUnlit(string matName, Texture2D tex, Color tint, int queueOffset)
+        Material CreateAdditiveMaterial(string matName, Texture2D tex, Color tint, int queueOffset)
         {
             var mat = new Material(litShader) { name = matName, renderQueue = (int)RenderQueue.Transparent + queueOffset };
             mat.SetTexture("_BaseMap", tex);
@@ -330,13 +317,8 @@ public static partial class WyvernFirstFlight
             return StoreAsset(mat, PrivateCockpitAssets + "/" + matName + ".mat");
         }
 
-        var digitsMat = CreateAdditiveUnlit("WyvernAc7Digits", texE != null ? texE : texD,
+        var digitsMat = CreateAdditiveMaterial("WyvernAc7Digits", texE != null ? texE : texD,
             new Color(1.8f, 1.8f, 1.8f, 1f), 5);
-        var swpColor = new Color(0.08f, 0.78f, 1.95f, 1f);
-        var swp1Mat = texSwp1 != null ? CreateAdditiveUnlit("WyvernAc7Swp1", texSwp1, swpColor, 6) : null;
-        var swp2Mat = texSwp2 != null ? CreateAdditiveUnlit("WyvernAc7Swp2", texSwp2, swpColor, 6) : null;
-        var swp3Mat = texSwp3 != null ? CreateAdditiveUnlit("WyvernAc7Swp3", texSwp3, swpColor, 6) : null;
-
         var bgMat = new Material(litShader) { name = "WyvernAc7ReadoutBg" };
         bgMat.SetColor("_BaseColor", new Color(0.012f, 0.020f, 0.018f, 1f));
         bgMat.SetFloat("_Cull", (int)CullMode.Back);
@@ -347,9 +329,6 @@ public static partial class WyvernFirstFlight
             Cockpit = cockpitMat,
             Adi = adiMat,
             Digits = digitsMat,
-            Swp1 = swp1Mat,
-            Swp2 = swp2Mat,
-            Swp3 = swp3Mat,
             ReadoutBg = bgMat,
         };
     }
@@ -872,151 +851,160 @@ public static partial class WyvernFirstFlight
         AddPresentationSurface(node, StoreAsset(mesh, $"{PrivateCockpitAssets}/{name}.asset"), adiMat);
     }
 
-    private static void MountSquareRadarScope(GameObject root, Transform board)
+    private static void MountIntegratedMfd(GameObject root, Transform board, Material background)
     {
-        var tactical = FindNode(root.GetComponentsInChildren<Transform>(true), "tacScreen");
-        const float radarHalfSize = 0.084f;
-        var radar = PanelFace("WyvernRadarScope", new[]
+        Transform Anchor(string name, float x, float y, float depth)
         {
-            new Vector2(-radarHalfSize, -radarHalfSize), new Vector2(-radarHalfSize, radarHalfSize),
-            new Vector2(radarHalfSize, radarHalfSize), new Vector2(radarHalfSize, -radarHalfSize)
-        });
-        // Preserve exact 512x512 square Radar rect from the 1024x512 stock Ifrit texture (x=32..544).
-        radar.uv = radar.uv.Select(uv => new Vector2((32f + uv.x * 512f) / 1024f, uv.y)).ToArray();
-        radar.RecalculateTangents();
+            var node = new GameObject(name) { layer = board.gameObject.layer }.transform;
+            node.SetParent(board, false);
+            node.localPosition = board.InverseTransformPoint(root.transform.TransformPoint(MfdPoint(x, y, depth)));
+            node.localRotation = Ac7PanelTilt;
+            return node;
+        }
 
+        const float centerY = 0.536f;
+        var display = Anchor(Bindings.IntegratedMfd, 0f, centerY, 0.0028f);
+        var backing = new CockpitFaces();
+        backing.Rectangle(new Rect(-0.266f, -0.106f, 0.532f, 0.212f), 0f);
+        backing.Mount(display, "WyvernMfdFace", background);
+
+        var lineMaterial = PresentationMaterial("WyvernMfdLine", new Color(0.015f, 0.044f, 0.028f),
+            new Color(0.09f, 0.25f, 0.14f));
+        var fillMaterial = PresentationMaterial("WyvernMfdFill", new Color(0.04f, 0.22f, 0.10f),
+            new Color(0.20f, 0.72f, 0.35f));
+        var lines = new CockpitFaces();
+        void Outline(Rect rect)
+        {
+            var corners = CockpitFaces.Corners(rect);
+            for (var i = 0; i < corners.Length; i++)
+                lines.Segment(corners[i], corners[(i + 1) % corners.Length], 0.00075f, -0.00065f);
+        }
+        var edges = new[] { -0.260f, -0.126f, 0.041f, 0.126f, 0.260f };
+        for (var i = 1; i < edges.Length; i++)
+        {
+            var left = edges[i - 1] + 0.0011f;
+            var right = edges[i] - 0.0011f;
+            Outline(Rect.MinMaxRect(left, -0.100f, right, 0.100f));
+            lines.Segment(new Vector2(left, 0.078f), new Vector2(right, 0.078f), 0.00065f, -0.00065f);
+        }
+
+        // Fixed reference marks stay level while the attitude disc banks.
+        var attitudeCenter = new Vector2(-0.194f, -0.049f);
+        var bezel = CockpitFaces.Round(attitudeCenter, 0.0395f, 48);
+        for (var i = 0; i < bezel.Length; i++)
+            lines.Segment(bezel[i], bezel[(i + 1) % bezel.Length], 0.00085f, -0.0023f);
+        foreach (var sign in new[] { -1f, 1f })
+        {
+            var inner = attitudeCenter + new Vector2(0.010f * sign, 0f);
+            lines.Segment(inner, attitudeCenter + new Vector2(0.027f * sign, 0f), 0.0011f, -0.0023f);
+            lines.Segment(inner, inner + new Vector2(0f, -0.004f), 0.0011f, -0.0023f);
+        }
+
+        MountMfdAircraftIcon(display, "WyvernMfdSpread", "x02s_cockpit_outline.png");
+        MountMfdAircraftIcon(display, "WyvernMfdFolded", "x02s_cockpit_folded.png");
+        lines.Segment(new Vector2(0.135f, -0.055f), new Vector2(0.251f, -0.055f), 0.00065f, -0.00065f);
+
+        void Bar(string name, Rect bounds, bool horizontal)
+        {
+            Outline(bounds);
+            var inset = new Rect(bounds.x + 0.002f, bounds.y + 0.002f,
+                bounds.width - 0.004f, bounds.height - 0.004f);
+            var fill = new CockpitFaces();
+            var pivot = horizontal ? new Vector2(inset.xMin, inset.center.y) : new Vector2(inset.center.x, inset.yMin);
+            inset.position -= pivot;
+            fill.Rectangle(inset, 0f);
+            var surface = fill.Mount(display, name, fillMaterial);
+            surface.localPosition = new Vector3(pivot.x, pivot.y, -0.001f);
+        }
+
+        Bar("LeftRpmBar", new Rect(0.052f, -0.028f, 0.013f, 0.063f), false);
+        Bar("RightRpmBar", new Rect(0.077f, -0.028f, 0.013f, 0.063f), false);
+        Bar("FuelBar", new Rect(0.102f, -0.028f, 0.013f, 0.063f), false);
+        Bar("ThrottleBar", new Rect(0.050f, -0.084f, 0.067f, 0.012f), true);
+        lines.Mount(display, "WyvernMfdRules", lineMaterial);
+
+        Anchor("MfdFlightTitle", -0.253f, 0.633f, 0.0045f);
+        Anchor("MfdRadarTitle", -0.119f, 0.633f, 0.0045f);
+        Anchor("MfdEngineTitle", 0.047f, 0.633f, 0.0045f);
+        Anchor("MfdSystemsTitle", 0.133f, 0.633f, 0.0045f);
+        Anchor("MfdFlightLabels", -0.252f, 0.605f, 0.0045f);
+        Anchor(Bindings.FlightReadout, -0.134f, 0.605f, 0.0045f);
+        Anchor("MfdStatusLabels", 0.179f, 0.592f, 0.0045f);
+        Anchor(Bindings.StatusReadout, 0.253f, 0.592f, 0.0045f);
+        Anchor("MfdSystemStore", 0.135f, 0.473f, 0.0045f);
+        Anchor(Bindings.EngineReadout, 0.0585f, 0.588f, 0.0045f);
+        Anchor("MfdRightRpm", 0.0835f, 0.588f, 0.0045f);
+        Anchor("MfdFuel", 0.1085f, 0.588f, 0.0045f);
+        Anchor("MfdThrottleLabel", 0.049f, 0.493f, 0.0045f);
+        Anchor(Bindings.ThrottleReadout, 0.117f, 0.493f, 0.0045f);
+
+        var tactical = FindNode(root.GetComponentsInChildren<Transform>(true), "tacScreen");
+        const float radarRadius = 0.078f;
+        var radar = PanelFace("WyvernRadarScope", CockpitFaces.Round(Vector2.zero, radarRadius, 64));
+        // Sample a circle in pixel space, centered on the stock sweep rather than
+        // on the full render texture, which also contains labels and a frame.
+        radar.uv = radar.uv.Select(uv => new Vector2((114f + uv.x * 348f) / 1024f,
+            (136f + uv.y * 348f) / 512f)).ToArray();
+        radar.RecalculateTangents();
         tactical.SetParent(board, false);
         tactical.localPosition = board.InverseTransformPoint(root.transform.TransformPoint(
-            MfdPoint(0.080f, 0.536f, 0.0030f)));
+            MfdPoint(-0.0425f, 0.524f, 0.0039f)));
         tactical.localRotation = Ac7PanelTilt;
         tactical.localScale = Vector3.one;
         tactical.GetComponent<MeshFilter>().sharedMesh = StoreAsset(radar, VisualAssets + "/WyvernRadarScope.asset");
     }
 
-    private static void MountMfdBackground(GameObject root, Transform board, Material material)
+    private static void MountMfdAircraftIcon(Transform display, string name, string file)
     {
-        // A single opaque display face masks the original baked imagery. All live
-        // surfaces are mounted in front of this plane and within its bounds.
-        var face = PanelFace("WyvernMfdFace", new[] {
-            new Vector2(-0.1329f, -0.1058f), new Vector2(-0.1329f, 0.1058f),
-            new Vector2(0.1329f, 0.1058f), new Vector2(0.1329f, -0.1058f) });
-        var node = new GameObject("WyvernMfdFace") { layer = board.gameObject.layer }.transform;
-        node.SetParent(board, false);
-        node.localPosition = board.InverseTransformPoint(root.transform.TransformPoint(MfdPoint(0.133f, 0.536f, 0.002f)));
-        node.localRotation = Ac7PanelTilt;
-        AddPresentationSurface(node, StoreAsset(face, PrivateCockpitAssets + "/WyvernMfdFace.asset"), material);
+        var texturePath = ModPath + "/Icons/" + file;
+        var importer = (TextureImporter)AssetImporter.GetAtPath(texturePath);
+        if (importer == null)
+            throw new FileNotFoundException("Missing cockpit outline texture", texturePath);
+        importer.alphaSource = TextureImporterAlphaSource.FromInput;
+        importer.alphaIsTransparency = false;
+        importer.mipmapEnabled = false;
+        importer.textureCompression = TextureImporterCompression.Uncompressed;
+        importer.SaveAndReimport();
+        var texture = RequireAsset<Texture2D>(texturePath);
+        var shader = Shader.Find("Universal Render Pipeline/Lit");
+        if (shader == null)
+            throw new InvalidOperationException("URP Lit is required for the cockpit icon.");
+        var material = new Material(shader) { name = name, renderQueue = (int)RenderQueue.Transparent + 4 };
+        material.SetTexture("_BaseMap", texture);
+        material.SetColor("_BaseColor", new Color(0.16f, 0.75f, 0.30f, 1f));
+        material.SetTexture("_EmissionMap", texture);
+        material.SetColor("_EmissionColor", new Color(0.12f, 0.52f, 0.20f));
+        material.EnableKeyword("_EMISSION");
+        material.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+        material.SetFloat("_Surface", 1f);
+        material.SetFloat("_Blend", 2f);
+        material.SetFloat("_SrcBlend", (int)BlendMode.One);
+        material.SetFloat("_DstBlend", (int)BlendMode.One);
+        material.SetFloat("_ZWrite", 0f);
+        material.SetFloat("_Cull", (int)CullMode.Off);
+        material.SetOverrideTag("RenderType", "Transparent");
+        material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+        material = StoreAsset(material, PrivateCockpitAssets + "/" + name + ".mat");
+        var face = PanelFace(name, CockpitFaces.Corners(new Rect(-0.032f, -0.032f, 0.064f, 0.064f)));
+        var node = new GameObject(name) { layer = display.gameObject.layer }.transform;
+        node.SetParent(display, false);
+        node.localPosition = new Vector3(0.159f, 0.006f, -0.0012f);
+        AddPresentationSurface(node, StoreAsset(face, PrivateCockpitAssets + "/" + name + ".asset"), material);
+        node.gameObject.SetActive(name != "WyvernMfdFolded");
     }
 
-    private static void MountEngineReadoutBackground(GameObject root, Transform board, Material material)
+    private static void MountAnnunciator(GameObject root, Transform board, Material material)
     {
-        var face = PanelFace("WyvernEngineReadoutFace", new[] {
-            new Vector2(-0.064f, -0.1058f), new Vector2(-0.064f, 0.1058f),
-            new Vector2(0.064f, 0.1058f), new Vector2(0.064f, -0.1058f) });
-        var node = new GameObject("WyvernEngineReadoutFace") { layer = board.gameObject.layer }.transform;
-        node.SetParent(board, false);
-        node.localPosition = board.InverseTransformPoint(root.transform.TransformPoint(MfdPoint(-0.064f, 0.536f, 0.002f)));
-        node.localRotation = Ac7PanelTilt;
-        AddPresentationSurface(node, StoreAsset(face, PrivateCockpitAssets + "/WyvernEngineReadoutFace.asset"), material);
-    }
-
-    private static void MountMfdWeaponOverlays(GameObject root, Transform ac7Root, Ac7Materials materials)
-    {
-        if (materials.Swp1 == null && materials.Swp2 == null && materials.Swp3 == null)
-            return;
-
-        var overlayRoot = new GameObject(Bindings.Ac7MfdWeaponOverlay) { layer = ac7Root.gameObject.layer }.transform;
-        overlayRoot.SetParent(ac7Root, false);
-        overlayRoot.localPosition = ac7Root.InverseTransformPoint(root.transform.TransformPoint(
-            MfdPoint(0.210f, 0.481f, 0.0040f)));
-        overlayRoot.localRotation = Ac7PanelTilt;
-        overlayRoot.localScale = Vector3.one * 0.48f;
-
-        const float halfW = 0.13288f * 0.5f;
-        const float halfH = 0.21163f * 0.5f;
-        const float uMin = 0.1381f * 4.995122f - 0.52439f;
-        const float uMax = 0.2678f * 4.995122f - 0.52439f;
-        const float vTop = 1f - (0.2563f * 4.995122f - 1.282926f);
-        const float vBottom = 1f - (0.4556f * 4.995122f - 1.282926f);
-
-        var mesh = new Mesh
-        {
-            name = Bindings.Ac7MfdWeaponOverlay,
-            vertices = new[]
-            {
-                new Vector3(-halfW, -halfH, 0f),
-                new Vector3(-halfW,  halfH, 0f),
-                new Vector3( halfW,  halfH, 0f),
-                new Vector3( halfW, -halfH, 0f),
-            },
-            uv = new[]
-            {
-                new Vector2(uMin, vBottom),
-                new Vector2(uMin, vTop),
-                new Vector2(uMax, vTop),
-                new Vector2(uMax, vBottom),
-            },
-            triangles = new[] { 0, 1, 2, 0, 2, 3 },
-        };
-        mesh.RecalculateNormals();
-        mesh.RecalculateTangents();
-        mesh.RecalculateBounds();
-        mesh = StoreAsset(mesh, PrivateCockpitAssets + "/" + Bindings.Ac7MfdWeaponOverlay + ".asset");
-
-        void AddLayer(string layerName, Material mat, bool activeByDefault)
-        {
-            if (mat == null)
-                return;
-            var node = new GameObject(layerName) { layer = overlayRoot.gameObject.layer }.transform;
-            node.SetParent(overlayRoot, false);
-            AddPresentationSurface(node, mesh, mat);
-            node.gameObject.SetActive(activeByDefault);
-        }
-
-        AddLayer(Bindings.Ac7SwpEml, materials.Swp3, true);
-        AddLayer(Bindings.Ac7SwpAam, materials.Swp1, false);
-        AddLayer(Bindings.Ac7SwpAgm, materials.Swp2, false);
-    }
-
-    private static void MountCompactLcdReadouts(GameObject root, Transform board, Material bgMat)
-    {
-        void MountSlot(string textName, Vector3 bgAircraft, Vector2 bgSize, Vector3 textAircraft)
-        {
-            var bg = PanelFace(textName + "Bg", new[]
-            {
-                new Vector2(-bgSize.x * 0.5f, -bgSize.y * 0.5f),
-                new Vector2(-bgSize.x * 0.5f,  bgSize.y * 0.5f),
-                new Vector2( bgSize.x * 0.5f,  bgSize.y * 0.5f),
-                new Vector2( bgSize.x * 0.5f, -bgSize.y * 0.5f),
-            });
-            var bgNode = new GameObject(textName + "Bg") { layer = board.gameObject.layer }.transform;
-            bgNode.SetParent(board, false);
-            bgNode.localPosition = board.InverseTransformPoint(root.transform.TransformPoint(bgAircraft));
-            bgNode.localRotation = Ac7PanelTilt;
-            AddPresentationSurface(bgNode, StoreAsset(bg, $"{PrivateCockpitAssets}/{textName}Bg.asset"), bgMat);
-
-            var anchor = new GameObject(textName) { layer = board.gameObject.layer }.transform;
-            anchor.SetParent(board, false);
-            anchor.localPosition = board.InverseTransformPoint(root.transform.TransformPoint(textAircraft));
-            anchor.localRotation = Ac7PanelTilt;
-        }
-
-        // Top-center annunciator window (HDG + caution) above the brow buttons.
-        var annBase = new Vector3(0f, 0.7739f, 7.3189f);
-        MountSlot(Bindings.CockpitAnnunciator,
-            annBase + Ac7PanelNormalToPilot * 0.0012f,
-            new Vector2(0.110f, 0.011f),
-            annBase + new Vector3(-0.050f, 0.0046f, 0f) + Ac7PanelNormalToPilot * 0.0018f);
-
-        // Three distinct columns: flight data, square radar, and systems.
-        MountSlot(Bindings.FlightReadout,
-            MfdPoint(-0.067f, 0.536f, 0.0025f),
-            new Vector2(0.115f, 0.190f),
-            MfdPoint(-0.125f, 0.620f, 0.0032f));
-
-        MountSlot(Bindings.StatusReadout,
-            MfdPoint(0.216f, 0.590f, 0.0025f),
-            new Vector2(0.096f, 0.095f),
-            MfdPoint(0.170f, 0.632f, 0.0045f));
+        var position = new Vector3(0f, 0.7739f, 7.3189f);
+        var face = PanelFace("WyvernAnnunciatorFace",
+            CockpitFaces.Corners(new Rect(-0.055f, -0.0055f, 0.110f, 0.011f)));
+        var surface = AddPresentationNode(board, "WyvernAnnunciatorFace",
+            root.transform.TransformPoint(position + Ac7PanelNormalToPilot * 0.0012f));
+        surface.localRotation = Ac7PanelTilt;
+        AddPresentationSurface(surface, StoreAsset(face, PrivateCockpitAssets + "/WyvernAnnunciatorFace.asset"), material);
+        var text = AddPresentationNode(board, Bindings.CockpitAnnunciator, root.transform.TransformPoint(
+            position + new Vector3(-0.050f, 0.0046f, 0f) + Ac7PanelNormalToPilot * 0.0018f));
+        text.localRotation = Ac7PanelTilt;
     }
 
     private static Vector3 MfdPoint(float x, float y, float frontOffsetMeters) =>

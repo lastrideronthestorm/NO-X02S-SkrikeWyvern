@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using HarmonyLib;
+using TMPro;
 using UnityEngine;
 
 namespace Wyvern
@@ -36,6 +37,7 @@ namespace Wyvern
         private readonly TextMesh flight;
         private readonly TextMesh status;
         private readonly TextMesh annunciator;
+        private readonly IntegratedReadouts integrated;
         private readonly Transform portRpmNeedle;
         private readonly Transform starboardRpmNeedle;
         private readonly Transform ac7Root;
@@ -125,10 +127,15 @@ namespace Wyvern
                     swpAam = swpRoot.Find(Bindings.Ac7SwpAam)?.gameObject;
                     swpAgm = swpRoot.Find(Bindings.Ac7SwpAgm)?.gameObject;
                 }
-                flight.characterSize = 0.0015f;
-                status.characterSize = 0.00125f;
-                flight.lineSpacing = status.lineSpacing = 1.06f;
                 annunciator = CreateReadout(board.Find(Bindings.CockpitAnnunciator), "", 0.00072f);
+                if (board.Find(Bindings.IntegratedMfd) != null)
+                    integrated = new IntegratedReadouts(board);
+                else
+                {
+                    flight.characterSize = 0.0015f;
+                    status.characterSize = 0.00125f;
+                    flight.lineSpacing = status.lineSpacing = 1.06f;
+                }
             }
             else if (portRpmNeedle != null && starboardRpmNeedle != null)
             {
@@ -193,8 +200,10 @@ namespace Wyvern
                 .Select(entry => new LiveryTarget(entry.Renderer, entry.Slot.Value))
                 .ToArray();
 
+            var hasIntegratedMfd = board.Find(Bindings.IntegratedMfd) != null;
             return new WyvernPresentation(owner, BindBurner("L"), BindBurner("R"),
-                CreateReadout(board.Find(Bindings.FlightReadout)), CreateReadout(board.Find(Bindings.StatusReadout)),
+                hasIntegratedMfd ? null : CreateReadout(board.Find(Bindings.FlightReadout)),
+                hasIntegratedMfd ? null : CreateReadout(board.Find(Bindings.StatusReadout)),
                 owner.GetComponentInChildren<NavLights>(true), Find(Bindings.Strobe)?.GetComponent<Renderer>(),
                 slimeLights, liveryTargets, board);
         }
@@ -238,8 +247,14 @@ namespace Wyvern
             {
                 var heading = Mathf.RoundToInt(Mathf.Repeat(aircraft.transform.eulerAngles.y, 360f)) % 360;
                 var altitude = Mathf.Max(0f, (float)aircraft.transform.GlobalPosition().y);
-                flight.text = $"FLIGHT\nSPD {speed:F0} km/h\nALT {altitude:F0} m\nAGL {aircraft.radarAlt:F0} m\nHDG {heading:000}\nFUEL {fuel:P0}\nTHR {aircraft.GetInputs().throttle:P0}\n\nENG RPM\nL {left.Rpm:P0}\nR {right.Rpm:P0}";
-                status.text = $"SYSTEMS\nGEAR {gearLabel}\nWING {wingLabel}\nHOOK {hookLabel}\nSEL {ShortDisplayName(selectedName)}\nQTY {selectedQty}";
+                if (integrated != null)
+                    integrated.Update(speed, altitude, aircraft.radarAlt, heading, left.Rpm, right.Rpm, fuel,
+                        aircraft.GetInputs().throttle, gearLabel, wingLabel, hookLabel, caution, selectedName, selectedQty, wingPosition);
+                else
+                {
+                    flight.text = $"FLIGHT\nSPD {speed:F0} km/h\nALT {altitude:F0} m\nAGL {aircraft.radarAlt:F0} m\nHDG {heading:000}\nFUEL {fuel:P0}\nTHR {aircraft.GetInputs().throttle:P0}\n\nENG RPM\nL {left.Rpm:P0}\nR {right.Rpm:P0}";
+                    status.text = $"SYSTEMS\nGEAR {gearLabel}\nWING {wingLabel}\nHOOK {hookLabel}\nSEL {ShortDisplayName(selectedName)}\nQTY {selectedQty}";
+                }
                 if (annunciator != null)
                 {
                     annunciator.text = $"HDG {heading:000}   {caution}";
@@ -353,8 +368,8 @@ namespace Wyvern
                     var tint = pack.TintFor(target.Slot);
                     liveryBlock.Clear();
                     if (tex != null)
-                        liveryBlock.SetTexture(BaseColorTexture, tex);
-                    liveryBlock.SetColor(BaseColorFactor, tint);
+                        liveryBlock.SetTexture(target.TextureProperty, tex);
+                    liveryBlock.SetColor(target.ColorProperty, tint);
                     target.Renderer.SetPropertyBlock(liveryBlock);
                 }
                 return;
@@ -396,11 +411,16 @@ namespace Wyvern
         {
             internal readonly Renderer Renderer;
             internal readonly WyvernMaterialSlot Slot;
+            internal readonly int TextureProperty;
+            internal readonly int ColorProperty;
 
             internal LiveryTarget(Renderer renderer, WyvernMaterialSlot slot)
             {
                 Renderer = renderer;
                 Slot = slot;
+                var urp = renderer.sharedMaterial.HasProperty("_BaseMap");
+                TextureProperty = urp ? Shader.PropertyToID("_BaseMap") : BaseColorTexture;
+                ColorProperty = urp ? Shader.PropertyToID("_BaseColor") : BaseColorFactor;
             }
         }
 
@@ -417,6 +437,104 @@ namespace Wyvern
             text.anchor = TextAnchor.UpperLeft;
             text.text = value;
             return text;
+        }
+
+        private sealed class IntegratedReadouts
+        {
+            private static TMP_FontAsset displayFont;
+            private static readonly Color LabelColor = new Color(0.52f, 0.80f, 0.58f);
+            private static readonly Color ValueColor = new Color(0.63f, 0.98f, 0.66f);
+            private static readonly Color CautionColor = new Color(1f, 0.76f, 0.36f);
+            private readonly TMP_Text flight;
+            private readonly TMP_Text status;
+            private readonly TMP_Text store;
+            private readonly TMP_Text leftRpm;
+            private readonly TMP_Text rightRpm;
+            private readonly TMP_Text fuel;
+            private readonly TMP_Text throttle;
+            private readonly Transform leftBar;
+            private readonly Transform rightBar;
+            private readonly Transform fuelBar;
+            private readonly Transform throttleBar;
+            private readonly GameObject spreadIcon;
+            private readonly GameObject foldedIcon;
+
+            internal IntegratedReadouts(Transform board)
+            {
+                if (displayFont == null)
+                    displayFont = TMP_Settings.defaultFontAsset ??
+                        Resources.FindObjectsOfTypeAll<TMP_FontAsset>().FirstOrDefault() ??
+                        TMP_FontAsset.CreateFontAsset(Resources.GetBuiltinResource<Font>("Arial.ttf"));
+
+                TMP_Text Make(string name, string value, float size, Color color,
+                    TextAlignmentOptions alignment = TextAlignmentOptions.TopLeft)
+                {
+                    var anchor = board.Find(name);
+                    var glyphs = new GameObject("DisplayText", typeof(RectTransform)) { layer = anchor.gameObject.layer };
+                    glyphs.transform.SetParent(anchor, false);
+                    var text = glyphs.AddComponent<TextMeshPro>();
+                    text.rectTransform.sizeDelta = Vector2.zero;
+                    text.font = displayFont;
+                    text.fontSize = size;
+                    text.color = color;
+                    text.alignment = alignment;
+                    text.enableWordWrapping = false;
+                    text.richText = false;
+                    text.text = value;
+                    return text;
+                }
+
+                Make("MfdFlightTitle", "FLIGHT", 0.143f, ValueColor);
+                Make("MfdRadarTitle", "TACTICAL RADAR", 0.143f, ValueColor);
+                Make("MfdEngineTitle", "RPM / FUEL", 0.130f, ValueColor);
+                Make("MfdSystemsTitle", "X-02S SYSTEMS", 0.143f, ValueColor);
+
+                flight = Make(Bindings.FlightReadout, "", 0.147f, ValueColor, TextAlignmentOptions.TopRight);
+                status = Make(Bindings.StatusReadout, "", 0.103f, ValueColor, TextAlignmentOptions.TopRight);
+                Make("MfdFlightLabels", "SPD\nALT\nAGL\nHDG", 0.147f, LabelColor);
+                Make("MfdStatusLabels", "GEAR\nWING\nHOOK", 0.103f, LabelColor);
+                store = Make("MfdSystemStore", "", 0.121f, ValueColor);
+                leftRpm = Make(Bindings.EngineReadout, "", 0.109f, ValueColor, TextAlignmentOptions.Top);
+                rightRpm = Make("MfdRightRpm", "", 0.109f, ValueColor, TextAlignmentOptions.Top);
+                fuel = Make("MfdFuel", "", 0.109f, ValueColor, TextAlignmentOptions.Top);
+                Make("MfdThrottleLabel", "THR", 0.120f, LabelColor);
+                throttle = Make(Bindings.ThrottleReadout, "", 0.120f, ValueColor, TextAlignmentOptions.TopRight);
+
+                var display = board.Find(Bindings.IntegratedMfd);
+                leftBar = display.Find("LeftRpmBar");
+                rightBar = display.Find("RightRpmBar");
+                fuelBar = display.Find("FuelBar");
+                throttleBar = display.Find("ThrottleBar");
+                spreadIcon = display.Find("WyvernMfdSpread")?.gameObject;
+                foldedIcon = display.Find("WyvernMfdFolded")?.gameObject;
+            }
+
+            internal void Update(float speed, float altitude, float agl, int heading, float leftRpm, float rightRpm,
+                float fuel, float throttle, string gear, string wing, string hook, string caution,
+                string selectedName, string quantity, float wingPosition)
+            {
+                flight.text = $"{speed:F0} km/h\n{altitude:F0} m\n{agl:F0} m\n{heading:000}\u00B0";
+                status.text = $"{gear}\n{wing}\n{hook}";
+                store.text = $"{caution}\n{ShortDisplayName(selectedName)}   x{quantity}";
+                store.color = caution == "NOMINAL" ? ValueColor : CautionColor;
+                this.leftRpm.text = $"L\n{Percent(leftRpm)}";
+                this.rightRpm.text = $"R\n{Percent(rightRpm)}";
+                this.fuel.text = $"FUEL\n{Percent(fuel)}";
+                this.throttle.text = Percent(throttle);
+                leftBar.localScale = new Vector3(1f, Mathf.Clamp01(leftRpm), 1f);
+                rightBar.localScale = new Vector3(1f, Mathf.Clamp01(rightRpm), 1f);
+                fuelBar.localScale = new Vector3(1f, Mathf.Clamp01(fuel), 1f);
+                throttleBar.localScale = new Vector3(Mathf.Clamp01(throttle), 1f, 1f);
+                if (spreadIcon != null && foldedIcon != null)
+                {
+                    var folded = wingPosition < 0.5f;
+                    spreadIcon.SetActive(!folded);
+                    foldedIcon.SetActive(folded);
+                }
+            }
+
+            private static string Percent(float ratio) => $"{Mathf.RoundToInt(ratio * 100f)}%";
+
         }
 
         private sealed class Burner

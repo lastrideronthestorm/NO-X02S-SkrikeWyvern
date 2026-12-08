@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Destination,
-    [string]$Version = '0.9.10'
+    [string]$Version = '0.9.12'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,7 +45,7 @@ try {
 {
   "id": "X-02S Strike Wyvern",
   "displayName": "X-02S Strike Wyvern",
-  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, tandem pilot and WSO cockpit visuals, deployable ventral EML railgun with custom HUD icon, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, recessed panoramic 3-zone cockpit MFD, carrier compatibility, drop-in custom PNG liveries, and drop-in WyvernMusic custom soundtrack support.",
+  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, tandem pilot and WSO cockpit visuals, deployable ventral EML railgun with custom HUD icon, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, recessed panoramic four-zone cockpit MFD, carrier compatibility, drop-in custom PNG liveries, and drop-in WyvernMusic custom soundtrack support.",
   "artifact": {
     "fileName": "WyvernFlight.dll",
     "version": "$Version",
@@ -117,8 +117,9 @@ Controls & Features
 - Cockpit & Visual FX:
     * Detailed AC7-style front cockpit (angled brow annunciators, dual live
       ADI pitch/bank displays, compass rings, analog gauge faces with needles
-      hidden pending calibration, tactical radar, weapon bay diagram, side consoles)
-      paired with tandem Pilot + WSO rear cockpit visuals.
+      hidden pending calibration, and side consoles). The panoramic MFD shows
+      flight data, tactical radar, engine and fuel levels, and aircraft systems.
+      The rear cockpit retains the tandem Pilot + WSO visuals.
     * Twin independent ERG-1000 animated nozzles & segmented amber-orange
       afterburner rings, arresting hook, nav/landing/strobe lights, and 5
       formation slime-light strips tied to Nav Lights.
