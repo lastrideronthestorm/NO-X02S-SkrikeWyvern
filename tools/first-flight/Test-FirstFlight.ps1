@@ -145,7 +145,9 @@ try {
             elseif ($env:X02S_PROBE_WEAPONS) { 'Weapons verified:' }
             elseif ($env:X02S_PROBE_DAMAGE_AND_LIVERY) { 'Damage and livery verified:' }
             elseif ($env:X02S_PROBE_AIRBORNE_LOADOUT) { 'Airborne loadout verified:' }
+            elseif ($env:X02S_PROBE_SPAWN_ONLY -and $env:X02S_PROBE_PRESENTATION) { 'Spawn presentation captured:' }
             elseif ($env:X02S_PROBE_PRESENTATION) { 'Presentation verified:' }
+            elseif ($env:X02S_PROBE_ROLL) { 'Neutral roll probe completed:' }
             elseif ($env:X02S_PROBE_SPAWN_ONLY) { 'Spawn state:' }
             else { 'Respawn verified:' }
         if ($client.ExitCode -ne 0 -or !(Select-String -LiteralPath $clientLog -SimpleMatch $result -Quiet)) {

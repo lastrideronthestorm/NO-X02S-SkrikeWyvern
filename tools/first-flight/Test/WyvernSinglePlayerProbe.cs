@@ -29,6 +29,7 @@ namespace Wyvern
         private static LandingGear[] wheels;
         private static Turbojet[] engines;
         private static Collider[] spawnColliders;
+        private static Rigidbody[] spawnBodies;
         private static int contactsRemaining;
         private static Vector2 cockpitLook;
         private static Vector3 chaseCapture;
@@ -114,9 +115,24 @@ namespace Wyvern
             }
 
             var mission = MissionSaveLoad.LoadDefault();
+            var matchedRoll = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_ROLL"));
+            if (matchedRoll)
+            {
+                // Fix the environment for both aircraft, including time progression and wind randomness.
+                mission.environment.timeOfDay = 12f;
+                mission.environment.timeFactor = 0f;
+                mission.environment.weatherIntensity = 0f;
+                mission.environment.windSpeed = 0f;
+                mission.environment.windTurbulence = 0f;
+                mission.environment.windHeading = 0f;
+                mission.environment.windRandomHeading = 0f;
+                Logger.LogInfo("Roll environment: noon, fixed time, clear weather, zero wind and turbulence.");
+            }
             var timeOfDay = Environment.GetEnvironmentVariable("X02S_PROBE_TIME_OF_DAY");
             if (!string.IsNullOrEmpty(timeOfDay))
             {
+                if (matchedRoll)
+                    throw new InvalidOperationException("Roll probe fixes time of day; unset X02S_PROBE_TIME_OF_DAY.");
                 if (!float.TryParse(timeOfDay, NumberStyles.Float, CultureInfo.InvariantCulture, out var hour) ||
                     !(hour >= 0f && hour < 24f))
                     throw new InvalidOperationException("Set X02S_PROBE_TIME_OF_DAY to an hour from 0 to 24.");
@@ -135,7 +151,7 @@ namespace Wyvern
             }
 
             var baseName = Environment.GetEnvironmentVariable("X02S_PROBE_BASE");
-            if (string.IsNullOrEmpty(baseName) && aircraftId == Bindings.AircraftId)
+            if (string.IsNullOrEmpty(baseName) && (aircraftId == Bindings.AircraftId || matchedRoll))
                 baseName = "airstrip_city2";
             var hangarName = Environment.GetEnvironmentVariable("X02S_PROBE_HANGAR");
             if (!string.IsNullOrEmpty(hangarName))
@@ -315,10 +331,11 @@ namespace Wyvern
             var weaponsOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_WEAPONS"));
             var damageAndLivery = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_DAMAGE_AND_LIVERY"));
             var airborneLoadout = Environment.GetEnvironmentVariable("X02S_PROBE_AIRBORNE_LOADOUT");
+            var rollProbe = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_ROLL"));
             var checkPresentation = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_PRESENTATION"));
             if (!string.IsNullOrEmpty(airborneLoadout) && airborneLoadout != "EML" && airborneLoadout != "stock" && airborneLoadout != "gun")
                 throw new InvalidOperationException("Choose EML, stock, or gun for the airborne loadout.");
-            var spawnLoadout = airborneLoadout == "stock" ? BuildWeaponsLoadout(definition, stockBays: true) :
+            var spawnLoadout = rollProbe ? BuildEmptyLoadout(definition) : airborneLoadout == "stock" ? BuildWeaponsLoadout(definition, stockBays: true) :
                 weaponsOnly ? BuildWeaponsLoadout(definition, externalPylons: true) :
                 airborneLoadout == "EML" || airborneLoadout == "gun" ? BuildWeaponsLoadout(definition) : null;
             if (player.Aircraft != null)
@@ -416,6 +433,15 @@ namespace Wyvern
                                 throw new InvalidOperationException($"The AC7 front cockpit disabled the preserved rear surface {name}.");
                         }
                         Logger.LogInfo("AC7 1st-person front cockpit and preserved rear WSO surfaces verified active.");
+                        var needles = new[] { Bindings.Ac7SpeedNeedle, Bindings.Ac7Alt100Needle, Bindings.Ac7Alt1000Needle, Bindings.Ac7AoaNeedle, Bindings.Ac7VsiNeedle }
+                            .Concat(Enumerable.Range(1, 10).Select(i => $"{Bindings.Ac7TachPrefix}{i:00}"));
+                        foreach (var name in needles)
+                        {
+                            var needle = ac7.Find(name);
+                            if (needle == null || needle.gameObject.activeSelf)
+                                throw new InvalidOperationException($"Uncalibrated needle missing or visible: {name}.");
+                        }
+                        Logger.LogInfo("Uncalibrated analog needles verified hidden; digital readouts remain live.");
                     }
                     else if (cockpitMesh.Find("WyvernPortConsole") != null)
                     {
@@ -436,6 +462,10 @@ namespace Wyvern
                     var tacRenderer = board.Find("tacScreen")?.GetComponent<Renderer>();
                     if (tacRenderer == null || !tacRenderer.enabled)
                         throw new InvalidOperationException("Cockpit tacScreen renderer was missing or disabled in cockpit view.");
+                    var radarMaterial = tacRenderer.sharedMaterial;
+                    var radarBlock = new MaterialPropertyBlock();
+                    tacRenderer.GetPropertyBlock(radarBlock);
+                    Logger.LogInfo($"Radar material={radarMaterial?.name}, shader={radarMaterial?.shader?.name}, mainTexture={radarMaterial?.mainTexture?.name}, textureType={radarMaterial?.mainTexture?.GetType().Name}, emissionOverride={radarBlock.GetColor(Shader.PropertyToID("_EmissionColor"))}.");
                     if (board.Find(Bindings.CockpitLegend) != null || board.Find(Bindings.Ac7CockpitRoot) != null)
                     {
                         var radar = tacRenderer.GetComponent<MeshFilter>().sharedMesh;
@@ -453,6 +483,7 @@ namespace Wyvern
                     var status = board.Find(Bindings.StatusReadout).GetComponent<TextMesh>();
                     if (flight == null || !flight.text.Contains("RPM") || status == null || !status.text.Contains("DOWN"))
                         throw new InvalidOperationException("The live cockpit readouts were missing or did not show gear down.");
+                    Logger.LogInfo($"Cockpit parked telemetry: speed={plane.speed:F2} m/s, altitude={plane.transform.GlobalPosition().y:F1} m, agl={plane.radarAlt:F1} m, throttle={plane.GetInputs().throttle:F2}, fuel={plane.GetFuelLevel():F3}; flight=[{flight.text.Replace('\n', '|')}], status=[{status.text.Replace('\n', '|')}].");
                     Logger.LogInfo($"Cockpit fit: camera={plane.transform.InverseTransformPoint(CameraStateManager.i.transform.position):F3}, " +
                         $"board={plane.transform.InverseTransformPoint(board.position):F3}, text size={flight.GetComponent<Renderer>().bounds.size:F3}.");
                     cockpitLook = new Vector2(4f, -35f);
@@ -521,12 +552,29 @@ namespace Wyvern
             {
                 yield return new WaitForEndOfFrame();
                 yield return null;
+                if (checkPresentation)
+                    Logger.LogInfo("Spawn presentation captured: cockpit, control board and exterior views.");
                 yield break;
             }
             if (wheels.Length != 3 || wheels.Any(wheel => wheel == null || !wheel.WeightOnWheel(0.02f)))
                 throw new InvalidOperationException("The three wheels did not settle on the surface.");
             if (engines.Length == 0 || engines.Any(engine => engine == null || engine.engineFire || engine.damageFactor < 0.99f))
                 throw new InvalidOperationException("The engines did not survive the spawn intact.");
+            var initialHealth = plane.partLookup.Where(part => part != null).ToDictionary(part => part, part => part.hitPoints);
+            if (rollProbe)
+            {
+                // Game 0.34.6 UnitPart.Awake sets hitPoints to 100 for every part.
+                if (initialHealth.Count == 0)
+                    throw new InvalidOperationException("Roll probe invalid: no airframe parts registered.");
+                var detached = AccessTools.Field(typeof(UnitPart), "detachedFromUnit");
+                var fragmented = AccessTools.Field(typeof(UnitPart), "fragmented");
+                foreach (var pair in initialHealth)
+                {
+                    if (pair.Value < 99.999f || (bool)detached.GetValue(pair.Key) || (bool)fragmented.GetValue(pair.Key))
+                        throw new InvalidOperationException($"Roll probe invalid: damaged or detached part {pair.Key.name}, health={pair.Value:F3}.");
+                }
+                Logger.LogInfo($"Roll airframe health is full: {initialHealth.Count} registered parts at 100 HP and attached.");
+            }
             if (weaponsOnly)
             {
                 foreach (var step in CheckWeaponsAndRailgun(plane))
@@ -570,9 +618,31 @@ namespace Wyvern
             if (testCosmetics)
                 CheckCosmeticRejection(plane, "rolling on the ground");
 
+            var pilot = plane.pilots[0];
+            if (rollProbe)
+            {
+                // The matched experiment starts airborne; AI routing is irrelevant to it
+                // and an empty-loadout AI may stop and leave before reaching a runway.
+                pilot.SwitchState(pilot.playerState);
+                driven = plane;
+                throttle = 1f;
+                foreach (var step in ResetRollPose(plane, 180f))
+                    yield return step;
+                plane.SetGear(false);
+                Logger.LogInfo("Roll setup: verified airborne reset; retracting gear and stabilizing engines before phase resets.");
+                foreach (var step in WaitForFlight(plane, pilot, "Roll setup gear retraction", 20f,
+                    () => plane.gearState == LandingGear.GearState.LockedRetracted && !OnWheels(wheels)))
+                    yield return step;
+                yield return new WaitForSeconds(5f);
+                if (initialHealth.Any(e => e.Key == null || e.Key.hitPoints < e.Value - 0.001f))
+                    throw new InvalidOperationException("Roll probe invalid: airframe health changed during airborne setup.");
+                foreach (var step in MeasureNeutralRoll(plane, pilot))
+                    yield return step;
+                yield break;
+            }
+
             // Use the stock taxi/routing and flight controllers on the same local aircraft.
             driven = null;
-            var pilot = plane.pilots[0];
             AccessTools.DeclaredMethod(typeof(Pilot), "SetStartingAiState").Invoke(pilot, null);
             CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
             foreach (var step in WaitForFlight(plane, pilot, "Takeoff", 150f,
@@ -859,6 +929,17 @@ namespace Wyvern
             return mount.jsonKey;
         }
 
+        private Loadout BuildEmptyLoadout(AircraftDefinition definition)
+        {
+            var manager = definition.unitPrefab.GetComponentInChildren<WeaponManager>(true)
+                ?? throw new InvalidOperationException("Roll loadout requires a weapon manager.");
+            var loadout = new Loadout();
+            foreach (var set in manager.hardpointSets)
+                loadout.weapons.Add(null);
+            Logger.LogInfo($"Roll loadout: explicitly cleared {loadout.weapons.Count} hardpoint sets.");
+            return loadout;
+        }
+
         private static Loadout BuildWeaponsLoadout(AircraftDefinition definition, bool stockBays = false, bool externalPylons = false)
         {
             var manager = definition.unitPrefab.GetComponentInChildren<WeaponManager>(true);
@@ -958,6 +1039,8 @@ namespace Wyvern
                 yield return null;
             }
             Capture("both-afterburners");
+            var board = FindNode(plane, Bindings.CockpitBoard);
+            Logger.LogInfo($"Cockpit full-throttle telemetry: speed={plane.speed:F2} m/s, altitude={plane.transform.GlobalPosition().y:F1} m, agl={plane.radarAlt:F1} m, throttle={plane.GetInputs().throttle:F2}, fuel={plane.GetFuelLevel():F3}; flight=[{board.Find(Bindings.FlightReadout).GetComponent<TextMesh>().text.Replace('\n', '|')}].");
             yield return new WaitForEndOfFrame();
             chaseCapture = new Vector3(5.2f, 1.5f, -18f);
             SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
@@ -1015,6 +1098,201 @@ namespace Wyvern
             chaseTarget = Vector3.zero;
             yield return null;
             Logger.LogInfo($"Presentation verified: live control board, dry power, two burners, independent engine shutdown, throttle cut, tandem pilots, and airborne ejection near {seat}.");
+        }
+
+        // Stock initialization reparents bodies; collect the original hierarchy,
+        // live ownership references and the active joint graph before moving it.
+        private IEnumerable<object> ResetRollPose(Aircraft plane, float speed)
+        {
+            var target = new GlobalPosition(0f, 3000f, 0f).ToLocalPosition();
+            var velocity = Vector3.forward * speed;
+            if (plane.rb == null || !plane.LocalSim || initialized != plane)
+                throw new InvalidOperationException("Roll reset requires the captured locally simulated aircraft.");
+            var partField = AccessTools.Field(typeof(Pilot), "unitPart");
+            var previousVelocity = AccessTools.Field(typeof(Pilot), "velocityPrev");
+            if (partField == null || previousVelocity == null)
+                throw new InvalidOperationException("Roll setup cannot synchronize pilot velocity history.");
+            var parts = plane.partLookup.Where(part => part != null).ToArray();
+            var pilotParts = plane.pilots.Where(p => p != null).Select(p => partField.GetValue(p) as UnitPart).ToArray();
+            if (pilotParts.Length != plane.pilots.Length || pilotParts.Any(p => p == null || p.rb == null))
+                throw new InvalidOperationException("Roll setup cannot locate every pilot part rigidbody.");
+            var bodies = new HashSet<Rigidbody>();
+            void Add(Rigidbody body) { if (body != null) bodies.Add(body); }
+            Add(plane.rb);
+            foreach (var body in spawnBodies) Add(body);
+            foreach (var body in plane.GetComponentsInChildren<Rigidbody>(true)) Add(body);
+            foreach (var part in parts.Concat(pilotParts))
+            {
+                Add(part.rb);
+                foreach (var body in part.GetComponentsInChildren<Rigidbody>(true)) Add(body);
+            }
+            foreach (var component in wheels.Cast<Component>().Concat(engines.Cast<Component>()).Where(c => c != null))
+            {
+                Add(component.GetComponentInParent<Rigidbody>());
+                foreach (var body in component.GetComponentsInChildren<Rigidbody>(true)) Add(body);
+            }
+            foreach (var collider in spawnColliders.Where(c => c != null)) Add(collider.attachedRigidbody);
+            var seeded = bodies.Count;
+            var foreignBodies = new HashSet<Rigidbody>(FindObjectsOfType<Aircraft>()
+                .Where(other => other != null && other != plane && other.partLookup != null)
+                .SelectMany(other => other.partLookup.Where(part => part != null && part.rb != null).Select(part => part.rb)));
+            var joints = FindObjectsOfType<Joint>().Where(joint => joint != null).ToArray();
+            bool changed;
+            do
+            {
+                changed = false;
+                foreach (var joint in joints)
+                {
+                    var owner = joint.GetComponent<Rigidbody>();
+                    var connected = joint.connectedBody;
+                    if (!bodies.Contains(owner) && (connected == null || !bodies.Contains(connected))) continue;
+                    if (owner == null || connected == null)
+                        throw new InvalidOperationException($"Roll reset found world-anchored joint {joint.name}; refusing an incomplete move.");
+                    if (foreignBodies.Contains(owner) || foreignBodies.Contains(connected))
+                        throw new InvalidOperationException($"Roll reset found joint {joint.name} connected to another aircraft.");
+                    changed |= bodies.Add(owner);
+                    changed |= bodies.Add(connected);
+                }
+            } while (changed);
+            if (bodies.Overlaps(foreignBodies))
+                throw new InvalidOperationException("Roll reset ownership overlaps another aircraft.");
+            var connectedJoints = joints.Where(j => bodies.Contains(j.GetComponent<Rigidbody>()) ||
+                (j.connectedBody != null && bodies.Contains(j.connectedBody))).ToArray();
+            if (plane.rb.transform != plane.transform)
+                throw new InvalidOperationException("Roll reset requires the aircraft root rigidbody on the aircraft transform.");
+            // Physics poses are authoritative after free flight; interpolated transforms may lag.
+            // Capture every target before touching any parent in the transform hierarchy.
+            var origin = plane.rb.position;
+            var delta = Quaternion.Inverse(plane.rb.rotation);
+            var poses = bodies.ToDictionary(body => body, body =>
+                (position: target + delta * (body.position - origin), rotation: delta * body.rotation));
+            int Depth(Transform node) { var depth = 0; while (node.parent != null) { depth++; node = node.parent; } return depth; }
+            // Transform writes propagate through descendants. Apply their captured world
+            // poses afterwards, then sync once; mixing Rigidbody setters with a pending
+            // transform sync can overwrite physics poses with propagated transform poses.
+            foreach (var body in bodies.OrderBy(body => Depth(body.transform)))
+                body.transform.SetPositionAndRotation(poses[body].position, poses[body].rotation);
+            Physics.SyncTransforms();
+            foreach (var body in bodies.Where(body => !body.isKinematic))
+            {
+                body.velocity = velocity;
+                body.angularVelocity = Vector3.zero;
+            }
+            foreach (var pilot in plane.pilots)
+                previousVelocity.SetValue(pilot, ((UnitPart)partField.GetValue(pilot)).rb.velocity);
+            var maxPositionError = bodies.Max(body => Vector3.Distance(body.position, poses[body].position));
+            var maxRotationError = bodies.Max(body => Quaternion.Angle(body.rotation, poses[body].rotation));
+            var maxVelocityError = bodies.Where(body => !body.isKinematic)
+                .Select(body => (body.velocity - velocity).magnitude).DefaultIfEmpty(0f).Max();
+            var global = plane.transform.GlobalPosition();
+            var error = (plane.transform.position - target).magnitude;
+            if (Mathf.Abs(global.x) > 0.1f || Mathf.Abs(global.y - 3000f) > 0.1f || Mathf.Abs(global.z) > 0.1f ||
+                error > 0.1f || maxPositionError > 0.1f || maxRotationError > 0.1f || maxVelocityError > 0.1f ||
+                Quaternion.Angle(plane.transform.rotation, Quaternion.identity) > 0.1f)
+            {
+                var details = bodies.OrderByDescending(body => Vector3.Distance(body.position, poses[body].position))
+                    .Select(body => $"{body.name}#{body.GetInstanceID()} parent={body.transform.parent?.name ?? "<none>"} expected={poses[body].position.ToString("F4")} actual={body.position.ToString("F4")} transform={body.transform.position.ToString("F4")} positionError={Vector3.Distance(body.position, poses[body].position):F4} rotationError={Quaternion.Angle(body.rotation, poses[body].rotation):F4}");
+                Logger.LogError("Roll reset body diagnostics: " + string.Join("; ", details));
+                throw new InvalidOperationException($"Roll reset did not synchronize assembly: global={global}, rootError={error:F3}, maxPositionError={maxPositionError:F3}, maxRotationError={maxRotationError:F3}, maxVelocityError={maxVelocityError:F3}; see body diagnostics.");
+            }
+            Logger.LogInfo($"Roll reset immediate: global={global}, local={plane.transform.position}, body={plane.rb.position}, velocity={plane.rb.velocity}, bodies={bodies.Count}, seeded={seeded}, jointAdded={bodies.Count - seeded}, joints={connectedJoints.Length}, parts={parts.Length}, pilotParts={pilotParts.Length}, dynamic={bodies.Count(body => !body.isKinematic)}, foreignOverlap=0, maxPositionError={maxPositionError:F4}, maxRotationError={maxRotationError:F4}, maxVelocityError={maxVelocityError:F4}.");
+            Logger.LogInfo("Roll assembly bodies: " + string.Join(", ", bodies.Select(body => body.name + "#" + body.GetInstanceID() + (body.isKinematic ? ":kinematic" : ":dynamic"))));
+            yield return new WaitForFixedUpdate();
+            yield return null;
+            global = plane.transform.GlobalPosition();
+            var displacement = plane.transform.position - new GlobalPosition(0f, 3000f, 0f).ToLocalPosition();
+            if (Mathf.Abs(displacement.x) > 30f || Mathf.Abs(displacement.y) > 30f ||
+                displacement.z < 0.1f || displacement.z > 60f || plane.rb.velocity.magnitude < speed - 30f ||
+                plane.rb.velocity.magnitude > speed + 30f || plane.pilots.Any(p => p == null || p.dead))
+                throw new InvalidOperationException($"Roll reset did not survive physics: global={global}, displacement={displacement}, velocity={plane.rb.velocity}, speed={plane.speed:F1}.");
+            Logger.LogInfo($"Roll reset after physics verified: global={global}, displacement={displacement}, bodyVelocity={plane.rb.velocity}, speed={plane.speed:F1}.");
+        }
+
+        private IEnumerable<object> MeasureNeutralRoll(Aircraft plane, Pilot pilot)
+        {
+            // Repeatable, deliberately reset initial conditions; samples after release are free flight.
+            pilot.SwitchState(pilot.playerState);
+            driven = plane;
+            brake = 0f;
+            throttle = 1f;
+            var thrust = AccessTools.Field(typeof(Turbojet), "thrustRatio");
+            var drag = AccessTools.Field(typeof(AeroPart), "dragArea");
+            var wings = plane.GetComponentsInChildren<AeroPart>(true)
+                .Where(p => p.name == "wing1_L" || p.name == "wing1_R").ToArray();
+            var tips = plane.GetComponentsInChildren<Transform>(true)
+                .Where(t => t.name == "PortWingtip_41" || t.name == "StarWingtip_74").ToArray();
+            if (engines.Length != 2 || engines.Any(e => e == null || e.engineFire || e.damageFactor < 0.99f))
+                throw new InvalidOperationException("Roll probe invalid: engine damage.");
+            var motion = aircraftId == Bindings.AircraftId ? plane.GetComponent("WyvernMotion") : null;
+            if (aircraftId == Bindings.AircraftId && motion == null)
+                throw new InvalidOperationException("Roll probe invalid: WyvernMotion missing.");
+            var track = motion == null ? null : AccessTools.Field(motion.GetType(), "wingtips").GetValue(motion);
+            if (motion != null && track == null)
+                throw new InvalidOperationException("Roll probe invalid: wingtip track missing.");
+            var positionProperty = track == null ? null : AccessTools.Property(track.GetType(), "Position");
+            float FoldPosition() => (float)positionProperty.GetValue(track);
+            Logger.LogInfo("Roll probe stations: " + string.Join(", ", plane.weaponStations
+                .Select(s => s == null ? "<null>" : $"#{s.Number}:{s.WeaponInfo?.shortName ?? "<none>"}:gun={s.WeaponInfo?.gun}:ammo={s.Ammo}:weapons={string.Join("|", s.Weapons.Where(w => w != null).Select(w => w.name))}")));
+            var stores = plane.weaponStations.Where(s => s != null && s.WeaponInfo != null && !s.WeaponInfo.gun &&
+                (s.Ammo > 0 || s.Weapons.Any(w => w != null))).ToArray();
+            if (stores.Length != 0)
+                throw new InvalidOperationException("Roll probe requires an empty external loadout; non-gun ammunition or instantiated stores found.");
+            var phases = new[] { "before-fold", "fold", "after-fold" };
+            var speeds = new[] { 180f, 230f, 180f };
+            for (var phase = 0; phase < phases.Length; phase++)
+            {
+                if (engines.Any(e => e == null || e.engineFire || e.damageFactor < 0.99f) ||
+                    Mathf.Abs(engines[0].GetRPMRatio() - engines[1].GetRPMRatio()) > 0.03f ||
+                    Mathf.Abs((float)thrust.GetValue(engines[0]) - (float)thrust.GetValue(engines[1])) > 0.03f)
+                    throw new InvalidOperationException($"Roll probe invalid before {phases[phase]}: engines are damaged or unequal.");
+                if (track != null && (phase == 1 ? FoldPosition() < 0.99f : phase == 2 && FoldPosition() > 0.01f))
+                    throw new InvalidOperationException($"Roll probe invalid before {phases[phase]}: preceding wingtip endpoint was not reached (position={FoldPosition():F3}).");
+                // Reset the aircraft root to the same global point even after floating-origin shifts.
+                foreach (var step in ResetRollPose(plane, speeds[phase]))
+                    yield return step;
+                Logger.LogInfo($"Roll phase {phases[phase]} reset verified; throttle=1 neutral controls.");
+                var until = Time.time + 10f;
+                var nextSample = 0f;
+                var sawTransit = false;
+                var reachedEndpoint = track == null;
+                while (Time.time < until && plane != null && plane.rb != null)
+                {
+                if (pilot == null || pilot.dead || plane.pilots.Any(p => p == null || p.dead))
+                    throw new InvalidOperationException($"Roll probe invalid: pilot missing or dead during {phases[phase]}.");
+                if (track != null)
+                {
+                    var position = FoldPosition();
+                    sawTransit |= position > 0.01f && position < 0.99f;
+                    reachedEndpoint |= phase == 1 ? position <= 0.01f : position >= 0.99f;
+                }
+                if (Time.time < nextSample) { yield return null; continue; }
+                nextSample = Time.time + 1f;
+                var bank = Mathf.Atan2(-plane.transform.right.y, plane.transform.up.y) * Mathf.Rad2Deg;
+                var rates = plane.transform.InverseTransformDirection(plane.rb.angularVelocity) * Mathf.Rad2Deg;
+                var input = plane.GetInputs();
+                var engineState = string.Join(",", engines.Where(e => e != null).Select(e =>
+                    e.name + ":rpm=" + e.GetRPMRatio().ToString("F3") + ":thrust=" +
+                    ((float)thrust.GetValue(e)).ToString("F3") + ":health=" + e.damageFactor.ToString("F3")));
+                var wingState = string.Join(",", wings.Where(w => w != null).Select(w =>
+                    w.name + ":drag=" + ((float)drag.GetValue(w)).ToString("F4")));
+                var tipState = string.Join(",", tips.Where(t => t != null).Select(t => t.name + ":rot=" + t.localRotation.eulerAngles.ToString("F1")));
+                Logger.LogInfo($"Roll sample phase={phases[phase]} t={Time.time:F2} speed={plane.speed:F2} globalY={plane.transform.GlobalPosition().y:F1} agl={plane.radarAlt:F1} " +
+                    $"heading={plane.transform.eulerAngles.y:F2} bank={bank:F2} ratesLocalDeg={rates:F2} input={input.pitch:F3}/{input.roll:F3}/{input.yaw:F3} " +
+                    $"mass={plane.rb.mass:F1} com={plane.rb.centerOfMass:F3} engines=[{engineState}] wings=[{wingState}] tips=[{tipState}]");
+                DismissPause();
+                yield return null;
+                }
+                if (track != null && (!reachedEndpoint || (phase > 0 && !sawTransit)))
+                    throw new InvalidOperationException($"Roll probe invalid: {phases[phase]} wingtip transition incomplete (transit={sawTransit}, endpoint={reachedEndpoint}, position={FoldPosition():F3}).");
+                if (track != null && (phase == 1 ? FoldPosition() > 0.01f : FoldPosition() < 0.99f))
+                    throw new InvalidOperationException($"Roll probe invalid: {phases[phase]} did not retain its wingtip endpoint (position={FoldPosition():F3}).");
+                if (plane.partLookup.Where(part => part != null).Any(part => part.hitPoints < 99.999f) ||
+                    engines.Any(e => e == null || e.engineFire || e.damageFactor < 0.99f))
+                    throw new InvalidOperationException($"Roll probe invalid: airframe or engine damaged during {phases[phase]}.");
+                if (track != null)
+                    Logger.LogInfo($"Roll phase {phases[phase]} wingtip verified: transit={sawTransit}, endpoint={reachedEndpoint}, position={FoldPosition():F3}.");
+            }
+            Logger.LogInfo("Neutral roll probe completed: inspect samples and prerequisites; no automatic pass threshold.");
         }
 
         private IEnumerable<object> CheckAirborneLoadout(Aircraft plane, Pilot pilot, string mode)
@@ -1787,7 +2065,7 @@ namespace Wyvern
             while (!passed())
             {
                 if (plane == null || pilot == null || pilot.dead || wheels.Any(wheel => wheel == null))
-                    throw new InvalidOperationException($"{phase} interrupted by loss of the aircraft, pilot, or gear.");
+                    throw new InvalidOperationException($"{phase} interrupted: aircraftMissing={plane == null}, pilotMissing={pilot == null}, pilotDead={(pilot != null && pilot.dead)}, missingWheels={wheels.Count(wheel => wheel == null)}.");
                 CheckDeadline(deadline, $"{phase} timed out in state {pilot.GetCurrentState()}.");
                 if (Time.realtimeSinceStartup >= next)
                 {
@@ -1851,6 +2129,7 @@ namespace Wyvern
             wheels = __instance.GetComponentsInChildren<LandingGear>(true);
             engines = __instance.GetComponentsInChildren<Turbojet>(true);
             spawnColliders = __instance.GetComponentsInChildren<Collider>(true);
+            spawnBodies = __instance.GetComponentsInChildren<Rigidbody>(true);
         }
 
         private static void TraceSpawn(Player player, Hangar spawningHangar, Aircraft __result)

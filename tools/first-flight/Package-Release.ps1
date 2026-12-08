@@ -116,8 +116,8 @@ Controls & Features
       (See WyvernMusic\README.txt for playlist, .ogg/.wav, F9 mute, and config.)
 - Cockpit & Visual FX:
     * Detailed AC7-style front cockpit (angled brow annunciators, dual live
-      ADI pitch/bank displays, compass rings, airspeed/altimeter/AoA/VSI/RPM
-      gauges, square stock tactical radar, weapon bay diagram, side consoles)
+      ADI pitch/bank displays, compass rings, analog gauge faces with needles
+      hidden pending calibration, tactical radar, weapon bay diagram, side consoles)
       paired with tandem Pilot + WSO rear cockpit visuals.
     * Twin independent ERG-1000 animated nozzles & segmented amber-orange
       afterburner rings, arresting hook, nav/landing/strobe lights, and 5

@@ -95,6 +95,8 @@ public static partial class WyvernFirstFlight
         MountAdiDisk(root, ac7Root, Bindings.Ac7AdiStandby, new Vector3(0.14485f, 0.70820f, 7.33445f),
             0.0195f, materials.Adi);
 
+        MountMfdBackground(root, board, materials.ReadoutBg);
+        MountEngineReadoutBackground(root, board, materials.ReadoutBg);
         MountSquareRadarScope(root, board);
         MountMfdWeaponOverlays(root, ac7Root, materials);
         MountCompactLcdReadouts(root, board, materials.ReadoutBg);
@@ -213,7 +215,10 @@ public static partial class WyvernFirstFlight
             return null;
         }
 
-        var rawD = LoadPngBytes("x02s_CP_D.png", "x02s_CP_D", true);
+        // This atlas strip contains fixed Mach, pressure and altitude figures,
+        // not gauge markings. Remove it before deriving both base and emission
+        // textures so those sample values cannot masquerade as live data.
+        var rawD = MaskBakedFlightFigures(LoadPngBytes("x02s_CP_D.png", "x02s_CP_D", true));
         var texD = WriteAndImportTexture(PrivateCockpitAssets + "/WyvernAc7Cockpit_D.png", rawD,
             TextureImporterType.Default, true, TextureImporterAlphaSource.None, 4096,
             TextureImporterCompression.CompressedHQ, true, 8);
@@ -265,8 +270,6 @@ public static partial class WyvernFirstFlight
 
         var litShader = Shader.Find("Universal Render Pipeline/Lit")
             ?? throw new InvalidOperationException("URP Lit shader is required for the AC7 cockpit.");
-        var unlitShader = Shader.Find("Universal Render Pipeline/Unlit")
-            ?? throw new InvalidOperationException("URP Unlit shader is required for AC7 cockpit displays.");
 
         var cockpitMat = new Material(litShader) { name = "WyvernAc7Cockpit" };
         cockpitMat.SetTexture("_BaseMap", texD);
@@ -298,15 +301,22 @@ public static partial class WyvernFirstFlight
         }
         cockpitMat = StoreAsset(cockpitMat, PrivateCockpitAssets + "/WyvernAc7Cockpit.mat");
 
-        var adiMat = new Material(unlitShader) { name = "WyvernAc7Adi" };
+        // The game successfully renders URP Lit from this bundle; the Unlit
+        // shader appeared magenta in the clean-project acceptance build.
+        var adiMat = new Material(litShader) { name = "WyvernAc7Adi" };
         adiMat.SetTexture("_BaseMap", texAdi);
         adiMat.SetColor("_BaseColor", new Color(1.15f, 1.15f, 1.15f, 1f));
+        // Keep the display legible when cockpit lighting falls at dusk.
+        adiMat.SetTexture("_EmissionMap", texAdi);
+        adiMat.SetColor("_EmissionColor", new Color(0.45f, 0.45f, 0.45f, 1f));
+        adiMat.EnableKeyword("_EMISSION");
+        adiMat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
         adiMat.SetFloat("_Cull", (int)CullMode.Back);
         adiMat = StoreAsset(adiMat, PrivateCockpitAssets + "/WyvernAc7Adi.mat");
 
         Material CreateAdditiveUnlit(string matName, Texture2D tex, Color tint, int queueOffset)
         {
-            var mat = new Material(unlitShader) { name = matName, renderQueue = (int)RenderQueue.Transparent + queueOffset };
+            var mat = new Material(litShader) { name = matName, renderQueue = (int)RenderQueue.Transparent + queueOffset };
             mat.SetTexture("_BaseMap", tex);
             mat.SetColor("_BaseColor", tint);
             mat.SetFloat("_Surface", 1f);
@@ -327,7 +337,7 @@ public static partial class WyvernFirstFlight
         var swp2Mat = texSwp2 != null ? CreateAdditiveUnlit("WyvernAc7Swp2", texSwp2, swpColor, 6) : null;
         var swp3Mat = texSwp3 != null ? CreateAdditiveUnlit("WyvernAc7Swp3", texSwp3, swpColor, 6) : null;
 
-        var bgMat = new Material(unlitShader) { name = "WyvernAc7ReadoutBg" };
+        var bgMat = new Material(litShader) { name = "WyvernAc7ReadoutBg" };
         bgMat.SetColor("_BaseColor", new Color(0.012f, 0.020f, 0.018f, 1f));
         bgMat.SetFloat("_Cull", (int)CullMode.Back);
         bgMat = StoreAsset(bgMat, PrivateCockpitAssets + "/WyvernAc7ReadoutBg.mat");
@@ -371,6 +381,31 @@ public static partial class WyvernFirstFlight
             importer.SaveAndReimport();
         }
         return RequireAsset<Texture2D>(assetPath);
+    }
+
+    private static byte[] MaskBakedFlightFigures(byte[] png)
+    {
+        var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+        try
+        {
+            if (!tex.LoadImage(png, false))
+                throw new InvalidDataException("Could not decode cockpit diffuse texture.");
+            var pixels = tex.GetPixels32();
+            // Coordinates are measured from the upper-left of the 4096 atlas;
+            // Unity's pixel array instead begins at the lower-left.
+            var x0 = Mathf.FloorToInt(tex.width * (442f / 1600f));
+            var x1 = Mathf.CeilToInt(tex.width * (759f / 1600f));
+            var top = Mathf.FloorToInt(tex.height * (685f / 1600f));
+            var bottom = Mathf.CeilToInt(tex.height * (729f / 1600f));
+            var background = pixels[(tex.height - 1 - top) * tex.width + x0];
+            for (var y = top; y < bottom; y++)
+                for (var x = x0; x < x1; x++)
+                    pixels[(tex.height - 1 - y) * tex.width + x] = background;
+            tex.SetPixels32(pixels);
+            tex.Apply();
+            return tex.EncodeToPNG();
+        }
+        finally { Object.DestroyImmediate(tex); }
     }
 
     private static byte[] InvertNormalMapGreen(byte[] rawNormalPng)
@@ -840,7 +875,7 @@ public static partial class WyvernFirstFlight
     private static void MountSquareRadarScope(GameObject root, Transform board)
     {
         var tactical = FindNode(root.GetComponentsInChildren<Transform>(true), "tacScreen");
-        const float radarHalfSize = 0.063f;
+        const float radarHalfSize = 0.084f;
         var radar = PanelFace("WyvernRadarScope", new[]
         {
             new Vector2(-radarHalfSize, -radarHalfSize), new Vector2(-radarHalfSize, radarHalfSize),
@@ -852,10 +887,36 @@ public static partial class WyvernFirstFlight
 
         tactical.SetParent(board, false);
         tactical.localPosition = board.InverseTransformPoint(root.transform.TransformPoint(
-            MfdPoint(0.06644f, 0.4990f, 0.0015f)));
+            MfdPoint(0.080f, 0.536f, 0.0030f)));
         tactical.localRotation = Ac7PanelTilt;
         tactical.localScale = Vector3.one;
         tactical.GetComponent<MeshFilter>().sharedMesh = StoreAsset(radar, VisualAssets + "/WyvernRadarScope.asset");
+    }
+
+    private static void MountMfdBackground(GameObject root, Transform board, Material material)
+    {
+        // A single opaque display face masks the original baked imagery. All live
+        // surfaces are mounted in front of this plane and within its bounds.
+        var face = PanelFace("WyvernMfdFace", new[] {
+            new Vector2(-0.1329f, -0.1058f), new Vector2(-0.1329f, 0.1058f),
+            new Vector2(0.1329f, 0.1058f), new Vector2(0.1329f, -0.1058f) });
+        var node = new GameObject("WyvernMfdFace") { layer = board.gameObject.layer }.transform;
+        node.SetParent(board, false);
+        node.localPosition = board.InverseTransformPoint(root.transform.TransformPoint(MfdPoint(0.133f, 0.536f, 0.002f)));
+        node.localRotation = Ac7PanelTilt;
+        AddPresentationSurface(node, StoreAsset(face, PrivateCockpitAssets + "/WyvernMfdFace.asset"), material);
+    }
+
+    private static void MountEngineReadoutBackground(GameObject root, Transform board, Material material)
+    {
+        var face = PanelFace("WyvernEngineReadoutFace", new[] {
+            new Vector2(-0.064f, -0.1058f), new Vector2(-0.064f, 0.1058f),
+            new Vector2(0.064f, 0.1058f), new Vector2(0.064f, -0.1058f) });
+        var node = new GameObject("WyvernEngineReadoutFace") { layer = board.gameObject.layer }.transform;
+        node.SetParent(board, false);
+        node.localPosition = board.InverseTransformPoint(root.transform.TransformPoint(MfdPoint(-0.064f, 0.536f, 0.002f)));
+        node.localRotation = Ac7PanelTilt;
+        AddPresentationSurface(node, StoreAsset(face, PrivateCockpitAssets + "/WyvernEngineReadoutFace.asset"), material);
     }
 
     private static void MountMfdWeaponOverlays(GameObject root, Transform ac7Root, Ac7Materials materials)
@@ -866,8 +927,9 @@ public static partial class WyvernFirstFlight
         var overlayRoot = new GameObject(Bindings.Ac7MfdWeaponOverlay) { layer = ac7Root.gameObject.layer }.transform;
         overlayRoot.SetParent(ac7Root, false);
         overlayRoot.localPosition = ac7Root.InverseTransformPoint(root.transform.TransformPoint(
-            MfdPoint(0.20060f, 0.53579f, 0.0012f)));
+            MfdPoint(0.210f, 0.481f, 0.0040f)));
         overlayRoot.localRotation = Ac7PanelTilt;
+        overlayRoot.localScale = Vector3.one * 0.48f;
 
         const float halfW = 0.13288f * 0.5f;
         const float halfH = 0.21163f * 0.5f;
@@ -945,17 +1007,16 @@ public static partial class WyvernFirstFlight
             new Vector2(0.110f, 0.011f),
             annBase + new Vector3(-0.050f, 0.0046f, 0f) + Ac7PanelNormalToPilot * 0.0018f);
 
-        // Upper telemetry window directly above the live square tacScreen radar.
+        // Three distinct columns: flight data, square radar, and systems.
         MountSlot(Bindings.FlightReadout,
-            MfdPoint(0.0664f, 0.602f, 0.0014f),
-            new Vector2(0.124f, 0.058f),
-            MfdPoint(0.011f, 0.627f, 0.0020f));
+            MfdPoint(-0.067f, 0.536f, 0.0025f),
+            new Vector2(0.115f, 0.190f),
+            MfdPoint(-0.125f, 0.620f, 0.0032f));
 
-        // Compact lower-right status bar beneath the X-02S wireframe planform.
         MountSlot(Bindings.StatusReadout,
-            MfdPoint(0.2000f, 0.451f, 0.0014f),
-            new Vector2(0.126f, 0.030f),
-            MfdPoint(0.140f, 0.463f, 0.0020f));
+            MfdPoint(0.216f, 0.590f, 0.0025f),
+            new Vector2(0.096f, 0.095f),
+            MfdPoint(0.170f, 0.632f, 0.0045f));
     }
 
     private static Vector3 MfdPoint(float x, float y, float frontOffsetMeters) =>

@@ -19,6 +19,7 @@ namespace Wyvern
         private static readonly int BaseColorFactor = Shader.PropertyToID("baseColorFactor");
         private static readonly int BaseColorTexture = Shader.PropertyToID("baseColorTexture");
         private static readonly int BaseMapSt = Shader.PropertyToID("_BaseMap_ST");
+        private static readonly int EmissionMapSt = Shader.PropertyToID("_EmissionMap_ST");
         private static readonly Quaternion Ac7PanelTilt = Quaternion.Euler(12f, 0f, 0f);
         private static readonly Color SlimeOn = new Color(0.55f, 1.35f, 0.45f);
         private static readonly Color[] LiveryTints =
@@ -99,6 +100,24 @@ namespace Wyvern
                 vsiNeedle = ac7Root.Find(Bindings.Ac7VsiNeedle);
                 tachLeft = CollectTachNeedles(ac7Root, 1);
                 tachRight = CollectTachNeedles(ac7Root, 2);
+                // Source dial scales and pointer pivots are not yet calibrated.
+                // Preserve the dial artwork without displaying invented readings.
+                foreach (var needle in new[] { speedNeedle, alt100Needle, alt1000Needle, aoaNeedle, vsiNeedle }
+                    .Concat(tachLeft).Concat(tachRight))
+                    if (needle != null) needle.gameObject.SetActive(false);
+                // Override only emission color, retaining the shared live texture.
+                var scope = board.Find("tacScreen")?.GetComponent<Renderer>();
+                if (scope != null && scope.sharedMaterial != null && scope.sharedMaterial.HasProperty(EmissiveColor))
+                {
+                    var scopeBlock = new MaterialPropertyBlock();
+                    scope.GetPropertyBlock(scopeBlock);
+                    var scopeEmission = scope.sharedMaterial.GetColor(EmissiveColor);
+                    // The stock emission is 2.0; 1.25 yields 2.5 for day/dusk testing.
+                    const float radarEmissionScale = 1.25f;
+                    scopeBlock.SetColor(EmissiveColor, new Color(scopeEmission.r * radarEmissionScale,
+                        scopeEmission.g * radarEmissionScale, scopeEmission.b * radarEmissionScale, scopeEmission.a));
+                    scope.SetPropertyBlock(scopeBlock);
+                }
                 var swpRoot = ac7Root.Find(Bindings.Ac7MfdWeaponOverlay);
                 if (swpRoot != null)
                 {
@@ -106,8 +125,8 @@ namespace Wyvern
                     swpAam = swpRoot.Find(Bindings.Ac7SwpAam)?.gameObject;
                     swpAgm = swpRoot.Find(Bindings.Ac7SwpAgm)?.gameObject;
                 }
-                flight.characterSize = 0.00072f;
-                status.characterSize = 0.00066f;
+                flight.characterSize = 0.0015f;
+                status.characterSize = 0.00125f;
                 flight.lineSpacing = status.lineSpacing = 1.06f;
                 annunciator = CreateReadout(board.Find(Bindings.CockpitAnnunciator), "", 0.00072f);
             }
@@ -217,11 +236,12 @@ namespace Wyvern
             var fuel = aircraft.GetFuelLevel();
             if (ac7Root != null)
             {
-                flight.text = $"SPD  {speed:F0} km/h\nAGL  {aircraft.radarAlt:F0} m\nFUEL {fuel:P0}\nRPM  {left.Rpm:P0}/{right.Rpm:P0}";
-                status.text = $"GEAR {gearLabel}  WG {wingLabel}\nHOOK {hookLabel} {FitDisplayName(selectedName)}({selectedQty})";
+                var heading = Mathf.RoundToInt(Mathf.Repeat(aircraft.transform.eulerAngles.y, 360f)) % 360;
+                var altitude = Mathf.Max(0f, (float)aircraft.transform.GlobalPosition().y);
+                flight.text = $"FLIGHT\nSPD {speed:F0} km/h\nALT {altitude:F0} m\nAGL {aircraft.radarAlt:F0} m\nHDG {heading:000}\nFUEL {fuel:P0}\nTHR {aircraft.GetInputs().throttle:P0}\n\nENG RPM\nL {left.Rpm:P0}\nR {right.Rpm:P0}";
+                status.text = $"SYSTEMS\nGEAR {gearLabel}\nWING {wingLabel}\nHOOK {hookLabel}\nSEL {ShortDisplayName(selectedName)}\nQTY {selectedQty}";
                 if (annunciator != null)
                 {
-                    var heading = Mathf.RoundToInt(Mathf.Repeat(aircraft.transform.eulerAngles.y, 360f)) % 360;
                     annunciator.text = $"HDG {heading:000}   {caution}";
                     annunciator.color = caution == "NOMINAL" ? new Color(0.62f, 0.91f, 0.63f) : new Color(1f, 0.73f, 0.32f);
                 }
@@ -254,7 +274,9 @@ namespace Wyvern
             if (adiStandby != null) adiStandby.localRotation = adiRot;
             if (adiRollMain != null) adiRollMain.localRotation = adiRot;
             if (adiRollStandby != null) adiRollStandby.localRotation = adiRot;
-            adiBlock.SetVector(BaseMapSt, new Vector4(1f, 1f, 0f, Mathf.Clamp(pitchDeg / 90f, -1f, 1f) * 0.23f));
+            var adiTextureTransform = new Vector4(1f, 1f, 0f, Mathf.Clamp(pitchDeg / 90f, -1f, 1f) * 0.23f);
+            adiBlock.SetVector(BaseMapSt, adiTextureTransform);
+            adiBlock.SetVector(EmissionMapSt, adiTextureTransform);
             if (adiMainRenderer != null) adiMainRenderer.SetPropertyBlock(adiBlock);
             if (adiStandbyRenderer != null) adiStandbyRenderer.SetPropertyBlock(adiBlock);
 
@@ -268,46 +290,6 @@ namespace Wyvern
             for (var i = 0; i < compassStandbyDigits.Length; i++)
                 compassStandbyDigits[i].localRotation = counterRot;
 
-            var speedKmh = Mathf.Max(0f, aircraft.speed * 3.6f);
-            if (speedNeedle != null)
-                speedNeedle.localRotation = Ac7PanelTilt * Quaternion.Euler(0f, 0f, 180f - (speedKmh / 1000f) * 360f);
-            var altM = Mathf.Max(0f, aircraft.radarAlt);
-            if (alt100Needle != null)
-                alt100Needle.localRotation = Ac7PanelTilt * Quaternion.Euler(0f, 0f, 180f - (altM / 1000f) * 360f);
-            if (alt1000Needle != null)
-                alt1000Needle.localRotation = Ac7PanelTilt * Quaternion.Euler(0f, 0f, 180f - (altM / 10000f) * 360f);
-
-            var aoaDeg = 0f;
-            if (aircraft.rb != null && aircraft.speed > 5f)
-            {
-                var localVel = aircraft.transform.InverseTransformDirection(aircraft.rb.velocity);
-                aoaDeg = Mathf.Atan2(-localVel.y, Mathf.Max(1f, localVel.z)) * Mathf.Rad2Deg;
-            }
-            if (aoaNeedle != null)
-                aoaNeedle.localRotation = Ac7PanelTilt * Quaternion.Euler(0f, 0f, -23f - Mathf.Clamp(aoaDeg, -15f, 30f) * 1.15f);
-
-            var climbMps = aircraft.rb != null ? aircraft.rb.velocity.y : 0f;
-            if (vsiNeedle != null)
-                vsiNeedle.localRotation = Ac7PanelTilt * Quaternion.Euler(0f, 0f, Mathf.Clamp(climbMps / 40f, -1f, 1f) * 45f);
-
-            UpdateTachColumn(tachLeft, left.Operable ? left.Rpm : 0f);
-            UpdateTachColumn(tachRight, right.Operable ? right.Rpm : 0f);
-        }
-
-        private static void UpdateTachColumn(Transform[] column, float rpmRatio)
-        {
-            if (column == null)
-                return;
-            var r = Mathf.Clamp01(rpmRatio);
-            for (var i = 0; i < column.Length; i++)
-            {
-                if (column[i] == null)
-                    continue;
-                var val = i == 0 ? (r > 0.05f ? 0.80f : 0f) :
-                          i == 1 ? Mathf.Clamp01(r * 0.9f + 0.1f) :
-                          i == 2 ? Mathf.Pow(r, 0.85f) : r;
-                column[i].localRotation = Ac7PanelTilt * Quaternion.Euler(0f, 0f, (1f - val) * 240f);
-            }
         }
 
         private void UpdateSwpOverlay(WeaponStation station)
@@ -345,6 +327,8 @@ namespace Wyvern
 
         private static Quaternion RpmRotation(float ratio) =>
             Quaternion.Euler(0f, 0f, Mathf.Lerp(225f, -45f, Mathf.Clamp01(ratio)));
+
+        private static string ShortDisplayName(string name) => name.Length <= 10 ? name : name.Substring(0, 10);
 
         private static string FitDisplayName(string name) =>
             name.Length <= 21 ? name : name.Substring(0, 20) + "…";
