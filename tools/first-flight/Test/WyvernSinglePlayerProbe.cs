@@ -278,12 +278,12 @@ namespace Wyvern
                 }
 
                 var gunMount = FindOption("Internal Cannon", null);
-                var emlMount = FindOption("Forward Weapon Bay", Bindings.RailgunMountKey);
+                var emlMount = FindOption("Main Weapon Bay", Bindings.RailgunMountKey);
                 var hookMount = preview.weaponManager.hardpointSets.Single(item => item.name == "Tail Hook")
                     .weaponOptions.Single(option => option != null && option.tailHook);
                 ApplyMenuSlots(
                     ("Internal Cannon", gunMount),
-                    ("Forward Weapon Bay", emlMount),
+                    ("Main Weapon Bay", emlMount),
                     ("Side Weapon Bays", FindOption("Side Weapon Bays", "AAM3_single_internal")),
                     ("Inner Wing Pylons", FindOption("Inner Wing Pylons", "bomb_250_glide_double")),
                     ("Outer Wing Pylons", FindOption("Outer Wing Pylons", "AAM1_single")),
@@ -635,6 +635,21 @@ namespace Wyvern
                 CheckCosmeticRejection(plane, "rolling on the ground");
 
             var pilot = plane.pilots[0];
+            if (airborneLoadout == "EML" || airborneLoadout == "stock")
+            {
+                pilot.SwitchState(pilot.playerState);
+                driven = plane;
+                throttle = 0.85f;
+                foreach (var step in ResetRollPose(plane, 180f))
+                    yield return step;
+                plane.SetGear(false);
+                foreach (var step in WaitForFlight(plane, pilot, "Weapon test gear retraction", 20f,
+                    () => plane.gearState == LandingGear.GearState.LockedRetracted && !OnWheels(wheels)))
+                    yield return step;
+                foreach (var step in CheckAirborneLoadout(plane, pilot, airborneLoadout))
+                    yield return step;
+                yield break;
+            }
             if (rollProbe)
             {
                 // The matched experiment starts airborne; AI routing is irrelevant to it
@@ -965,9 +980,9 @@ namespace Wyvern
                 WeaponMount chosen = null;
                 if (set.name == "Internal Cannon")
                     chosen = set.weaponOptions.FirstOrDefault(option => option != null);
-                else if (set.name == "Forward Weapon Bay")
+                else if (set.name == "Main Weapon Bay")
                     chosen = set.weaponOptions.Single(option => option != null &&
-                        option.jsonKey == (stockBays ? "bomb_250_internalx3" : Bindings.RailgunMountKey));
+                        option.jsonKey == (stockBays ? "AAM1_internalx3" : Bindings.RailgunMountKey));
                 else if ((stockBays || externalPylons) && set.name == "Side Weapon Bays")
                     chosen = set.weaponOptions.Single(option => option != null && option.jsonKey == "AAM3_single_internal");
                 else if (externalPylons && set.name == "Inner Wing Pylons")
@@ -1439,7 +1454,7 @@ namespace Wyvern
             {
                 var label = station.WeaponInfo.shortName;
                 var sideBay = label == "IRM-S2";
-                var doorNames = mode == "EML" ? new[] { "RailgunPodDoor1_1" } : new[] { "BarDoor1_250" };
+                var doorNames = sideBay ? new[] { "BarDoor1_250" } : new[] { "RailgunPodDoor1_1" };
                 var doors = doorNames.Select(name => FindNode(plane, name)).ToArray();
                 if (mode == "EML")
                 {
@@ -1469,7 +1484,6 @@ namespace Wyvern
                 }
                 float DoorAngle() => doors.Select((door, index) => Quaternion.Angle(closed[index], door.localRotation)).Max();
                 manager.SetActiveStation(station.Number);
-                yield return new WaitForSeconds(mode == "EML" ? 1.6f : 1.2f);
                 var gun = station.Weapons.OfType<Gun>().SingleOrDefault();
                 var recoil = gun == null ? null : AccessTools.Field(typeof(Gun), "recoilEnergy");
                 var recoilBefore = recoil == null ? 0f : (float)recoil.GetValue(gun);
@@ -1509,6 +1523,11 @@ namespace Wyvern
                     ? new HashSet<Missile>(FindObjectsOfType<Missile>())
                     : null;
                 var maxDoor = DoorAngle();
+                var launchers = station.Weapons.Where(weapon => weapon != null).ToArray();
+                var hardpointField = AccessTools.Field(typeof(Weapon), "hardpoint");
+                var launchMounts = launchers.Select(weapon => ((Hardpoint)hardpointField.GetValue(weapon)).transform).Distinct().ToArray();
+                var stowedHeight = launchMounts.ToDictionary(mount => mount,
+                    mount => plane.transform.InverseTransformPoint(mount.position).y);
                 var deadline = Time.realtimeSinceStartup + 5f;
                 pilot.Fire();
                 while (station.Ammo == ammo && Time.realtimeSinceStartup < deadline)
@@ -1521,6 +1540,12 @@ namespace Wyvern
                 maxDoor = Mathf.Max(maxDoor, DoorAngle());
                 TrackSidePylon();
                 SampleEmlChecks(true);
+                var releaseDoorAngle = DoorAngle();
+                var minDropAtRelease = launchMounts.Min(mount => stowedHeight[mount] -
+                    plane.transform.InverseTransformPoint(mount.position).y);
+                if (releaseDoorAngle < (sideBay ? 35f : 85f) || (mode == "stock" && minDropAtRelease < 0.1f))
+                    throw new InvalidOperationException($"{label} fired before deployment: door={releaseDoorAngle:F1} degrees, rack drop={minDropAtRelease:F2} m.");
+                Logger.LogInfo($"{label} deployment at firing: door={releaseDoorAngle:F1} degrees, rack drop={minDropAtRelease:F2} m.");
                 var recoilAfter = recoil == null ? 0f : (float)recoil.GetValue(gun);
                 var released = mode == "EML";
                 if (mode == "stock")
@@ -1555,6 +1580,11 @@ namespace Wyvern
                     chaseCapture = new Vector3(-4.5f, -2.2f, -6.5f);
                     SampleEmlChecks(false);
                     yield return null;
+                    var discharge = GameObject.Find("Wyvern EML discharge");
+                    if (discharge == null || discharge.GetComponentsInChildren<LineRenderer>().Length != 9)
+                        throw new InvalidOperationException("The EML shot did not create its electrical discharge.");
+                    Capture("eml-discharge");
+                    yield return new WaitForEndOfFrame();
                 }
                 Capture(mode == "EML" ? "eml-shot" : sideBay ? "side-bay-launch" : "forward-bay-release");
                 if (mode == "EML")

@@ -1,0 +1,124 @@
+﻿X-02S STRIKE WYVERN
+Wing handling, damage display, and wingtip jam implementation plan
+
+1. Balance the wing configurations
+
+Keep the current spread-wing flight model as the baseline. Use 220 m/s
+(792 km/h) as the automatic fold threshold with the gear retracted and
+185 m/s (666 km/h) as the unfold threshold. Extending the gear should
+still command spread. Preserve the two thresholds so small changes in
+speed do not repeatedly reverse the animation.
+
+Confirm that AeroPart.SetWingArea updates the live aerodynamic calculation
+and identify the mirrored parts that provide lift. Start with a 5% area
+reduction on those parts at full fold. That percentage applies to the
+selected parts, not the aircraft's total wing area. Save each part's
+baseline and blend toward it using that side's actual animation position.
+Use the same method for each side's existing drag adjustment. Preserve
+the current fully folded targets of up to 15% less drag area on the
+affected parts and up to 25% less radar cross-section. Scale the aircraft's
+radar adjustment by the mean actual fold position of both intact sides.
+Keep native damage handling authoritative for detached parts and avoid
+overwriting damage-related aerodynamic changes with stale baseline values.
+
+Tune lift first. Consider changes to control authority only if matched
+flight tests identify a specific weakness. The spread configuration
+should need less angle of attack for the same lift at the same speed,
+while the folded configuration should remain predictable in fast flight.
+Measure turn performance and control response before choosing a final
+area reduction.
+
+2. Give each wingtip its own damage and deployment state
+
+Split the current shared wing animation control into left and right
+tracks. Assign the relevant side's pivots to each track and preserve
+their composition with live flight control motion. Give each tip an
+actual position, a commanded position, and a jam state. Continue to
+issue normal automatic and parked manual commands to both sides.
+
+Bind damage to wingtip_L and wingtip_R. On confirmed loss of health to
+an attached tip, latch a jam on that side and hold its actual position.
+Ignore floating-point noise and use the game's damage state as the
+source of truth. A tip damaged while spread stays spread, one damaged
+while folded stays folded, and one damaged in transit stops in place.
+The healthy side keeps responding to commands. Gear extension, speed
+thresholds, and the parked toggle cannot override a jam.
+
+Keep a jam until a verified repair restores the part or a fresh aircraft
+spawns. If a jammed tip later breaks off, let the existing detachment
+logic take over its visual and physical state. Drive lift and drag from
+each side's actual position so an asymmetrical aircraft can feel
+asymmetrical. Verify that the effect remains controllable in a normal
+approach and does not add a sudden control kick when the tip jams.
+
+3. Add the aircraft damage display
+
+Use the supplied PSD/ORA projects and exported layers under
+D:\Downloads\aircraft_damage_layers as the editable sources. The
+aircraft_1_forward_swept set is the spread reference. The
+aircraft_2_swept_back set is the folded reference. Align both on one
+transparent canvas with matched centerline, scale and stable body
+landmarks. Inspect the existing cuts at the wing pivots, tail surfaces,
+engines and fuselage. Correct overlaps, gaps or cuts that cross a
+damage-part boundary before importing the sprites.
+
+Use the game's StatusDisplay and PartStatusDisplay for health and
+detachment wherever those hooks support the required behavior. Give
+the Wyvern its own display so the stock Ifrit is unaffected. Verify
+each binding against the live part or system. The candidate mappings
+include wing1 and wing2 for inner and outer wings, wingtip_L/R for the
+tips, wingRoot_L/R for the canards, elevator_L/R for the visible tail
+surfaces, and the corresponding engine, cockpit, fuselage and gear
+parts or damage signals. If one art layer covers several game parts,
+split it along their actual boundaries or document the shared region.
+
+Use a single silhouette and independently positioned left and right
+layers. Support spread, folded and mixed shapes, including a jam during
+transit. Keep healthy, damaged and detached states distinct. Give a
+jammed attached tip its own marker or label so it cannot be mistaken
+for a missing tip. Keep the detached marker legible even where the
+normal silhouette for the part has disappeared.
+
+4. Replace the cockpit systems panel icons
+
+Use StrikeWyvernOpen.png for the spread state and
+StrikeWyvernClosed.png for the folded state. Clean the line art, align
+both images, remove stray background pixels, and size the strokes for
+the small green cockpit display. Verify the endpoint mapping against
+the 3D model and retain the panel's original aspect ratio and clearance
+around the gear, wing and hook readouts.
+
+Separate the changing left and right regions from a common body layer.
+Compose the icon from the same actual wing state that drives the
+external model and damage display. For a mid-travel jam, show an
+unambiguous transit or jam state instead of displaying either completed
+position. Indicate the affected side in the cockpit readout, for example
+WING L JAM or WING R JAM. Keep the normal gear and hook indications
+readable in both day and dusk conditions.
+
+5. Verify and tune in stages
+
+- Asset and UI check. Compare the two prepared outlines to the model
+  at both endpoints. Trigger damage on each mapped part and confirm
+  that the correct region responds. Check healthy, damaged, jammed,
+  detached, repaired if supported, and respawned states.
+- Wing motion check. Damage each tip independently while spread,
+  folded, and in transit. Exercise speed changes, gear extension, and
+  the parked toggle. Verify actual position, cockpit indication and
+  damage UI agree. Confirm the opposite side can still move.
+- Flight balance check. Use the existing probe to compare the baseline
+  build and candidate at matched airspeed, altitude, fuel, loadout and
+  health. Hold spread and folded positions in the probe at the same
+  speed. Record level-flight angle of attack, pitch and roll response
+  to fixed inputs, and speed lost in sustained turns. Fly through the
+  two automatic transitions and record any pitch or roll step. Try a
+  jam on either side with the gear extended to assess approach control.
+- Acceptance. Spread wings deliver a measurable lift benefit, folded
+  wings remain predictable at speed, and undamaged transitions add no
+  abrupt pitch, roll or neutral trim drift. Each attached damaged tip
+  freezes on the side and at the position where it was hit. The
+  cockpit and damage UI depict the resulting configuration correctly.
+
+The existing loadout-dependent roll and pitch reports remain a separate
+investigation. Use the same loadout and damage state for each comparison
+so those observations do not obscure the wing configuration effect.

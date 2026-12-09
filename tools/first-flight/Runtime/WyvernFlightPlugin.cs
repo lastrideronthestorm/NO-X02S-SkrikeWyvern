@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Wyvern
 {
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.12")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.14")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -48,6 +48,12 @@ namespace Wyvern
             harmony = new Harmony(PluginId);
             harmony.Patch(AccessTools.DeclaredMethod(typeof(Aircraft), "Awake"),
                 postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnAircraftAwake)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Gun), "SpawnBullet"),
+                postfix: new HarmonyMethod(typeof(WyvernRailgunEffects), nameof(WyvernRailgunEffects.OnShot)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(WeaponStation), "Fire"),
+                prefix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(WaitForWeaponDeployment)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(WeaponStation), "LaunchMount"),
+                prefix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(WaitForMountDeployment)));
             var openCanopies = AccessTools.DeclaredMethod(typeof(Aircraft), "OpenCanopies");
             if (openCanopies != null)
             {
@@ -73,6 +79,14 @@ namespace Wyvern
 
         private static readonly AccessTools.FieldRef<Canopy, AeroPart> CanopyAttachedPart =
             AccessTools.FieldRefAccess<Canopy, AeroPart>("attachedPart");
+
+        private static bool WaitForWeaponDeployment(WeaponStation __instance, Unit __0, Unit __1) =>
+            !(__0 is Aircraft owner) || owner.definition?.jsonKey != Bindings.AircraftId ||
+            (owner.GetComponent<WyvernMotion>()?.AllowWeaponFire(__instance, __1, null) ?? true);
+
+        private static bool WaitForMountDeployment(WeaponStation __instance, Unit __0, Unit __1, GlobalPosition __2) =>
+            !(__0 is Aircraft owner) || owner.definition?.jsonKey != Bindings.AircraftId ||
+            (owner.GetComponent<WyvernMotion>()?.AllowWeaponFire(__instance, __1, __2) ?? true);
 
         private static bool AllowStockMusic() => !WyvernMusicController.IsSuppressingStockMusic;
 
@@ -169,7 +183,20 @@ namespace Wyvern
         private WyvernPresentation presentation;
         private WyvernDamageVisuals damageVisuals;
         private BayDoor[] forwardBayDoors;
-        private BayDoor[] rearBayDoors;
+        private static readonly AccessTools.FieldRef<Weapon, Hardpoint> WeaponHardpoint =
+            AccessTools.FieldRefAccess<Weapon, Hardpoint>("hardpoint");
+        [Flags]
+        private enum Deployment { None = 0, Railgun = 1, MainBay = 2, SideBay = 4 }
+        private WeaponStation pendingStation;
+        private Unit pendingTarget;
+        private GlobalPosition? pendingAimpoint;
+        private Deployment pendingDeployment;
+        private bool releasingPendingShot;
+        private float bayHoldUntil;
+        private Deployment heldBay;
+        private Transform mainBayHardpoint;
+        private Vector3 mainBayStowed;
+        private GameObject railgunAssembly;
         private BayDoor[] sideBayDoors;
         private Transform flareDoorHingeL;
         private Transform flareDoorHingeR;
@@ -254,7 +281,6 @@ namespace Wyvern
                 .Where(entry => entry.Collider != null).ToArray();
             var allBayDoors = owner.GetComponentsInChildren<BayDoor>(true);
             forwardBayDoors = allBayDoors.Where(door => door.name.StartsWith("weaponDoor_F", StringComparison.Ordinal)).ToArray();
-            rearBayDoors = allBayDoors.Where(door => door.name.StartsWith("weaponDoor_R", StringComparison.Ordinal)).ToArray();
             sideBayDoors = allBayDoors.Where(door => door.name.StartsWith("sideBayDoor_", StringComparison.Ordinal)).ToArray();
             baseRcs = owner.RCS;
             if (nozzleTrack != null)
@@ -273,6 +299,10 @@ namespace Wyvern
                 railgunTrack.SampleAnimation(visual, 0f);
             flareDoorHingeL = Array.Find(allNodes, node => node.name == "flareDoorHinge_L");
             flareDoorHingeR = Array.Find(allNodes, node => node.name == "flareDoorHinge_R");
+            mainBayHardpoint = Array.Find(allNodes, node => node.name == "weaponBay_F");
+            if (mainBayHardpoint != null)
+                mainBayStowed = mainBayHardpoint.localPosition;
+            railgunAssembly = Array.Find(model, node => node.name == "RailgunArm1_10")?.gameObject;
             sideBayHardpointL = Array.Find(allNodes, node => node.name == "sideWeaponBay_L");
             sideBayHardpointR = Array.Find(allNodes, node => node.name == "sideWeaponBay_R");
             portOuterPylon = Array.Find(model, node => node.name == "PortOuterPylon_262");
@@ -471,36 +501,68 @@ namespace Wyvern
             return null;
         }
 
+        internal bool AllowWeaponFire(WeaponStation station, Unit target, GlobalPosition? aimpoint)
+        {
+            if (releasingPendingShot || station == null || station.Ammo <= 0)
+                return true;
+            var deployment = Deployment.None;
+            if (station.WeaponInfo?.shortName == Bindings.RailgunShortName)
+                deployment = Deployment.Railgun;
+            else
+            {
+                // The game can group identical missiles from multiple mounts in one station.
+                foreach (var weapon in station.Weapons)
+                {
+                    var mount = weapon == null ? null : WeaponHardpoint(weapon)?.transform;
+                    if (mount == null)
+                        continue;
+                    if (mount == mainBayHardpoint && !HasRailgunEquipped())
+                        deployment |= Deployment.MainBay;
+                    if (mount.name.StartsWith("sideWeaponBay_", StringComparison.Ordinal))
+                        deployment |= Deployment.SideBay;
+                }
+            }
+            if (deployment == Deployment.None)
+                return true;
+            if (deployment == Deployment.Railgun && railgunAmount >= 1f)
+                return true;
+
+            pendingStation = station;
+            pendingTarget = target;
+            pendingAimpoint = aimpoint;
+            pendingDeployment = deployment;
+            return false;
+        }
+
+        private static float DoorOpening(BayDoor[] doors)
+        {
+            var opening = 0f;
+            foreach (var door in doors)
+                if (door != null)
+                    opening = Mathf.Max(opening, Mathf.Clamp01(BayDoorOpenAmount(door)));
+            return opening;
+        }
+
         private void UpdateWeapons()
         {
-            var ventralOpen = 0f;
-            if (rearBayDoors != null)
+            if (pendingStation != null && (aircraft.weaponManager.currentWeaponStation != pendingStation ||
+                pendingStation.Ammo <= 0))
             {
-                foreach (var door in rearBayDoors)
-                {
-                    if (door != null)
-                        ventralOpen = Mathf.Max(ventralOpen, Mathf.Clamp01(BayDoorOpenAmount(door)));
-                }
-            }
-            if (forwardBayDoors != null && !HasRailgunEquipped())
-            {
-                foreach (var door in forwardBayDoors)
-                {
-                    if (door != null)
-                        ventralOpen = Mathf.Max(ventralOpen, Mathf.Clamp01(BayDoorOpenAmount(door)));
-                }
-            }
-            var sideOpen = 0f;
-            if (sideBayDoors != null)
-            {
-                foreach (var door in sideBayDoors)
-                {
-                    if (door != null)
-                        sideOpen = Mathf.Max(sideOpen, Mathf.Clamp01(BayDoorOpenAmount(door)));
-                }
+                pendingStation = null;
+                pendingTarget = null;
+                pendingAimpoint = null;
+                pendingDeployment = Deployment.None;
             }
 
-            SampleWeaponTrack(bayDoorsTrack, ref lastBayAmount, Mathf.Max(ventralOpen, sideOpen));
+            var railgunEquipped = HasRailgunEquipped();
+            var hold = Time.time < bayHoldUntil ? heldBay : Deployment.None;
+            var activeDeployment = pendingDeployment | hold;
+            var mainRequested = (activeDeployment & Deployment.MainBay) != 0;
+            var sideRequested = (activeDeployment & Deployment.SideBay) != 0;
+            var sideTarget = sideRequested ? 1f : DoorOpening(sideBayDoors);
+            var sideOpen = Mathf.MoveTowards(Mathf.Max(0f, lastBayAmount), sideTarget,
+                Time.deltaTime / bayDoorsTrack.length);
+            SampleWeaponTrack(bayDoorsTrack, ref lastBayAmount, sideOpen);
 
             var pylonOpen = Mathf.InverseLerp(0.3f, 1.0f, sideOpen);
             if (SampleWeaponTrack(sidePylonsTrack, ref lastSidePylonAmount, pylonOpen))
@@ -547,13 +609,44 @@ namespace Wyvern
             }
             if (railgunTrack != null)
             {
-                var target = railgunSelected ? 1f : 0f;
+                if (railgunAssembly != null && railgunAssembly.activeSelf != railgunEquipped)
+                    railgunAssembly.SetActive(railgunEquipped);
+                var mainOpen = railgunEquipped ? 0f : DoorOpening(forwardBayDoors);
+                var target = railgunSelected || mainRequested ? 1f : mainOpen;
                 if (!Mathf.Approximately(railgunAmount, target))
                 {
                     railgunAmount = Mathf.MoveTowards(railgunAmount, target, Time.deltaTime / railgunTrack.length);
                     railgunTrack.SampleAnimation(visual, railgunAmount * railgunTrack.length);
                 }
+                if (!railgunEquipped && mainBayHardpoint != null)
+                {
+                    var drop = aircraft.transform.TransformVector(Vector3.down * (0.55f * railgunAmount));
+                    mainBayHardpoint.localPosition = mainBayStowed + mainBayHardpoint.parent.InverseTransformVector(drop);
+                }
             }
+
+            if (pendingStation == null ||
+                ((pendingDeployment & Deployment.SideBay) != 0 && pylonOpen < 1f) ||
+                ((pendingDeployment & (Deployment.MainBay | Deployment.Railgun)) != 0 && railgunAmount < 1f))
+                return;
+            var queuedStation = pendingStation;
+            var targetUnit = pendingTarget;
+            var aimpoint = pendingAimpoint;
+            heldBay = pendingDeployment;
+            bayHoldUntil = Time.time + 1.5f;
+            pendingStation = null;
+            pendingTarget = null;
+            pendingAimpoint = null;
+            pendingDeployment = Deployment.None;
+            releasingPendingShot = true;
+            try
+            {
+                if (aimpoint.HasValue)
+                    queuedStation.LaunchMount(aircraft, targetUnit, aimpoint.Value);
+                else
+                    queuedStation.Fire(aircraft, targetUnit);
+            }
+            finally { releasingPendingShot = false; }
         }
 
         private void UpdateAutoWingGeometry()

@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Destination,
-    [string]$Version = '0.9.12'
+    [string]$Version = '0.9.14'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -104,7 +104,7 @@ Controls & Features
         F8  Toggle wings & V-tail folded / spread
       (Remappable in BepInEx\config\local.x02s.wyvern.flight.cfg)
 - Weapons & EML Railgun:
-    * Equip "EML Railgun (20 rounds)" in the Forward Weapon Bay loadout slot.
+    * Equip "EML Railgun (20 rounds)" in the Main Weapon Bay loadout slot.
     * Selecting EML deploys the ventral railgun pod and displays its custom EML
       HUD icon; selecting 27 mm cannon opens the dorsal gun hatch; stock
       bombs/missiles animate the ventral bay doors and retractable under-intake

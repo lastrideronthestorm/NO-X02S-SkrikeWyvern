@@ -472,13 +472,28 @@ public static partial class WyvernFirstFlight
         var weaponManager = root.GetComponentInChildren<WeaponManager>(true);
         var serialized = new SerializedObject(weaponManager);
         var sets = serialized.FindProperty("hardpointSets");
+        var rear = -1;
+        for (var index = 0; index < sets.arraySize; index++)
+            if (sets.GetArrayElementAtIndex(index).FindPropertyRelative("name").stringValue == "Rear Weapon Bay")
+                rear = index;
+        if (rear >= 0)
+            sets.DeleteArrayElementAtIndex(rear);
         var attached = false;
         for (var index = 0; index < sets.arraySize; index++)
         {
             var set = sets.GetArrayElementAtIndex(index);
             if (set.FindPropertyRelative("name").stringValue != "Forward Weapon Bay")
                 continue;
+            set.FindPropertyRelative("name").stringValue = "Main Weapon Bay";
             var options = set.FindPropertyRelative("weaponOptions");
+            for (var opt = options.arraySize - 1; opt >= 0; opt--)
+            {
+                var mount = options.GetArrayElementAtIndex(opt).objectReferenceValue as WeaponMount;
+                if (mount == null || mount == railgunMount || (mount.info != null && mount.info.missile && !mount.info.bomb))
+                    continue;
+                options.GetArrayElementAtIndex(opt).objectReferenceValue = null;
+                options.DeleteArrayElementAtIndex(opt);
+            }
             var exists = false;
             for (var opt = 0; opt < options.arraySize; opt++)
             {
@@ -496,7 +511,7 @@ public static partial class WyvernFirstFlight
         if (!attached)
             throw new InvalidOperationException("Could not find Forward Weapon Bay hardpoint set for the EML railgun.");
         serialized.ApplyModifiedPropertiesWithoutUndo();
-        Debug.Log("[Wyvern weapons] Added EML Railgun option to Forward Weapon Bay.");
+        Debug.Log("[Wyvern weapons] Configured Main Weapon Bay with mutually exclusive stores and EML.");
     }
 
     private static void FitWeaponHardpoints(GameObject root, Transform[] visualNodes)
