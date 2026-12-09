@@ -2,13 +2,13 @@
 
 **Model & asset credits (strictly non-commercial fan project)** —
 - Exterior X-02S Strike Wyvern 3D model: **BorisBC** ([Original model listing](https://sketchfab.com/3d-models/x-02s-strike-wyvern-2e0fc9ab03e44b30817d53ff9c3c2d21)).
-- X-02S Strike Wyvern original design and first-person cockpit reference assets: **Bandai Namco Entertainment / Project Aces** (*Ace Combat 7: Skies Unknown*). All models, textures, and IP remain the property of their respective owners; this repository contains no copyrighted game models, textures, or audio.
+- X-02S Strike Wyvern original design and first-person cockpit reference assets: **Bandai Namco Entertainment / Project Aces** (*Ace Combat 7: Skies Unknown*). All models, textures, and IP remain the property of their respective owners.
 
-**Redistribution and sale require permission.** This applies to the original mod contributions and to any model-bearing build, subject to the applicable rights holders’ terms. [Project license](LICENSE.md)
+**Redistribution and sale require are explicitely forbidden, all original assets belong to their original owners.** This applies to the original mod contributions and to any model-bearing build, subject to the applicable rights holders’ terms. [Project license](LICENSE.md)
 
 An **X-02S Strike Wyvern** playable aircraft mod for *Nuclear Option* (`0.34.6`, Steam build `26327221`), packaged as a Blueprinter bundle (`X-02S Strike Wyvern_0.1.0.nobp`) paired with its runtime companion plugin (`WyvernFlight.dll` `0.9.0`).
 
-## Features (Milestones 1–9)
+## Features
 
 - **Variable-geometry airframe**: full 20-pivot wingtip, leading-edge bay door, canard-tip, canted V-tail, and intake pressure-relief fold animation. Automatically folds at `>= 220 m/s` with gear retracted (`-25%` RCS, `-15%` wing drag, outer wingtip hitboxes disabled) and unfolds `<= 185 m/s` or on gear extension. Manual parked toggle via `F7` (canopy) and `F8` (wings & V-tail).
 - **Carrier & ground airbase operations**: registered in `revetment1`, `hangar_med`, `shelter1`, and `FleetCarrier1` rear elevators (`hangar_R1`–`R3`), with live `TailHook` arresting-hook deployment.
