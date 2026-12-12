@@ -1,10 +1,10 @@
 # NO-X02S-SkrikeWyvern
 
-**Model & asset credits (strictly non-commercial fan project)** —
+**Model & asset credits (this is an strictly non-commercial fan project)** —
 - Exterior X-02S Strike Wyvern 3D model: **BorisBC** ([Original model listing](https://sketchfab.com/3d-models/x-02s-strike-wyvern-2e0fc9ab03e44b30817d53ff9c3c2d21)).
 - X-02S Strike Wyvern original design and first-person cockpit reference assets: **Bandai Namco Entertainment / Project Aces** (*Ace Combat 7: Skies Unknown*). All models, textures, and IP remain the property of their respective owners.
 
-**Redistribution and sale require are explicitely forbidden, all original assets belong to their original owners.** This applies to the original mod contributions and to any model-bearing build, subject to the applicable rights holders’ terms. [Project license](LICENSE.md)
+**Redistribution and sale are explicitely forbidden, all original assets belong to their original owners.** This applies to the original mod contributions and to any model-bearing build, subject to the applicable rights holders’ terms. [Project license](LICENSE.md)
 
 An **X-02S Strike Wyvern** playable aircraft mod for *Nuclear Option* (`0.34.6`, Steam build `26327221`), packaged as a Blueprinter bundle (`X-02S Strike Wyvern_0.1.0.nobp`) paired with its runtime companion plugin (`WyvernFlight.dll` `0.9.0`).
 
