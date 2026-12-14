@@ -178,8 +178,22 @@ public static partial class WyvernFirstFlight
     private static Transform FindNode(IEnumerable<Transform> nodes, string name) =>
         nodes.Single(node => node.name == name);
 
-    private static T RequireAsset<T>(string path) where T : Object =>
-        AssetDatabase.LoadAssetAtPath<T>(path) ?? throw new InvalidOperationException($"Missing asset {path}");
+    private static T RequireAsset<T>(string path) where T : Object
+    {
+        var asset = AssetDatabase.LoadAssetAtPath<T>(path);
+        if (asset == null)
+        {
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            asset = AssetDatabase.LoadAssetAtPath<T>(path);
+        }
+        if (asset == null)
+        {
+            var mainType = AssetDatabase.GetMainAssetTypeAtPath(path);
+            throw new InvalidOperationException(
+                $"Missing asset {path} (expected {typeof(T).Name}, found {(mainType != null ? mainType.FullName : "null")})");
+        }
+        return asset;
+    }
 
     private static Transform TransformReference(SerializedObject target, string property) =>
         (Transform)target.FindProperty(property).objectReferenceValue;

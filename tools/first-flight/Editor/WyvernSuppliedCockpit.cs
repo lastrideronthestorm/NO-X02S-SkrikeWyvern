@@ -900,8 +900,13 @@ public static partial class WyvernFirstFlight
             lines.Segment(inner, inner + new Vector2(0f, -0.004f), 0.0011f, -0.0023f);
         }
 
-        MountMfdAircraftIcon(display, "WyvernMfdSpread", "x02s_cockpit_outline.png");
-        MountMfdAircraftIcon(display, "WyvernMfdFolded", "x02s_cockpit_folded.png");
+        MountMfdAircraftIcon(display, Bindings.MfdBody, "Cockpit/x02s_mfd_body.png", true);
+        MountMfdAircraftIcon(display, Bindings.MfdLeftSpread, "Cockpit/x02s_mfd_left_spread.png", true);
+        MountMfdAircraftIcon(display, Bindings.MfdRightSpread, "Cockpit/x02s_mfd_right_spread.png", true);
+        MountMfdAircraftIcon(display, Bindings.MfdLeftFolded, "Cockpit/x02s_mfd_left_folded.png", false);
+        MountMfdAircraftIcon(display, Bindings.MfdRightFolded, "Cockpit/x02s_mfd_right_folded.png", false);
+        MountMfdAircraftIcon(display, Bindings.MfdLeftTransit, "Cockpit/x02s_mfd_left_transit.png", false);
+        MountMfdAircraftIcon(display, Bindings.MfdRightTransit, "Cockpit/x02s_mfd_right_transit.png", false);
         lines.Segment(new Vector2(0.135f, -0.055f), new Vector2(0.251f, -0.055f), 0.00065f, -0.00065f);
 
         void Bar(string name, Rect bounds, bool horizontal)
@@ -954,15 +959,17 @@ public static partial class WyvernFirstFlight
         tactical.GetComponent<MeshFilter>().sharedMesh = StoreAsset(radar, VisualAssets + "/WyvernRadarScope.asset");
     }
 
-    private static void MountMfdAircraftIcon(Transform display, string name, string file)
+    private static void MountMfdAircraftIcon(Transform display, string name, string file, bool defaultActive)
     {
         var texturePath = ModPath + "/Icons/" + file;
         var importer = (TextureImporter)AssetImporter.GetAtPath(texturePath);
         if (importer == null)
             throw new FileNotFoundException("Missing cockpit outline texture", texturePath);
         importer.alphaSource = TextureImporterAlphaSource.FromInput;
-        importer.alphaIsTransparency = false;
+        importer.alphaIsTransparency = true;
         importer.mipmapEnabled = false;
+        importer.filterMode = FilterMode.Bilinear;
+        importer.wrapMode = TextureWrapMode.Clamp;
         importer.textureCompression = TextureImporterCompression.Uncompressed;
         importer.SaveAndReimport();
         var texture = RequireAsset<Texture2D>(texturePath);
@@ -978,7 +985,7 @@ public static partial class WyvernFirstFlight
         material.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
         material.SetFloat("_Surface", 1f);
         material.SetFloat("_Blend", 2f);
-        material.SetFloat("_SrcBlend", (int)BlendMode.One);
+        material.SetFloat("_SrcBlend", (int)BlendMode.SrcAlpha);
         material.SetFloat("_DstBlend", (int)BlendMode.One);
         material.SetFloat("_ZWrite", 0f);
         material.SetFloat("_Cull", (int)CullMode.Off);
@@ -990,7 +997,7 @@ public static partial class WyvernFirstFlight
         node.SetParent(display, false);
         node.localPosition = new Vector3(0.159f, 0.006f, -0.0012f);
         AddPresentationSurface(node, StoreAsset(face, PrivateCockpitAssets + "/" + name + ".asset"), material);
-        node.gameObject.SetActive(name != "WyvernMfdFolded");
+        node.gameObject.SetActive(defaultActive);
     }
 
     private static void MountAnnunciator(GameObject root, Transform board, Material material)

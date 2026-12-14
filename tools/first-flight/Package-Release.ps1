@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Destination,
-    [string]$Version = '0.9.14'
+    [string]$Version = '0.9.17',
+    [string]$Project = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,7 +35,7 @@ try {
     if (Test-Path -LiteralPath $sourceLiveries -PathType Container) {
         Copy-Item -LiteralPath $sourceLiveries -Destination (Join-Path $modDir 'WyvernLiveries') -Recurse
     } else {
-        & (Join-Path $PSScriptRoot 'New-TestLivery.ps1') -OutputRoot (Join-Path $modDir 'WyvernLiveries') | Out-Null
+        & (Join-Path $PSScriptRoot 'New-TestLivery.ps1') -OutputRoot (Join-Path $modDir 'WyvernLiveries') -Project $Project -FolderName '1_Wyvern_Base_Template' -SlotIndex 1 -Size 2048 | Out-Null
     }
     $musicDir = Join-Path $modDir 'WyvernMusic'
     New-Item -ItemType Directory -Force -Path $musicDir | Out-Null
@@ -45,7 +46,7 @@ try {
 {
   "id": "X-02S Strike Wyvern",
   "displayName": "X-02S Strike Wyvern",
-  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, tandem pilot and WSO cockpit visuals, deployable ventral EML railgun with custom HUD icon, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, recessed panoramic four-zone cockpit MFD, carrier compatibility, drop-in custom PNG liveries, and drop-in WyvernMusic custom soundtrack support.",
+  "description": "Playable X-02S Strike Wyvern multirole stealth fighter with balanced independent variable-geometry folding wings and V-tail (-5% wing area, -15% drag, -25% RCS when folded) controlled automatically by speed/gear or manually via Custom Axis 1 Up/Down, per-side combat jam state cleared on repair, custom X-02S aircraft damage HUD UI, layered panoramic four-zone cockpit MFD wing indicator, sealed ventral main bay with five compact lowering missile racks and deployable EML railgun, stabilized pylon-reparented hardpoints, tandem pilot and WSO cockpit visuals, animated 27 mm gun hatch and flare doors, carrier compatibility, base-texture editable custom PNG liveries, and drop-in WyvernMusic custom soundtrack support.",
   "artifact": {
     "fileName": "WyvernFlight.dll",
     "version": "$Version",
@@ -82,7 +83,7 @@ Installation
       - meta.json
       - WyvernFlight.dll
       - X-02S Strike Wyvern_0.1.0.nobp
-      - WyvernLiveries\1_Test_Prototype\
+      - WyvernLiveries\1_Wyvern_Base_Template\
       - WyvernMusic\README.txt
    (Or extract this zip directly into your Nuclear Option root folder so the
    BepInEx\plugins\ paths merge alongside Blueprinter_2.1.2.dll.)
@@ -98,17 +99,29 @@ Controls & Features
 -------------------
 - Variable-Geometry Wings & V-Tail:
     * Automatic in flight: folds cleanly >= 220 m/s (gear retracted) for
-      -25% RCS and -15% wing drag; unfolds <= 185 m/s or when gear extends.
-    * Manual while parked (stationary, weight on all 3 wheels):
-        F7  Toggle canopy open / closed
-        F8  Toggle wings & V-tail folded / spread
-      (Remappable in BepInEx\config\local.x02s.wyvern.flight.cfg)
+      -5% wing area, -15% wing drag, and -25% RCS; unfolds <= 185 m/s or
+      when gear extends.
+    * Manual control (ground or flight):
+        Custom Axis 1 Up    Open / spread wings & V-tail
+        Custom Axis 1 Down  Close / fold wings & V-tail
+      (Also supports Axis Modifier + Throttle or a mapped analog slider on
+      Custom Axis 1. Manual selection holds until the other Custom Axis 1
+      direction is pressed or an automatic speed/gear threshold is crossed.)
+    * Canopy opens automatically when exiting/ejecting; F7/F8 animations are
+      removed. F9 mutes/unmutes custom WyvernMusic (remappable in config).
+    * Independent Left / Right damage: wingtip damage jams the affected
+      wing actuator in place (spread, folded, or mid-transit) while the
+      healthy side continues operating normally; repairs clear the jam.
 - Weapons & EML Railgun:
-    * Equip "EML Railgun (20 rounds)" in the Main Weapon Bay loadout slot.
+    * Equip "EML Railgun (20 rounds)" or one of the 5 compact Wyvern internal
+      missile racks in the Main Weapon Bay loadout slot. The rear ventral
+      bay cutout stays sealed cleanly when flying with non-EML loadouts.
     * Selecting EML deploys the ventral railgun pod and displays its custom EML
-      HUD icon; selecting 27 mm cannon opens the dorsal gun hatch; stock
-      bombs/missiles animate the ventral bay doors and retractable under-intake
-      pylons; deploying flares opens the twin ventral countermeasure doors.
+      HUD icon; firing main-bay missiles lowers the internal rack smoothly
+      on the bay parallel arm; selecting 27 mm cannon opens the dorsal gun
+      hatch; side-bay stores extend on retractable under-intake pylons;
+      wing/pylon hardpoints move solidly with their pylons; deploying flares
+      opens the twin ventral countermeasure doors.
 - Custom Soundtrack (WyvernMusic folder):
     * No music ships in this archive for copyright reasons.
     * Drop your MP3 as:
@@ -126,22 +139,24 @@ Controls & Features
 - Liveries (built-in + drop-in custom PNG textures):
     * Select livery index in the stock aircraft customization screen:
       0 = Sol 1 / Mihaly (Default),
-      1 = X-02S Test Prototype (sample custom PNG livery in
-          BepInEx\plugins\X02S_Strike_Wyvern\WyvernLiveries\1_Test_Prototype\
-          with A0..P15 UV calibration grid to serve as a basis for painting
-          new liveries),
+      1 = X-02S Base Template (ready-to-edit PNG textures copied from the
+          Wyvern's current base textures: ext1.png, ext2.png, ext3.png,
+          engine.png in BepInEx\plugins\X02S_Strike_Wyvern\WyvernLiveries\1_Wyvern_Base_Template\),
       2 = Erusea Naval / Night Ops, 3 = Arid Strike.
-    * To make your own skin without rebuilding Unity, duplicate
-      BepInEx\plugins\X02S_Strike_Wyvern\WyvernLiveries\1_Test_Prototype\
-      (see its README.txt), update slotIndex in livery.json, and edit
-      ext1.png / ext2.png / ext3.png.
+    * To make your own skin without rebuilding Unity, edit slot 1 directly or
+      duplicate BepInEx\plugins\X02S_Strike_Wyvern\WyvernLiveries\1_Wyvern_Base_Template\
+      (see its README.txt), update slotIndex in livery.json, and paint over
+      ext1.png / ext2.png / ext3.png / engine.png.
 - Crew & Canopy:
     * Tandem pilot + rear-seat WSO rendered visibly in external views and
       hidden automatically in cockpit view; parked exit swings the canopy
       open while in-flight ejection physically jettisons the canopy.
-- Battle Damage:
-    * Detached wings, canards, V-tails, nozzles, broken gear struts, and
-      in-flight ejected canopy hide their matching X-02S visual assemblies.
+- Battle Damage & Custom Damage UI:
+    * Dedicated X-02S aircraft damage HUD diagram tracks spread, folded,
+      mid-transit, and asymmetric wing states, amber L JAM / R JAM badges on
+      jammed wingtips, and crimson X markers on detached structural parts.
+    * Detached wings, canards, V-tails, nozzles, broken gear struts, side
+      bays, and ejected canopy hide their matching X-02S visual assemblies.
 
 Uninstall
 ---------

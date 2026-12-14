@@ -42,8 +42,10 @@ if (!$dependencies.'com.unity.cloud.gltfast') {
 
 $modelFolder = Join-Path $Project 'Assets/Blueprinter/Mods/x02s-strike-wyvern/Model'
 $iconFolder = Join-Path $Project 'Assets/Blueprinter/Mods/x02s-strike-wyvern/Icons'
+$cockpitIconFolder = Join-Path $iconFolder 'Cockpit'
+$damageIconFolder = Join-Path $iconFolder 'DamageUi'
 $editorFolder = Join-Path $Project 'Assets/Editor/WyvernFirstFlight'
-New-Item -ItemType Directory -Force -Path $modelFolder, $iconFolder, $editorFolder, $Output | Out-Null
+New-Item -ItemType Directory -Force -Path $modelFolder, $iconFolder, $cockpitIconFolder, $damageIconFolder, $editorFolder, $Output | Out-Null
 $stagedModel = Join-Path $modelFolder 'X-02S_Strike_Wyvern.glb'
 if (!(Test-Path -LiteralPath $stagedModel) -or
     (Get-FileHash -LiteralPath $Model).Hash -ne (Get-FileHash -LiteralPath $stagedModel).Hash) {
@@ -54,8 +56,39 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Assets/weaponIcon_X02S_EML.png'
 foreach ($name in @('x02s_cockpit_outline.png', 'x02s_cockpit_folded.png')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Assets/$name") -Destination (Join-Path $iconFolder $name) -Force
 }
+Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'Assets/Cockpit') -Filter '*.png' -File | Copy-Item -Destination $cockpitIconFolder -Force
+Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'Assets/DamageUi') -Filter '*.png' -File | Copy-Item -Destination $damageIconFolder -Force
 Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'Editor') -File | Copy-Item -Destination $editorFolder
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'WyvernBindings.cs') -Destination $editorFolder
+
+$scriptAssembliesDir = Join-Path $Project 'Library/ScriptAssemblies'
+New-Item -ItemType Directory -Force -Path $scriptAssembliesDir | Out-Null
+foreach ($dllName in @('Assembly-CSharp.dll', 'Assembly-CSharp-firstpass.dll')) {
+    $srcDll = Join-Path $Project "Packages/nuclearoption/$dllName"
+    if (!(Test-Path -LiteralPath $srcDll -PathType Leaf)) {
+        continue
+    }
+    $dstDll = Join-Path $scriptAssembliesDir $dllName
+    $needsCopy = !(Test-Path -LiteralPath $dstDll -PathType Leaf)
+    if (!$needsCopy) {
+        $srcItem = Get-Item -LiteralPath $srcDll
+        $dstItem = Get-Item -LiteralPath $dstDll
+        if ($srcItem.Length -ne $dstItem.Length -or
+            (Get-FileHash -LiteralPath $srcDll).Hash -ne (Get-FileHash -LiteralPath $dstDll).Hash) {
+            $needsCopy = $true
+        }
+    }
+    if ($needsCopy) {
+        if (Test-Path -LiteralPath $dstDll -PathType Leaf) {
+            $attrs = [IO.File]::GetAttributes($dstDll)
+            if (($attrs -band [IO.FileAttributes]::ReadOnly) -ne 0) {
+                [IO.File]::SetAttributes($dstDll, ($attrs -band (-bnot [IO.FileAttributes]::ReadOnly)))
+            }
+        }
+        Copy-Item -LiteralPath $srcDll -Destination $dstDll -Force
+    }
+    [IO.File]::SetAttributes($dstDll, ([IO.File]::GetAttributes($dstDll) -bor [IO.FileAttributes]::ReadOnly))
+}
 
 $method = if ($Inspect) { 'Inspect' } else { 'Build' }
 $log = Join-Path $Output ('unity-' + $method.ToLowerInvariant() + '.log')
@@ -78,4 +111,5 @@ try {
 if ($Inspect) { Get-Item -LiteralPath $log; return }
 
 & (Join-Path $PSScriptRoot 'Compile-FlightPlugin.ps1') -Output $Output -Unity $Unity -Game $Game
+& (Join-Path $PSScriptRoot 'New-TestLivery.ps1') -OutputRoot (Join-Path $Output 'WyvernLiveries') -Project $Project -FolderName '1_Wyvern_Base_Template' -SlotIndex 1 -Size 2048
 Get-FileHash -LiteralPath (Join-Path $Output 'X-02S Strike Wyvern_0.1.0.nobp'), (Join-Path $Output 'WyvernFlight.dll')

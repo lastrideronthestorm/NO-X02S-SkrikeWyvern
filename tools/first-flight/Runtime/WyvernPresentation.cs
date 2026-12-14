@@ -208,7 +208,7 @@ namespace Wyvern
                 slimeLights, liveryTargets, board);
         }
 
-        internal void Update(float wingPosition, float hookAmount, WyvernDamageVisuals damage)
+        internal void Update(WyvernWingState wingState, float hookAmount, WyvernDamageVisuals damage)
         {
             left.Update();
             right.Update();
@@ -235,12 +235,25 @@ namespace Wyvern
             var gear = aircraft.gearState;
             var gearLabel = gear == LandingGear.GearState.LockedExtended ? "DOWN" :
                 gear == LandingGear.GearState.LockedRetracted ? "UP" : "TRANSIT";
-            var wingLabel = wingPosition >= 0.99f ? "SPREAD" : wingPosition <= 0.01f ? "FOLDED" : "TRANSIT";
+            string wingLabel;
+            if (wingState.LeftJammed && wingState.RightJammed)
+                wingLabel = "L+R JAM";
+            else if (wingState.LeftJammed)
+                wingLabel = "L JAM";
+            else if (wingState.RightJammed)
+                wingLabel = "R JAM";
+            else if (Mathf.Abs(wingState.LeftPos - wingState.RightPos) > 0.08f)
+                wingLabel = "ASYM";
+            else
+            {
+                var meanPos = wingState.MeanIntactPos;
+                wingLabel = meanPos >= 0.99f ? "SPREAD" : meanPos <= 0.01f ? "FOLDED" : "TRANSIT";
+            }
             var hookLabel = hookAmount >= 0.5f ? "DOWN" : "UP";
             var station = aircraft.weaponManager?.currentWeaponStation;
             var selectedName = station?.WeaponInfo == null ? "—" : station.WeaponInfo.shortName;
             var selectedQty = station?.WeaponInfo == null ? "—" : station.Ammo.ToString();
-            var caution = damage == null ? "NOMINAL" : damage.GetCaution(left.Operable, right.Operable);
+            var caution = damage == null ? "NOMINAL" : damage.GetCaution(left.Operable, right.Operable, wingState);
             var speed = aircraft.speed * 3.6f;
             var fuel = aircraft.GetFuelLevel();
             if (ac7Root != null)
@@ -249,7 +262,7 @@ namespace Wyvern
                 var altitude = Mathf.Max(0f, (float)aircraft.transform.GlobalPosition().y);
                 if (integrated != null)
                     integrated.Update(speed, altitude, aircraft.radarAlt, heading, left.Rpm, right.Rpm, fuel,
-                        aircraft.GetInputs().throttle, gearLabel, wingLabel, hookLabel, caution, selectedName, selectedQty, wingPosition);
+                        aircraft.GetInputs().throttle, gearLabel, wingLabel, hookLabel, caution, selectedName, selectedQty, wingState);
                 else
                 {
                     flight.text = $"FLIGHT\nSPD {speed:F0} km/h\nALT {altitude:F0} m\nAGL {aircraft.radarAlt:F0} m\nHDG {heading:000}\nFUEL {fuel:P0}\nTHR {aircraft.GetInputs().throttle:P0}\n\nENG RPM\nL {left.Rpm:P0}\nR {right.Rpm:P0}";
@@ -384,7 +397,7 @@ namespace Wyvern
                 if (target.Slot == WyvernMaterialSlot.Ext1 || target.Slot == WyvernMaterialSlot.Ext2)
                 {
                     liveryBlock.Clear();
-                    liveryBlock.SetColor(BaseColorFactor, presetTint);
+                    liveryBlock.SetColor(target.ColorProperty, presetTint);
                     target.Renderer.SetPropertyBlock(liveryBlock);
                 }
                 else
@@ -442,9 +455,14 @@ namespace Wyvern
         private sealed class IntegratedReadouts
         {
             private static TMP_FontAsset displayFont;
+            private static readonly int BaseColorProp = Shader.PropertyToID("_BaseColor");
             private static readonly Color LabelColor = new Color(0.52f, 0.80f, 0.58f);
             private static readonly Color ValueColor = new Color(0.63f, 0.98f, 0.66f);
             private static readonly Color CautionColor = new Color(1f, 0.76f, 0.36f);
+            private static readonly Color WingNormalBase = new Color(0.16f, 0.75f, 0.30f, 1f);
+            private static readonly Color WingNormalEmit = new Color(0.12f, 0.52f, 0.20f, 1f);
+            private static readonly Color WingJamBase = new Color(1.00f, 0.72f, 0.16f, 1f);
+            private static readonly Color WingJamEmit = new Color(0.85f, 0.50f, 0.08f, 1f);
             private readonly TMP_Text flight;
             private readonly TMP_Text status;
             private readonly TMP_Text store;
@@ -456,8 +474,19 @@ namespace Wyvern
             private readonly Transform rightBar;
             private readonly Transform fuelBar;
             private readonly Transform throttleBar;
-            private readonly GameObject spreadIcon;
-            private readonly GameObject foldedIcon;
+            private readonly GameObject leftSpread;
+            private readonly GameObject leftFolded;
+            private readonly GameObject leftTransit;
+            private readonly GameObject rightSpread;
+            private readonly GameObject rightFolded;
+            private readonly GameObject rightTransit;
+            private readonly Renderer leftSpreadR;
+            private readonly Renderer leftFoldedR;
+            private readonly Renderer leftTransitR;
+            private readonly Renderer rightSpreadR;
+            private readonly Renderer rightFoldedR;
+            private readonly Renderer rightTransitR;
+            private readonly MaterialPropertyBlock wingBlock = new MaterialPropertyBlock();
 
             internal IntegratedReadouts(Transform board)
             {
@@ -505,13 +534,23 @@ namespace Wyvern
                 rightBar = display.Find("RightRpmBar");
                 fuelBar = display.Find("FuelBar");
                 throttleBar = display.Find("ThrottleBar");
-                spreadIcon = display.Find("WyvernMfdSpread")?.gameObject;
-                foldedIcon = display.Find("WyvernMfdFolded")?.gameObject;
+                leftSpread = display.Find(Bindings.MfdLeftSpread)?.gameObject;
+                leftFolded = display.Find(Bindings.MfdLeftFolded)?.gameObject;
+                leftTransit = display.Find(Bindings.MfdLeftTransit)?.gameObject;
+                rightSpread = display.Find(Bindings.MfdRightSpread)?.gameObject;
+                rightFolded = display.Find(Bindings.MfdRightFolded)?.gameObject;
+                rightTransit = display.Find(Bindings.MfdRightTransit)?.gameObject;
+                leftSpreadR = leftSpread?.GetComponent<Renderer>();
+                leftFoldedR = leftFolded?.GetComponent<Renderer>();
+                leftTransitR = leftTransit?.GetComponent<Renderer>();
+                rightSpreadR = rightSpread?.GetComponent<Renderer>();
+                rightFoldedR = rightFolded?.GetComponent<Renderer>();
+                rightTransitR = rightTransit?.GetComponent<Renderer>();
             }
 
             internal void Update(float speed, float altitude, float agl, int heading, float leftRpm, float rightRpm,
                 float fuel, float throttle, string gear, string wing, string hook, string caution,
-                string selectedName, string quantity, float wingPosition)
+                string selectedName, string quantity, WyvernWingState wingState)
             {
                 flight.text = $"{speed:F0} km/h\n{altitude:F0} m\n{agl:F0} m\n{heading:000}\u00B0";
                 status.text = $"{gear}\n{wing}\n{hook}";
@@ -525,11 +564,29 @@ namespace Wyvern
                 rightBar.localScale = new Vector3(1f, Mathf.Clamp01(rightRpm), 1f);
                 fuelBar.localScale = new Vector3(1f, Mathf.Clamp01(fuel), 1f);
                 throttleBar.localScale = new Vector3(Mathf.Clamp01(throttle), 1f, 1f);
-                if (spreadIcon != null && foldedIcon != null)
+                UpdateWingSideIcon(wingState.LeftPos, wingState.LeftJammed, wingState.LeftDetached,
+                    leftSpread, leftFolded, leftTransit, leftSpreadR, leftFoldedR, leftTransitR);
+                UpdateWingSideIcon(wingState.RightPos, wingState.RightJammed, wingState.RightDetached,
+                    rightSpread, rightFolded, rightTransit, rightSpreadR, rightFoldedR, rightTransitR);
+            }
+
+            private void UpdateWingSideIcon(float pos, bool jammed, bool detached,
+                GameObject spread, GameObject folded, GameObject transit,
+                Renderer spreadR, Renderer foldedR, Renderer transitR)
+            {
+                var showSpread = !detached && pos >= 0.95f;
+                var showFolded = !detached && pos <= 0.05f;
+                var showTransit = !detached && !showSpread && !showFolded;
+                if (spread != null && spread.activeSelf != showSpread) spread.SetActive(showSpread);
+                if (folded != null && folded.activeSelf != showFolded) folded.SetActive(showFolded);
+                if (transit != null && transit.activeSelf != showTransit) transit.SetActive(showTransit);
+
+                var activeRenderer = showSpread ? spreadR : (showFolded ? foldedR : (showTransit ? transitR : null));
+                if (activeRenderer != null)
                 {
-                    var folded = wingPosition < 0.5f;
-                    spreadIcon.SetActive(!folded);
-                    foldedIcon.SetActive(folded);
+                    wingBlock.SetColor(BaseColorProp, jammed ? WingJamBase : WingNormalBase);
+                    wingBlock.SetColor(EmissiveColor, jammed ? WingJamEmit : WingNormalEmit);
+                    activeRenderer.SetPropertyBlock(wingBlock);
                 }
             }
 

@@ -29,9 +29,10 @@ public static partial class WyvernFirstFlight
         if (includedPaths == null || buildManifest == null)
             throw new InvalidOperationException("The pinned Blueprinter manifest builder is unavailable.");
         var included = (HashSet<string>)includedPaths.Invoke(null, new object[] { roots });
-        var manifest = included == null ? null : buildManifest.Invoke(null, new object[] { Title, Version, roots, included });
+        var manifest = included == null ? null : (PatchManifest)buildManifest.Invoke(null, new object[] { Title, Version, roots, included });
         if (manifest == null)
             throw new InvalidOperationException("Blueprinter rejected the reference or operation manifest.");
+        ValidateUniquePatchLocations(manifest);
 
         File.WriteAllText(ManifestAsset, JsonUtility.ToJson(manifest, true));
         AssetDatabase.ImportAsset(ManifestAsset, ImportAssetOptions.ForceUpdate);
@@ -67,5 +68,35 @@ public static partial class WyvernFirstFlight
         }
 
         File.Copy(Path.Combine(BundleCache, Mod), output, overwrite: true);
+    }
+
+    private static void ValidateUniquePatchLocations(PatchManifest manifest)
+    {
+        var seen = new Dictionary<string, int>(StringComparer.Ordinal);
+        var duplicates = new List<string>();
+        foreach (var patch in manifest.Patches)
+        {
+            if (patch?.PatchLocations == null)
+                continue;
+            foreach (var loc in patch.PatchLocations)
+            {
+                if (loc == null)
+                    continue;
+                var locator = loc.asset != null ? loc.asset.locator ?? string.Empty : string.Empty;
+                var key = $"{locator}|{loc.hierarchyPath ?? string.Empty}|{loc.componentType ?? string.Empty}|{loc.componentIndex}|{loc.memberPath ?? string.Empty}";
+                if (seen.TryGetValue(key, out var count))
+                {
+                    seen[key] = count + 1;
+                    if (count == 1)
+                        duplicates.Add(key);
+                }
+                else
+                {
+                    seen[key] = 1;
+                }
+            }
+        }
+        if (duplicates.Count > 0)
+            throw new InvalidOperationException($"Duplicate Blueprinter PatchLocation keys detected: {string.Join("; ", duplicates)}");
     }
 }

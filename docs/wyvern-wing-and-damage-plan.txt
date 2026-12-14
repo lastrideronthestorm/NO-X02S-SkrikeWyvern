@@ -1,5 +1,5 @@
 ﻿X-02S STRIKE WYVERN
-Wing handling, damage display, and wingtip jam implementation plan
+Wing handling, damage display, wingtip jams, and weapon mounting plan
 
 1. Balance the wing configurations
 
@@ -96,7 +96,50 @@ position. Indicate the affected side in the cockpit readout, for example
 WING L JAM or WING R JAM. Keep the normal gear and hook indications
 readable in both day and dusk conditions.
 
-5. Verify and tune in stages
+5. Fix the rear underside opening and main-bay missile placement
+
+Record the reported rear underside hole when the railgun is absent or
+unselected. Inspect which white underside mesh normally closes this
+opening and how its visibility changes with loadout and deployment.
+Separate the permanent bay enclosure from the moving railgun mechanism.
+Keep the required enclosure visible with an empty bay or missile loadout,
+and restore proper closure when the EML is deselected and stowed. Fit
+the enclosure to the existing body and doors so it stays closed from
+rear and underside views while allowing the correct deployment clearance.
+
+Record the reported main-bay missiles clipping through the forward
+underside. Locate the actual volume occupied by the railgun and use that
+same compartment for the alternative missile loadout. Fit the missile
+rack, mount origins and launcher transforms to the available bay volume.
+Check the largest allowed missile and multi-round rack. Restrict or
+adapt any option that cannot physically fit.
+
+Animate the rack and its loaded missiles together from their stored pose
+to a release pose clear of the doors and aircraft skin. Derive the rack
+movement from the actual bay mechanism instead of relying solely on a
+fixed downward offset. Preserve the Main Weapon Bay choice between the
+EML and missiles. Verify that main-bay deployment operates its own doors
+and that side-bay deployment operates the side doors and lowering racks.
+Hold firing until the appropriate doors and rack reach release clearance.
+Return the rack and doors to their stowed positions after launch.
+
+6. Fix missiles moving relative to their pylons
+
+Record the reported jitter and apparent floating of loaded pylon missiles
+during abrupt aircraft motion. Inspect each mount's transform hierarchy,
+owning aircraft part, animation update order and rigidbody interpolation.
+Measure the loaded missile's pose relative to its pylon through hard
+pitch, roll and yaw inputs to identify where their motion diverges.
+
+Bind each loaded store and rack to the correct pylon or moving hardpoint
+through the game's attachment system. Use a consistent local mount pose
+and synchronized animation/physics updates. Cover external pylons and
+the animated internal racks, including wing configuration changes.
+Preserve the normal release handoff so a fired missile leaves the mount
+at the correct pose and inherited velocity. Verify weapon jettison,
+pylon or parent-part detachment, loadout changes and respawn.
+
+7. Verify and tune in stages
 
 - Asset and UI check. Compare the two prepared outlines to the model
   at both endpoints. Trigger damage on each mapped part and confirm
@@ -106,6 +149,17 @@ readable in both day and dusk conditions.
   folded, and in transit. Exercise speed changes, gear extension, and
   the parked toggle. Verify actual position, cockpit indication and
   damage UI agree. Confirm the opposite side can still move.
+- Bay enclosure and storage check. Inspect empty, missile and EML
+  loadouts from rear and underside views. Select and deselect the EML,
+  deploy and stow it, and confirm the reported hole is closed in every
+  intended closed state. Inspect all supported internal missile racks
+  while stored, lowering, firing and retracting. Confirm the correct bay
+  opens and each weapon clears the model before release.
+- Pylon attachment check. Capture loaded missiles relative to their
+  pylons during abrupt pitch, roll and yaw, wing transitions and camera
+  changes at normal and reduced frame rates. Confirm the local attachment
+  pose stays stable and that release, jettison and detachment remain
+  correct.
 - Flight balance check. Use the existing probe to compare the baseline
   build and candidate at matched airspeed, altitude, fuel, loadout and
   health. Hold spread and folded positions in the probe at the same
@@ -118,7 +172,7 @@ readable in both day and dusk conditions.
   abrupt pitch, roll or neutral trim drift. Each attached damaged tip
   freezes on the side and at the position where it was hit. The
   cockpit and damage UI depict the resulting configuration correctly.
+  The closed rear underside has a continuous enclosure, main-bay missiles
+  occupy and deploy from the shared railgun compartment, and loaded
+  missiles remain visibly attached to their racks through aircraft motion.
 
-The existing loadout-dependent roll and pitch reports remain a separate
-investigation. Use the same loadout and damage state for each comparison
-so those observations do not obscure the wing configuration effect.

@@ -1,6 +1,6 @@
 {
   "name": "Wyvern.FirstFlight.Editor",
-  "references": ["Blueprinter.Editor"],
+  "references": ["Blueprinter.Editor", "UnityEngine.UI"],
   "includePlatforms": ["Editor"],
   "overrideReferences": true,
   "precompiledReferences": ["Assembly-CSharp.dll", "Mirage.dll"],
