@@ -2,6 +2,8 @@
 
 This mod adds the X-02S Strike Wyvern from *Ace Combat 7: Skies Unknown* as a playable aircraft in *Nuclear Option*.
 
+<img width="1694" height="854" alt="Captura de pantalla 2026-12-15 145333" src="https://github.com/user-attachments/assets/c5d9ce3f-8a90-48f2-ab2a-39e071b532e0" />
+
 ## Requirements
 
 - Nuclear Option 0.34.6 (Steam build 26327221)
