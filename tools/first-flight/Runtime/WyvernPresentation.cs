@@ -16,13 +16,21 @@ namespace Wyvern
             AccessTools.FieldRefAccess<Turbojet, bool>("operable");
         private static readonly AccessTools.FieldRef<NavLights, bool> LightsOn =
             AccessTools.FieldRefAccess<NavLights, bool>("isOn");
+        private static readonly AccessTools.FieldRef<TargetCam, Camera> TargetCamCamera =
+            AccessTools.FieldRefAccess<TargetCam, Camera>("cam");
+        private static readonly AccessTools.FieldRef<TargetCam, bool> TargetCamIrMode =
+            AccessTools.FieldRefAccess<TargetCam, bool>("IRMode");
         private static readonly int EmissiveColor = Shader.PropertyToID("_EmissionColor");
+        private static readonly int EmissionMapProp = Shader.PropertyToID("_EmissionMap");
         private static readonly int BaseColorFactor = Shader.PropertyToID("baseColorFactor");
         private static readonly int BaseColorTexture = Shader.PropertyToID("baseColorTexture");
         private static readonly int BaseMapSt = Shader.PropertyToID("_BaseMap_ST");
         private static readonly int EmissionMapSt = Shader.PropertyToID("_EmissionMap_ST");
         private static readonly Quaternion Ac7PanelTilt = Quaternion.Euler(12f, 0f, 0f);
         private static readonly Color SlimeOn = new Color(0.55f, 1.35f, 0.45f);
+        private static readonly Color TargetCamIrEmission = new Color(0.52f, 0.56f, 0.53f, 1f);
+        private static readonly Color TargetCamOpticalEmission = new Color(0.80f, 0.80f, 0.80f, 1f);
+        private const float RadarEmissionScale = 1.25f;
         private static readonly Color[] LiveryTints =
         {
             Color.white,                             // 0: Sol 1 / Mihaly (default Strike Wyvern)
@@ -66,8 +74,27 @@ namespace Wyvern
         private readonly Renderer strobe;
         private readonly Renderer[] slimeLights;
         private readonly LiveryTarget[] liveryTargets;
+        private readonly Renderer scopeRenderer;
+        private readonly Color scopeBaseEmission;
+        private readonly bool hasScopeEmission;
+        private readonly GameObject radarTitleObj;
+        private readonly GameObject targetCamScreenObj;
+        private readonly Renderer targetCamScreenRenderer;
         private readonly MaterialPropertyBlock slimeBlock = new MaterialPropertyBlock();
         private readonly MaterialPropertyBlock liveryBlock = new MaterialPropertyBlock();
+        private readonly MaterialPropertyBlock scopeBlock = new MaterialPropertyBlock();
+        private readonly MaterialPropertyBlock targetCamBlock = new MaterialPropertyBlock();
+        private Camera panelCamera;
+        private RenderTexture originalFeed;
+        private float originalAspect;
+        private static readonly AccessTools.FieldRef<TargetCam, Camera> TargetCamOverlay =
+            AccessTools.FieldRefAccess<TargetCam, Camera>("UICam");
+        private Camera panelOverlay;
+        private int originalOverlayMask;
+        private RenderTexture panelFeed;
+        private Texture lastTargetCamTex;
+        private bool? lastTargetCamIr;
+        private bool? lastFallbackCamActive;
         private bool? lastSlimeOn;
         private int lastLiveryIndex = -1;
         private float nextReadout;
@@ -108,17 +135,15 @@ namespace Wyvern
                     .Concat(tachLeft).Concat(tachRight))
                     if (needle != null) needle.gameObject.SetActive(false);
                 // Override only emission color, retaining the shared live texture.
-                var scope = board.Find("tacScreen")?.GetComponent<Renderer>();
-                if (scope != null && scope.sharedMaterial != null && scope.sharedMaterial.HasProperty(EmissiveColor))
+                scopeRenderer = board.Find("tacScreen")?.GetComponent<Renderer>();
+                if (scopeRenderer != null && scopeRenderer.sharedMaterial != null && scopeRenderer.sharedMaterial.HasProperty(EmissiveColor))
                 {
-                    var scopeBlock = new MaterialPropertyBlock();
-                    scope.GetPropertyBlock(scopeBlock);
-                    var scopeEmission = scope.sharedMaterial.GetColor(EmissiveColor);
-                    // The stock emission is 2.0; 1.25 yields 2.5 for day/dusk testing.
-                    const float radarEmissionScale = 1.25f;
-                    scopeBlock.SetColor(EmissiveColor, new Color(scopeEmission.r * radarEmissionScale,
-                        scopeEmission.g * radarEmissionScale, scopeEmission.b * radarEmissionScale, scopeEmission.a));
-                    scope.SetPropertyBlock(scopeBlock);
+                    hasScopeEmission = true;
+                    scopeBaseEmission = scopeRenderer.sharedMaterial.GetColor(EmissiveColor);
+                    // The stock emission is 2.0; 1.25 yields 2.5 for day/dusk radar scope visibility.
+                    scopeBlock.Clear();
+                    scopeBlock.SetColor(EmissiveColor, scopeBaseEmission * RadarEmissionScale);
+                    scopeRenderer.SetPropertyBlock(scopeBlock);
                 }
                 var swpRoot = ac7Root.Find(Bindings.Ac7MfdWeaponOverlay);
                 if (swpRoot != null)
@@ -128,8 +153,14 @@ namespace Wyvern
                     swpAgm = swpRoot.Find(Bindings.Ac7SwpAgm)?.gameObject;
                 }
                 annunciator = CreateReadout(board.Find(Bindings.CockpitAnnunciator), "", 0.00072f);
-                if (board.Find(Bindings.IntegratedMfd) != null)
+                var mfdRoot = board.Find(Bindings.IntegratedMfd);
+                if (mfdRoot != null)
+                {
                     integrated = new IntegratedReadouts(board);
+                    radarTitleObj = board.Find("MfdRadarTitle")?.gameObject;
+                    targetCamScreenObj = mfdRoot.Find(Bindings.MfdTargetCamScreen)?.gameObject;
+                    targetCamScreenRenderer = targetCamScreenObj != null ? targetCamScreenObj.GetComponent<Renderer>() : null;
+                }
                 else
                 {
                     flight.characterSize = 0.0015f;
@@ -226,6 +257,7 @@ namespace Wyvern
                 }
             }
             UpdateLivery();
+            UpdateTargetCamDisplay();
             if (ac7Root != null)
                 UpdateAc7Instruments();
             if (Time.unscaledTime < nextReadout)
@@ -361,6 +393,118 @@ namespace Wyvern
         private static string FitDisplayName(string name) =>
             name.Length <= 21 ? name : name.Substring(0, 20) + "…";
 
+        internal void ReleasePanelFeed()
+        {
+            if (panelFeed == null)
+                return;
+            if (panelCamera != null && panelCamera.targetTexture == panelFeed)
+            {
+                panelCamera.targetTexture = originalFeed;
+                panelCamera.aspect = originalAspect;
+                panelCamera.ResetProjectionMatrix();
+            }
+            if (panelOverlay != null)
+                panelOverlay.cullingMask = originalOverlayMask;
+            panelOverlay = null;
+            panelCamera = null;
+            originalFeed = null;
+            panelFeed.Release();
+            UnityEngine.Object.Destroy(panelFeed);
+            panelFeed = null;
+        }
+
+        private void FramePanelFeed(Camera camera, Camera overlay)
+        {
+            // Retain the native optical/IR processing but project directly onto the Wyvern glass.
+            if (panelCamera != camera || panelOverlay != overlay || camera.targetTexture != panelFeed)
+            {
+                ReleasePanelFeed();
+                panelCamera = camera;
+                originalFeed = camera.targetTexture;
+                originalAspect = camera.aspect;
+                var descriptor = originalFeed.descriptor;
+                descriptor.width = 819;
+                descriptor.height = 995;
+                // The wide stock labels extend beyond the portrait glass.
+                panelOverlay = overlay;
+                if (overlay != null)
+                {
+                    originalOverlayMask = overlay.cullingMask;
+                    overlay.cullingMask = 0;
+                }
+                panelFeed = new RenderTexture(descriptor) { name = "Wyvern tactical display" };
+                camera.targetTexture = panelFeed;
+            }
+            // Keep the full horizontal view as the panel gets taller. Leave the game's
+            // fieldOfView value available to its zoom interpolation on the next frame.
+            camera.aspect = (float)panelFeed.width / panelFeed.height;
+            camera.ResetProjectionMatrix();
+            var projection = camera.projectionMatrix;
+            float fit = Mathf.Min(1f, camera.aspect / originalAspect);
+            projection.m00 *= fit;
+            projection.m11 *= fit;
+            camera.projectionMatrix = projection;
+        }
+
+        private void UpdateTargetCamDisplay()
+        {
+            if (targetCamScreenRenderer == null && !hasScopeEmission)
+                return;
+
+            var tc = aircraft != null ? aircraft.targetCam : null;
+            var cam = tc != null ? TargetCamCamera(tc) : null;
+            var camFeedActive = cam != null && cam.isActiveAndEnabled && cam.targetTexture != null;
+            var inCockpit = scopeRenderer == null || scopeRenderer.enabled;
+            var irMode = tc != null && TargetCamIrMode(tc);
+
+            if (targetCamScreenObj != null && targetCamScreenRenderer != null)
+            {
+                var showFullTargetCam = camFeedActive && inCockpit;
+                if (targetCamScreenObj.activeSelf != showFullTargetCam)
+                    targetCamScreenObj.SetActive(showFullTargetCam);
+                if (radarTitleObj != null && radarTitleObj.activeSelf == camFeedActive)
+                    radarTitleObj.SetActive(!camFeedActive);
+                if (scopeRenderer != null && scopeRenderer.forceRenderingOff != camFeedActive)
+                    scopeRenderer.forceRenderingOff = camFeedActive;
+
+                if (showFullTargetCam)
+                {
+                    FramePanelFeed(cam, TargetCamOverlay(tc));
+                    var tex = panelFeed;
+                    if (tex != lastTargetCamTex || lastTargetCamIr != irMode)
+                    {
+                        lastTargetCamTex = tex;
+                        lastTargetCamIr = irMode;
+                        targetCamBlock.Clear();
+                        if (tex != null)
+                            targetCamBlock.SetTexture(EmissionMapProp, tex);
+                        targetCamBlock.SetColor(EmissiveColor, irMode ? TargetCamIrEmission : TargetCamOpticalEmission);
+                        targetCamScreenRenderer.SetPropertyBlock(targetCamBlock);
+                    }
+                }
+                else
+                {
+                    ReleasePanelFeed();
+                    lastTargetCamTex = null;
+                    lastTargetCamIr = null;
+                }
+                return;
+            }
+
+            if (hasScopeEmission && scopeRenderer != null &&
+                (lastFallbackCamActive != camFeedActive || (camFeedActive && lastTargetCamIr != irMode)))
+            {
+                lastFallbackCamActive = camFeedActive;
+                lastTargetCamIr = camFeedActive ? irMode : (bool?)null;
+                var emission = camFeedActive
+                    ? (irMode ? TargetCamIrEmission : TargetCamOpticalEmission)
+                    : scopeBaseEmission * RadarEmissionScale;
+                scopeBlock.Clear();
+                scopeBlock.SetColor(EmissiveColor, emission);
+                scopeRenderer.SetPropertyBlock(scopeBlock);
+            }
+        }
+
         private void UpdateLivery()
         {
             if (liveryTargets == null || liveryTargets.Length == 0)
@@ -394,7 +538,7 @@ namespace Wyvern
                 var target = liveryTargets[i];
                 if (target.Renderer == null)
                     continue;
-                if (target.Slot == WyvernMaterialSlot.Ext1 || target.Slot == WyvernMaterialSlot.Ext2)
+                if (target.Slot == WyvernMaterialSlot.Ext1 || target.Slot == WyvernMaterialSlot.Ext2 || target.Slot == WyvernMaterialSlot.Ext3)
                 {
                     liveryBlock.Clear();
                     liveryBlock.SetColor(target.ColorProperty, presetTint);
@@ -500,7 +644,7 @@ namespace Wyvern
                 {
                     var anchor = board.Find(name);
                     var glyphs = new GameObject("DisplayText", typeof(RectTransform)) { layer = anchor.gameObject.layer };
-                    glyphs.transform.SetParent(anchor, false);
+                    // TMP Awake must initialize its renderer before an inactive camera anchor can disable it.
                     var text = glyphs.AddComponent<TextMeshPro>();
                     text.rectTransform.sizeDelta = Vector2.zero;
                     text.font = displayFont;
@@ -510,6 +654,7 @@ namespace Wyvern
                     text.enableWordWrapping = false;
                     text.richText = false;
                     text.text = value;
+                    glyphs.transform.SetParent(anchor, false);
                     return text;
                 }
 
@@ -523,9 +668,9 @@ namespace Wyvern
                 Make("MfdFlightLabels", "SPD\nALT\nAGL\nHDG", 0.147f, LabelColor);
                 Make("MfdStatusLabels", "GEAR\nWING\nHOOK", 0.103f, LabelColor);
                 store = Make("MfdSystemStore", "", 0.121f, ValueColor);
-                leftRpm = Make(Bindings.EngineReadout, "", 0.109f, ValueColor, TextAlignmentOptions.Top);
-                rightRpm = Make("MfdRightRpm", "", 0.109f, ValueColor, TextAlignmentOptions.Top);
-                fuel = Make("MfdFuel", "", 0.109f, ValueColor, TextAlignmentOptions.Top);
+                leftRpm = Make(Bindings.EngineReadout, "", 0.088f, ValueColor, TextAlignmentOptions.Top);
+                rightRpm = Make("MfdRightRpm", "", 0.088f, ValueColor, TextAlignmentOptions.Top);
+                fuel = Make("MfdFuel", "", 0.088f, ValueColor, TextAlignmentOptions.Top);
                 Make("MfdThrottleLabel", "THR", 0.120f, LabelColor);
                 throttle = Make(Bindings.ThrottleReadout, "", 0.120f, ValueColor, TextAlignmentOptions.TopRight);
 

@@ -27,18 +27,27 @@ public static partial class WyvernFirstFlight
             node => node.Contains("Nozzle"));
         var hook = SliceTrack(showcase, Bindings.HookClip, 95, 120,
             node => node.IndexOf("Hook", StringComparison.OrdinalIgnoreCase) >= 0);
-        var bayDoors = SliceTrack(showcase, Bindings.BayDoorsClip, 80, 100,
-            node => node.StartsWith("BarDoor", StringComparison.Ordinal));
-        var sidePylons = SliceTrack(showcase, Bindings.SidePylonsClip, 90, 100,
-            node => node.Contains("OuterPylon"));
+        var bayDoorsLeft = SliceTrack(showcase, Bindings.BayDoorsClipLeft, 80, 100,
+            node => node == "BarDoor3_254" || node == "BarDoor4_252");
+        var bayDoorsRight = SliceTrack(showcase, Bindings.BayDoorsClipRight, 80, 100,
+            node => node == "BarDoor1_250" || node == "BarDoor2_248");
+        var sidePylonsLeft = SliceTrack(showcase, Bindings.SidePylonsClipLeft, 90, 100,
+            node => node == "PortOuterPylon_262");
+        var sidePylonsRight = SliceTrack(showcase, Bindings.SidePylonsClipRight, 90, 100,
+            node => node == "StarOuterPylon_259");
         var flareDoors = SliceTrack(showcase, Bindings.FlareDoorsClip, 90, 100,
             node => node.Contains("CMDoor"));
         var gunHatch = SliceTrack(showcase, Bindings.GunHatchClip, 165, 170,
             node => node.StartsWith("GunHatch", StringComparison.Ordinal));
         var railgun = SliceTrack(showcase, Bindings.RailgunClip, 120, 155,
             node => node.StartsWith("Railgun", StringComparison.Ordinal));
-        VerifyMotion(gear, canopy, wingsLeft, wingsRight, nozzles, hook, bayDoors, sidePylons, flareDoors, gunHatch, railgun);
-        return new[] { gear, canopy, wingsLeft, wingsRight, nozzles, hook, bayDoors, sidePylons, gunHatch, railgun, flareDoors };
+        VerifyMotion(gear, canopy, wingsLeft, wingsRight, nozzles, hook,
+            bayDoorsLeft, bayDoorsRight, sidePylonsLeft, sidePylonsRight, flareDoors, gunHatch, railgun);
+        return new[]
+        {
+            gear, canopy, wingsLeft, wingsRight, nozzles, hook,
+            bayDoorsLeft, bayDoorsRight, sidePylonsLeft, sidePylonsRight, gunHatch, railgun, flareDoors,
+        };
     }
 
     private static AnimationClip SliceTrack(AnimationClip source, string name, int startFrame, int endFrame,
@@ -75,7 +84,8 @@ public static partial class WyvernFirstFlight
     }
 
     private static void VerifyMotion(AnimationClip gear, AnimationClip canopy, AnimationClip wingsLeft,
-        AnimationClip wingsRight, AnimationClip nozzles, AnimationClip hook, AnimationClip bayDoors, AnimationClip sidePylons,
+        AnimationClip wingsRight, AnimationClip nozzles, AnimationClip hook,
+        AnimationClip bayDoorsLeft, AnimationClip bayDoorsRight, AnimationClip sidePylonsLeft, AnimationClip sidePylonsRight,
         AnimationClip flareDoors, AnimationClip gunHatch, AnimationClip railgun)
     {
         RequirePivots(gear, "NoseGearMain_214", "PortGearMain_232", "StarGearMain_222", "NoseGearDoor3_192",
@@ -90,15 +100,21 @@ public static partial class WyvernFirstFlight
             "PortOutsideNozzleFlap1_124", "StarOutsideNozzleFlap1_170",
             "PortInsideNozzleBlade1_92", "StarInsideNozzleBlade1_172");
         RequirePivots(hook, "LandingHookDoor_83", "landingHook_81");
-        RequirePivots(bayDoors, "BarDoor1_250", "BarDoor2_248", "BarDoor3_254", "BarDoor4_252");
-        RequirePivots(sidePylons, "PortOuterPylon_262", "StarOuterPylon_259");
+        RequirePivots(bayDoorsLeft, "BarDoor3_254", "BarDoor4_252");
+        RequirePivots(bayDoorsRight, "BarDoor1_250", "BarDoor2_248");
+        RequirePivots(sidePylonsLeft, "PortOuterPylon_262");
+        RequirePivots(sidePylonsRight, "StarOuterPylon_259");
         RequirePivots(flareDoors, "PortCMDoor_273", "StarCMDoor_271");
         RequirePivots(gunHatch, "GunHatch_85");
         RequirePivots(railgun, "RailgunPodDoor1_1", "RailgunPodDoor2_0", "RailgunArm1_10", "Railgun_9",
             "RailgunArm2_4", "RailgunPowerCable_3", "RailgunPowerCableEnd_2", "RailgunROT_7",
             "Railgunsight_8", "RailgunBarrel1_5", "RailgunBarrel2_6");
 
-        var allTracks = new[] { gear, canopy, wingsLeft, wingsRight, nozzles, hook, bayDoors, sidePylons, flareDoors, gunHatch, railgun };
+        var allTracks = new[]
+        {
+            gear, canopy, wingsLeft, wingsRight, nozzles, hook,
+            bayDoorsLeft, bayDoorsRight, sidePylonsLeft, sidePylonsRight, flareDoors, gunHatch, railgun,
+        };
         var allPaths = allTracks.SelectMany(track => AnimationUtility.GetCurveBindings(track)
             .Select(binding => binding.path).Distinct()).ToArray();
         var liveSurfaces = Bindings.Surfaces.Select(surface => surface.ModelPivot).ToArray();
@@ -136,7 +152,8 @@ public static partial class WyvernFirstFlight
                 new[] { "StarWingtip_74", "StarCanardTip_57", "StarElevon_49", "StarPressureReliefDoor_79" });
             VerifyNozzleTrack(model, nodes, nozzles);
             VerifyHookTrack(model, nodes, hook);
-            VerifyWeaponTracks(model, nodes, bayDoors, sidePylons, flareDoors, gunHatch, railgun);
+            VerifyWeaponTracks(model, nodes, bayDoorsLeft, bayDoorsRight, sidePylonsLeft, sidePylonsRight,
+                flareDoors, gunHatch, railgun);
         }
         finally
         {
@@ -144,24 +161,83 @@ public static partial class WyvernFirstFlight
         }
     }
 
-    private static void VerifyWeaponTracks(GameObject model, Transform[] nodes, AnimationClip bayDoors,
-        AnimationClip sidePylons, AnimationClip flareDoors, AnimationClip gunHatch, AnimationClip railgun)
+    private static float VerifySideDoorIsolation(GameObject model, AnimationClip clip, string side,
+        Transform[] activeDoors, Transform[] oppositeDoors)
     {
-        var barDoor = FindNode(nodes, "BarDoor1_250");
-        bayDoors.SampleAnimation(model, 0f);
-        var closedBay = barDoor.localRotation;
-        bayDoors.SampleAnimation(model, bayDoors.length);
-        var bayTravel = Quaternion.Angle(closedBay, barDoor.localRotation);
-        if (bayTravel < 30f)
-            throw new InvalidOperationException($"Ventral bay doors did not open cleanly ({bayTravel:F1} deg).");
+        clip.SampleAnimation(model, 0f);
+        var activeClosed = activeDoors.Select(door => door.localRotation).ToArray();
+        var oppositeClosed = oppositeDoors.Select(door => door.localRotation).ToArray();
+        clip.SampleAnimation(model, clip.length);
+        var minTravel = float.MaxValue;
+        for (var i = 0; i < activeDoors.Length; i++)
+        {
+            var angle = Quaternion.Angle(activeClosed[i], activeDoors[i].localRotation);
+            if (angle < 30f)
+                throw new InvalidOperationException($"{side} side bay door {activeDoors[i].name} did not open cleanly ({angle:F1} deg).");
+            minTravel = Mathf.Min(minTravel, angle);
+        }
+        for (var i = 0; i < oppositeDoors.Length; i++)
+        {
+            var leak = Quaternion.Angle(oppositeClosed[i], oppositeDoors[i].localRotation);
+            if (leak >= 0.1f)
+                throw new InvalidOperationException($"{side} bay clip moved opposite door {oppositeDoors[i].name} ({leak:F2} deg).");
+        }
+        clip.SampleAnimation(model, 0f);
+        return minTravel;
+    }
 
-        var sidePylon = FindNode(nodes, "PortOuterPylon_262");
-        sidePylons.SampleAnimation(model, 0f);
-        var stowedPylon = sidePylon.localPosition;
-        sidePylons.SampleAnimation(model, sidePylons.length);
-        var pylonTravel = Vector3.Distance(stowedPylon, sidePylon.localPosition);
-        if (pylonTravel < 0.001f)
-            throw new InvalidOperationException($"Retractable under-intake pylon did not extend ({pylonTravel:F4}).");
+    private static float VerifySidePylonIsolation(GameObject model, AnimationClip clip, string side,
+        Transform activePylon, Transform oppositePylon)
+    {
+        clip.SampleAnimation(model, 0f);
+        var activeStowed = activePylon.localPosition;
+        var oppositeStowed = oppositePylon.localPosition;
+        clip.SampleAnimation(model, clip.length);
+        var travel = Vector3.Distance(activeStowed, activePylon.localPosition);
+        if (travel < 0.001f)
+            throw new InvalidOperationException($"{side} under-intake pylon {activePylon.name} did not extend ({travel:F4}).");
+        var leak = Vector3.Distance(oppositeStowed, oppositePylon.localPosition);
+        if (leak >= 1e-5f)
+            throw new InvalidOperationException($"{side} pylon clip moved opposite pylon {oppositePylon.name} ({leak:F6}).");
+        clip.SampleAnimation(model, 0f);
+        return travel;
+    }
+
+    private static void VerifyWeaponTracks(GameObject model, Transform[] nodes, AnimationClip bayDoorsLeft,
+        AnimationClip bayDoorsRight, AnimationClip sidePylonsLeft, AnimationClip sidePylonsRight,
+        AnimationClip flareDoors, AnimationClip gunHatch, AnimationClip railgun)
+    {
+        var portDoor3 = FindNode(nodes, "BarDoor3_254");
+        var portDoor4 = FindNode(nodes, "BarDoor4_252");
+        var starDoor1 = FindNode(nodes, "BarDoor1_250");
+        var starDoor2 = FindNode(nodes, "BarDoor2_248");
+        var portPylon = FindNode(nodes, "PortOuterPylon_262");
+        var starPylon = FindNode(nodes, "StarOuterPylon_259");
+
+        bayDoorsLeft.SampleAnimation(model, 0f);
+        bayDoorsRight.SampleAnimation(model, 0f);
+        sidePylonsLeft.SampleAnimation(model, 0f);
+        sidePylonsRight.SampleAnimation(model, 0f);
+
+        foreach (var portNode in new[] { portDoor3, portDoor4, portPylon })
+        {
+            var centerX = BoundsOf(portNode.GetComponentsInChildren<Renderer>(true)).center.x;
+            if (centerX >= 0f)
+                throw new InvalidOperationException($"Expected port node {portNode.name} on -X side, found center.x={centerX:F3}.");
+        }
+        foreach (var starNode in new[] { starDoor1, starDoor2, starPylon })
+        {
+            var centerX = BoundsOf(starNode.GetComponentsInChildren<Renderer>(true)).center.x;
+            if (centerX <= 0f)
+                throw new InvalidOperationException($"Expected starboard node {starNode.name} on +X side, found center.x={centerX:F3}.");
+        }
+
+        var leftBayTravel = VerifySideDoorIsolation(model, bayDoorsLeft, "left",
+            new[] { portDoor3, portDoor4 }, new[] { starDoor1, starDoor2 });
+        var rightBayTravel = VerifySideDoorIsolation(model, bayDoorsRight, "right",
+            new[] { starDoor1, starDoor2 }, new[] { portDoor3, portDoor4 });
+        var leftPylonTravel = VerifySidePylonIsolation(model, sidePylonsLeft, "left", portPylon, starPylon);
+        var rightPylonTravel = VerifySidePylonIsolation(model, sidePylonsRight, "right", starPylon, portPylon);
 
         var portCm = FindNode(nodes, "PortCMDoor_273");
         var starCm = FindNode(nodes, "StarCMDoor_271");
@@ -194,7 +270,7 @@ public static partial class WyvernFirstFlight
         if (podTravel < 80f || barrelTravel < 0.01f)
             throw new InvalidOperationException($"Railgun did not deploy cleanly (door {podTravel:F1} deg, barrel {barrelTravel:F4}).");
 
-        Debug.Log($"[Wyvern motion] Verified weapon tracks: bay {bayTravel:F1} deg, flare {flareTravel:F1} deg, hatch {hatchTravel:F1} deg, railgun door {podTravel:F1} deg.");
+        Debug.Log($"[Wyvern motion] Verified weapon tracks: bay L/R {leftBayTravel:F1}/{rightBayTravel:F1} deg, pylon L/R {leftPylonTravel:F4}/{rightPylonTravel:F4}, flare {flareTravel:F1} deg, hatch {hatchTravel:F1} deg, railgun door {podTravel:F1} deg.");
     }
 
     private static void VerifyHookTrack(GameObject model, Transform[] nodes, AnimationClip hook)

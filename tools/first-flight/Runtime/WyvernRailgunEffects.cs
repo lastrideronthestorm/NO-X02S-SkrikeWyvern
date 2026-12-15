@@ -1,24 +1,23 @@
-using System;
 using System.Linq;
-using HarmonyLib;
 using UnityEngine;
 using UnityEngine.Rendering;
 
 namespace Wyvern
 {
+    [DefaultExecutionOrder(1000)]
     internal sealed class WyvernRailgunEffects : MonoBehaviour
     {
-        private static readonly AccessTools.FieldRef<Gun, Transform[]> Muzzles =
-            AccessTools.FieldRefAccess<Gun, Transform[]>("muzzles");
-        private static Material lightMaterial;
-        private const float Lifetime = 0.48f;
-        private readonly LineRenderer[] lines = new LineRenderer[9];
-        private Vector3 direction;
-        private Vector3 sideways;
-        private Vector3 upward;
-        private Vector3 inheritedVelocity;
+        private const float Lifetime = 0.46f;
+        private static readonly int Emission = Shader.PropertyToID("_EmissionColor");
+        private static readonly Color White = new Color(12f, 11f, 14f);
+        private static readonly Color Violet = new Color(5f, 1.2f, 4f);
+        private static readonly Color Blue = new Color(1.4f, 2.6f, 7f);
+        private static Material glow;
+        private readonly MaterialPropertyBlock tint = new MaterialPropertyBlock();
+        private readonly LineRenderer[] strokes = new LineRenderer[24];
+        private Transform[] tips;
         private float started;
-        private int seed;
+        private float phase;
 
         internal static void OnShot(Gun __instance)
         {
@@ -28,91 +27,129 @@ namespace Wyvern
                 aircraft.definition?.jsonKey != Bindings.AircraftId)
                 return;
 
-            var muzzle = Muzzles(__instance)?.FirstOrDefault(item => item != null);
-            if (muzzle == null)
+            var markers = aircraft.GetComponentsInChildren<Transform>(true)
+                .Where(node => node.name == Bindings.DischargeTip).ToArray();
+            if (markers.Length != 2)
+                return;
+            if (glow == null)
+                glow = CreateGlow();
+            if (glow == null)
                 return;
 
             var effect = new GameObject("Wyvern EML discharge").AddComponent<WyvernRailgunEffects>();
-            effect.transform.position = muzzle.position;
-            effect.direction = muzzle.forward.normalized;
-            effect.sideways = muzzle.right.normalized;
-            effect.upward = muzzle.up.normalized;
-            effect.inheritedVelocity = aircraft.rb == null ? Vector3.zero : aircraft.rb.velocity;
+            effect.tips = markers;
             effect.started = Time.time;
-            effect.seed = UnityEngine.Random.Range(0, 100000);
-            effect.CreateLines();
+            effect.phase = Time.frameCount * 0.37f;
+            effect.CreateStrokes();
+            effect.Draw(0f);
         }
 
-        private void CreateLines()
+        private static Material CreateGlow()
         {
-            if (lightMaterial == null)
+            var shader = Shader.Find("Universal Render Pipeline/Lit");
+            if (shader == null)
+                return null;
+            // Soft edges in both axes let short streaks read as luminous flecks.
+            var falloff = new Texture2D(64, 64, TextureFormat.RGBA32, false, true)
             {
-                var shader = Shader.Find("Universal Render Pipeline/Lit");
-                if (shader == null)
-                {
-                    Destroy(gameObject);
-                    return;
-                }
-                lightMaterial = new Material(shader) { name = "Wyvern EML energy" };
-                lightMaterial.SetColor("_BaseColor", Color.black);
-                lightMaterial.EnableKeyword("_EMISSION");
-                lightMaterial.SetColor("_EmissionColor", new Color(2.7f, 5.0f, 8.0f));
-                lightMaterial.SetFloat("_Cull", (float)CullMode.Off);
-                lightMaterial.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+                wrapMode = TextureWrapMode.Clamp,
+                name = "Wyvern discharge falloff"
+            };
+            for (var y = 0; y < 64; y++)
+            for (var x = 0; x < 64; x++)
+            {
+                var uv = new Vector2(x, y) / 31.5f - Vector2.one;
+                var weight = Mathf.Max(0f, 1f - uv.sqrMagnitude);
+                falloff.SetPixel(x, y, Color.white * (weight * weight * weight));
             }
-            for (var index = 0; index < lines.Length; index++)
+            falloff.Apply(false, true);
+            var material = new Material(shader) { name = "Wyvern additive glow" };
+            material.SetOverrideTag("RenderType", "Transparent");
+            material.renderQueue = (int)RenderQueue.Transparent;
+            material.SetFloat("_Surface", 1f);
+            material.SetFloat("_SrcBlend", (float)BlendMode.One);
+            material.SetFloat("_DstBlend", (float)BlendMode.One);
+            material.SetFloat("_ZWrite", 0f);
+            material.SetFloat("_Cull", (float)CullMode.Off);
+            material.SetColor("_BaseColor", Color.black);
+            material.SetFloat("_SpecularHighlights", 0f);
+            material.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+            material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            material.EnableKeyword("_EMISSION");
+            material.SetTexture("_EmissionMap", falloff);
+            material.SetColor(Emission, White);
+            return material;
+        }
+
+        private void CreateStrokes()
+        {
+            for (var i = 0; i < strokes.Length; i++)
             {
-                var child = new GameObject(index == 0 ? "Energy core" : "Electrical arc");
+                var child = new GameObject(i < 3 ? "Flash" : "Spark");
                 child.transform.SetParent(transform, false);
                 var line = child.AddComponent<LineRenderer>();
                 line.useWorldSpace = false;
-                line.sharedMaterial = lightMaterial;
+                line.sharedMaterial = glow;
                 line.shadowCastingMode = ShadowCastingMode.Off;
                 line.receiveShadows = false;
-                line.numCapVertices = 3;
-                line.positionCount = index == 0 ? 2 : 13;
-                lines[index] = line;
+                line.positionCount = 2;
+                strokes[i] = line;
             }
         }
 
-        private void Update()
+        private void LateUpdate()
         {
             var age = Time.time - started;
-            if (age >= Lifetime)
+            if (age >= Lifetime || tips[0] == null || tips[1] == null)
             {
                 Destroy(gameObject);
                 return;
             }
-            if (lines[0] == null)
-                return;
+            Draw(age);
+        }
 
-            transform.position += inheritedVelocity * Time.deltaTime;
-            var intensity = Mathf.Clamp01(1f - age / Lifetime);
-            var travel = Mathf.Min(age * 58f, 20f);
-            var tail = Mathf.Max(0f, travel - 11f);
-            var flash = Mathf.Clamp01(1f - age / 0.16f);
-            lines[0].startWidth = (0.12f + flash * 0.75f) * intensity;
-            lines[0].endWidth = (0.08f + flash * 0.32f) * intensity;
-            lines[0].SetPosition(0, direction * tail);
-            lines[0].SetPosition(1, direction * (travel + 1.2f));
+        private void Draw(float age)
+        {
+            // Follow the rendered pose after the aircraft samples its animation.
+            transform.SetPositionAndRotation((tips[0].position + tips[1].position) * 0.5f,
+                Quaternion.Slerp(tips[0].rotation, tips[1].rotation, 0.5f));
+            var flash = Mathf.Clamp01(1f - age / 0.105f);
+            var forward = Vector3.forward;
+            Stroke(0, -forward * 0.8f, forward * 2.6f, 3.8f, Violet, flash * flash);
+            Stroke(1, -forward * 0.3f, forward * 1.9f, 1.5f, White, flash);
+            var head = 4f + age * 150f;
+            Stroke(2, forward * Mathf.Max(0f, head - 13f), forward * head,
+                0.25f + flash, Color.Lerp(Blue, White, flash), 1f - age / 0.21f);
 
-            var phase = Mathf.FloorToInt(age * 35f);
-            for (var index = 1; index < lines.Length; index++)
+            for (var i = 3; i < strokes.Length; i++)
             {
-                var line = lines[index];
-                line.startWidth = 0.045f * intensity;
-                line.endWidth = 0.012f * intensity;
-                var offset = index * 1.73f + seed * 0.001f;
-                for (var point = 0; point < line.positionCount; point++)
-                {
-                    var t = point / (float)(line.positionCount - 1);
-                    var envelope = Mathf.Sin(t * Mathf.PI) * (0.4f + 0.7f * intensity);
-                    var noiseA = Mathf.PerlinNoise(offset + point * 0.71f, phase * 0.13f) * 2f - 1f;
-                    var noiseB = Mathf.PerlinNoise(offset + 23f + point * 0.67f, phase * 0.17f) * 2f - 1f;
-                    line.SetPosition(point, direction * Mathf.Lerp(tail, travel + 1.2f, t) +
-                        (sideways * noiseA + upward * noiseB) * envelope);
-                }
+                var angle = phase + i * 2.4f;
+                var radial = new Vector3(Mathf.Cos(angle), Mathf.Sin(angle), 0f);
+                var spread = Mathf.Repeat(i * 0.618f, 1f);
+                var streak = i < 10;
+                var duration = streak ? 0.18f : Lifetime - spread * 0.16f;
+                var fade = Mathf.Clamp01(1f - age / duration);
+                var velocity = forward * (streak ? 52f + spread * 60f : 4f + spread * 24f)
+                    + radial * (3f + 9f * (1f - spread));
+                var end = velocity * (age + 0.009f);
+                var length = streak ? 4f * fade : 0.32f + spread * 0.38f;
+                var start = end - velocity.normalized * Mathf.Min(length, end.magnitude);
+                Stroke(i, start, end, streak ? 0.19f : 0.36f * fade,
+                    Color.Lerp(Blue, White, spread * 0.35f), fade * fade);
             }
+        }
+
+        private void Stroke(int index, Vector3 start, Vector3 end, float width, Color color, float intensity)
+        {
+            var line = strokes[index];
+            line.enabled = intensity > 0f;
+            if (!line.enabled)
+                return;
+            line.SetPosition(0, start);
+            line.SetPosition(1, end);
+            line.widthMultiplier = width;
+            tint.SetColor(Emission, color * intensity);
+            line.SetPropertyBlock(tint);
         }
     }
 }

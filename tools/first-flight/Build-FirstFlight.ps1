@@ -53,6 +53,8 @@ if (!(Test-Path -LiteralPath $stagedModel) -or
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Assets/weaponIcon_X02S_EML.png') `
     -Destination (Join-Path $iconFolder 'weaponIcon_X02S_EML.png') -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Assets/x02s_purchase_icon.png') `
+    -Destination (Join-Path $iconFolder 'x02s_purchase_icon.png') -Force
 foreach ($name in @('x02s_cockpit_outline.png', 'x02s_cockpit_folded.png')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Assets/$name") -Destination (Join-Path $iconFolder $name) -Force
 }
@@ -111,5 +113,5 @@ try {
 if ($Inspect) { Get-Item -LiteralPath $log; return }
 
 & (Join-Path $PSScriptRoot 'Compile-FlightPlugin.ps1') -Output $Output -Unity $Unity -Game $Game
-& (Join-Path $PSScriptRoot 'New-TestLivery.ps1') -OutputRoot (Join-Path $Output 'WyvernLiveries') -Project $Project -FolderName '1_Wyvern_Base_Template' -SlotIndex 1 -Size 2048
+& (Join-Path $PSScriptRoot 'New-TestLivery.ps1') -OutputRoot (Join-Path $Output 'WyvernLiveries') -Project $Project -FolderName '4_Wyvern_Base_Template' -SlotIndex 4 -Size 2048
 Get-FileHash -LiteralPath (Join-Path $Output 'X-02S Strike Wyvern_0.1.0.nobp'), (Join-Path $Output 'WyvernFlight.dll')

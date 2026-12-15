@@ -58,6 +58,7 @@ namespace Wyvern
     {
         private static readonly Dictionary<int, WyvernLiveryPack> Packs = new Dictionary<int, WyvernLiveryPack>();
         private static bool initialized;
+        private static bool migratedBaseTemplate;
 
         internal static void Initialize()
         {
@@ -95,6 +96,19 @@ namespace Wyvern
                     var pack = LoadPack(dir);
                     if (pack == null)
                         continue;
+                    // Older releases installed the editable base template over preset 1.
+                    // Keep its files intact while exposing it in the new template slot.
+                    if (pack.SlotIndex == 1 && pack.Name == "X-02S Base Template" &&
+                        pack.Author == "X-02S Base Texture Template")
+                    {
+                        pack.SlotIndex = 4;
+                        if (Packs.ContainsKey(4))
+                            continue;
+                        migratedBaseTemplate = true;
+                    }
+                    else if (pack.SlotIndex == 4 && migratedBaseTemplate &&
+                        pack.Name == "X-02S Base Template" && pack.Author == "X-02S Base Texture Template")
+                        continue;
                     Packs[pack.SlotIndex] = pack;
                     WyvernFlightPlugin.FlightLog?.LogInfo(
                         $"Loaded custom X-02S livery slot {pack.SlotIndex}: '{pack.Name}' " +
@@ -111,6 +125,11 @@ namespace Wyvern
         {
             Initialize();
             return Packs.TryGetValue(slotIndex, out pack);
+        }
+
+        internal static IEnumerable<int> Slots
+        {
+            get { Initialize(); return Packs.Keys; }
         }
 
         private static WyvernLiveryPack LoadPack(string directory)
@@ -158,7 +177,7 @@ namespace Wyvern
                 Engine = engine,
                 Ext1Tint = ext1Tint ?? Color.white,
                 Ext2Tint = ext2Tint ?? Color.white,
-                Ext3Tint = ext3Tint ?? Color.white,
+                Ext3Tint = ext3Tint ?? (ext3 == null ? (ext2Tint ?? ext1Tint ?? Color.white) : Color.white),
                 EngineTint = engineTint ?? Color.white,
             };
         }

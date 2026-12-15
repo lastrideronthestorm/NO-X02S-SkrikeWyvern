@@ -2,6 +2,7 @@ namespace Wyvern
 {
     internal static class Bindings
     {
+        internal const string DischargeTip = "WyvernDischargeTip";
         internal const string AircraftId = "X02S_Strike_Wyvern";
         internal const string VisualRoot = "WyvernVisual";
         internal const string GearClip = "WyvernGear";
@@ -10,8 +11,10 @@ namespace Wyvern
         internal const string WingClipRight = "WyvernWingtipsR";
         internal const string NozzleClip = "WyvernNozzles";
         internal const string HookClip = "WyvernHook";
-        internal const string BayDoorsClip = "WyvernBayDoors";
-        internal const string SidePylonsClip = "WyvernSidePylons";
+        internal const string BayDoorsClipLeft = "WyvernBayDoorsL";
+        internal const string BayDoorsClipRight = "WyvernBayDoorsR";
+        internal const string SidePylonsClipLeft = "WyvernSidePylonsL";
+        internal const string SidePylonsClipRight = "WyvernSidePylonsR";
         internal const string FlareDoorsClip = "WyvernFlareDoors";
         internal const string GunHatchClip = "WyvernGunHatch";
         internal const string RailgunClip = "WyvernRailgun";
@@ -31,6 +34,7 @@ namespace Wyvern
         internal const string MfdRightFolded = "WyvernMfdRightFolded";
         internal const string MfdLeftTransit = "WyvernMfdLeftTransit";
         internal const string MfdRightTransit = "WyvernMfdRightTransit";
+        internal const string MfdTargetCamScreen = "WyvernTargetCamScreen";
         internal static readonly string[] RailgunWeaponNodes =
         {
             "Railgun_mat_Wyvern_ext3_0",

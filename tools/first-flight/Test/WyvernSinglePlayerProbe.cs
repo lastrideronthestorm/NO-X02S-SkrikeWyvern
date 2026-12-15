@@ -1972,8 +1972,8 @@ namespace Wyvern
                 var bayNode = FindAnyNode(sideBayName);
                 var bayLocal = plane.transform.InverseTransformPoint(bayNode.position);
                 var pitch = Vector3.SignedAngle(plane.transform.forward, bayNode.forward, plane.transform.right);
-                if (bayLocal.z < -2.75f || bayLocal.z > -2.35f || bayLocal.y < -0.30f || bayLocal.y > -0.15f ||
-                    Mathf.Abs(pitch - 3.0f) > 0.5f)
+                if (bayLocal.z < -3.55f || bayLocal.z > -3.15f || bayLocal.y < -0.45f || bayLocal.y > -0.25f ||
+                    Mathf.Abs(pitch - 9.0f) > 0.5f)
                     throw new InvalidOperationException($"Side bay hardpoint {sideBayName} misaligned: local={bayLocal:F3}, pitch={pitch:F2} deg.");
                 var missileRenderers = bayNode.GetComponentsInChildren<MeshRenderer>(false);
                 if (missileRenderers.Length == 0)
@@ -1981,8 +1981,9 @@ namespace Wyvern
                 foreach (var mr in missileRenderers)
                 {
                     var b = LocalBoundsEnvelope(worldToPlane, mr.transform, mr.GetComponent<MeshFilter>().sharedMesh.bounds);
-                    if (b.min.y <= -0.60f || b.min.z <= -4.10f)
-                        throw new InvalidOperationException($"Side bay missile under {sideBayName} clips below belly: min={b.min:F3}.");
+                    if (b.max.z >= -1.98f || b.min.z <= -4.70f || b.min.y <= -0.90f)
+                        throw new InvalidOperationException(
+                            $"Side bay missile under {sideBayName} violates intake back wall, rear bulkhead, or closed bay doors: min={b.min:F3}, max={b.max:F3}.");
                 }
             }
 

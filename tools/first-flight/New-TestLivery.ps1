@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$OutputRoot,
-    [int]$SlotIndex = 1,
-    [string]$FolderName = '1_Wyvern_Base_Template',
+    [int]$SlotIndex = 4,
+    [string]$FolderName = '4_Wyvern_Base_Template',
     [int]$Size = 2048,
     [string]$Project = '',
     [string]$ExportBaseFromProject = ''

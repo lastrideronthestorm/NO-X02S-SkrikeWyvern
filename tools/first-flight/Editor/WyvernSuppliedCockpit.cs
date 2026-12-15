@@ -630,6 +630,37 @@ public static partial class WyvernFirstFlight
         int[] indices;
         ReadPrimitiveGeometry(bin, gltf, bodyPrim, out rawPos, out rawNorm, out rawUv, out dominantJoint, out indices);
 
+        // Weld UV seams for selection only. Reject entire connected parts that cross a grip boundary
+        // so the surrounding console and socket never move with a handle.
+        var parent = new Dictionary<Vector3, Vector3>();
+        Vector3 Part(Vector3 point)
+        {
+            while (parent.TryGetValue(point, out var next))
+            {
+                if (parent.TryGetValue(next, out var grandparent))
+                    parent[point] = grandparent;
+                point = next;
+            }
+            return point;
+        }
+        for (int i = 0; i < indices.Length; i++)
+        {
+            var first = Part(rawPos[indices[i - i % 3]]);
+            var current = Part(rawPos[indices[i]]);
+            if (!first.Equals(current))
+                parent[current] = first;
+        }
+        var fixedParts = new HashSet<Vector3>();
+        var stick = new List<int>();
+        var throttle = new List<int>();
+        var stickBounds = new Bounds(new Vector3(0.352f, 0.396f, 7.05f), new Vector3(0.10f, 0.19f, 0.14f));
+        var throttleBounds = new Bounds(new Vector3(-0.346f, 0.311f, 6.993f), new Vector3(0.156f, 0.19f, 0.09f));
+        foreach (var point in rawPos)
+        {
+            var p = Ac7ToAircraft(point);
+            if (!stickBounds.Contains(p) && !throttleBounds.Contains(p))
+                fixedParts.Add(Part(point));
+        }
         var staticList = new List<int>(indices.Length);
         var gaugeBuckets = new Dictionary<string, List<int>>(StringComparer.Ordinal);
 
@@ -665,14 +696,35 @@ public static partial class WyvernFirstFlight
             if (!isDash && ((c.y > 0.81f && c.z < 7.45f) || HitsCanopy(ua, ub, uc, c, canopyVoxels)))
                 continue;
 
-            staticList.Add(ia);
-            staticList.Add(ib);
-            staticList.Add(ic);
+            var destination = staticList;
+            if (!fixedParts.Contains(Part(rawPos[ia])))
+                destination = ua.x > 0f ? stick : throttle;
+            destination.Add(ia);
+            destination.Add(ib);
+            destination.Add(ic);
         }
 
         MountTransformedBucket(root, ac7Root, "WyvernAc7CockpitStatic", staticList, rawPos, rawNorm, rawUv, cockpitMat,
             Quaternion.identity, false);
         staticTris = staticList.Count / 3;
+
+        var controls = new SerializedObject(root.GetComponentInChildren<Cockpit>(true));
+        void BindControl(string field, string name, List<int> triangles, Vector3 center)
+        {
+            if (triangles.Count == 0)
+                throw new InvalidOperationException($"Missing cockpit geometry for {name}");
+            var handle = new GameObject(name) { layer = ac7Root.gameObject.layer }.transform;
+            handle.SetParent(ac7Root, false);
+            handle.localPosition = ac7Root.InverseTransformPoint(root.transform.TransformPoint(center));
+            MountTransformedBucket(root, handle, name + "Mesh", triangles, rawPos, rawNorm, rawUv,
+                cockpitMat, Quaternion.identity, false);
+            var binding = controls.FindProperty(field).GetArrayElementAtIndex(0);
+            binding.FindPropertyRelative("transform").objectReferenceValue = handle;
+            Debug.Log($"Bound {name} ({triangles.Count / 3} triangles) to Cockpit.{field}");
+        }
+        BindControl("joysticks", "WyvernStick", stick, new Vector3(0.345f, 0.308f, 7.001f));
+        BindControl("throttles", "WyvernThrottle", throttle, new Vector3(-0.346f, 0.232f, 6.985f));
+        controls.ApplyModifiedPropertiesWithoutUndo();
 
         gaugeParts = 0;
         foreach (var pair in Ac7InstrumentBindings)
@@ -922,9 +974,9 @@ public static partial class WyvernFirstFlight
             surface.localPosition = new Vector3(pivot.x, pivot.y, -0.001f);
         }
 
-        Bar("LeftRpmBar", new Rect(0.052f, -0.028f, 0.013f, 0.063f), false);
-        Bar("RightRpmBar", new Rect(0.077f, -0.028f, 0.013f, 0.063f), false);
-        Bar("FuelBar", new Rect(0.102f, -0.028f, 0.013f, 0.063f), false);
+        Bar("LeftRpmBar", new Rect(0.050f, -0.030f, 0.013f, 0.066f), false);
+        Bar("RightRpmBar", new Rect(0.077f, -0.030f, 0.013f, 0.066f), false);
+        Bar("FuelBar", new Rect(0.104f, -0.030f, 0.013f, 0.066f), false);
         Bar("ThrottleBar", new Rect(0.050f, -0.084f, 0.067f, 0.012f), true);
         lines.Mount(display, "WyvernMfdRules", lineMaterial);
 
@@ -937,9 +989,9 @@ public static partial class WyvernFirstFlight
         Anchor("MfdStatusLabels", 0.179f, 0.592f, 0.0045f);
         Anchor(Bindings.StatusReadout, 0.253f, 0.592f, 0.0045f);
         Anchor("MfdSystemStore", 0.135f, 0.473f, 0.0045f);
-        Anchor(Bindings.EngineReadout, 0.0585f, 0.588f, 0.0045f);
-        Anchor("MfdRightRpm", 0.0835f, 0.588f, 0.0045f);
-        Anchor("MfdFuel", 0.1085f, 0.588f, 0.0045f);
+        Anchor(Bindings.EngineReadout, 0.0565f, 0.606f, 0.0045f);
+        Anchor("MfdRightRpm", 0.0835f, 0.606f, 0.0045f);
+        Anchor("MfdFuel", 0.1105f, 0.606f, 0.0045f);
         Anchor("MfdThrottleLabel", 0.049f, 0.493f, 0.0045f);
         Anchor(Bindings.ThrottleReadout, 0.117f, 0.493f, 0.0045f);
 
@@ -957,6 +1009,55 @@ public static partial class WyvernFirstFlight
         tactical.localRotation = Ac7PanelTilt;
         tactical.localScale = Vector3.one;
         tactical.GetComponent<MeshFilter>().sharedMesh = StoreAsset(radar, VisualAssets + "/WyvernRadarScope.asset");
+
+        // Full-section target camera feed covering the entire TACTICAL RADAR box (from top-left title corner to bottom-right corner).
+        var targetCamShader = Shader.Find("Universal Render Pipeline/Lit")
+            ?? throw new InvalidOperationException("URP Lit is required for the target camera MFD surface.");
+        var targetCamMat = new Material(targetCamShader) { name = "WyvernTargetCamMat" };
+        targetCamMat.SetColor("_BaseColor", Color.black);
+        targetCamMat.SetTexture("_EmissionMap",
+            RequireAsset<RenderTexture>(Stock + "RenderTexture/TargetWindowRender_PLACEHOLDER.renderTexture"));
+        targetCamMat.SetColor("_EmissionColor", new Color(0.68f, 0.68f, 0.68f, 1f));
+        targetCamMat.EnableKeyword("_EMISSION");
+        targetCamMat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+        targetCamMat.SetFloat("_Smoothness", 0.05f);
+        targetCamMat.SetFloat("_Metallic", 0f);
+        targetCamMat.SetFloat("_SpecularHighlights", 0f);
+        targetCamMat.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+        targetCamMat.SetFloat("_EnvironmentReflections", 0f);
+        targetCamMat.EnableKeyword("_ENVIRONMENTREFLECTIONS_OFF");
+        targetCamMat.SetFloat("_Cull", (int)CullMode.Off);
+        targetCamMat = StoreAsset(targetCamMat, PrivateCockpitAssets + "/WyvernTargetCamMat.mat");
+
+        var targetCamMesh = PanelFace(Bindings.MfdTargetCamScreen,
+            CockpitFaces.Corners(Rect.MinMaxRect(-0.1244f, -0.0995f, 0.0394f, 0.0995f)));
+        var targetCamScreen = new GameObject(Bindings.MfdTargetCamScreen) { layer = display.gameObject.layer }.transform;
+        targetCamScreen.SetParent(display, false);
+        targetCamScreen.localPosition = new Vector3(0f, 0f, -0.0020f);
+        targetCamScreen.localRotation = Quaternion.identity;
+        targetCamScreen.localScale = Vector3.one;
+        AddPresentationSurface(targetCamScreen,
+            StoreAsset(targetCamMesh, PrivateCockpitAssets + "/" + Bindings.MfdTargetCamScreen + ".asset"),
+            targetCamMat);
+
+        var reticleCenter = new Vector2(-0.0425f, 0f);
+        var targetCamReticle = new CockpitFaces();
+        targetCamReticle.Segment(new Vector2(reticleCenter.x - 0.018f, reticleCenter.y), new Vector2(reticleCenter.x - 0.006f, reticleCenter.y), 0.00055f, -0.00045f);
+        targetCamReticle.Segment(new Vector2(reticleCenter.x + 0.006f, reticleCenter.y), new Vector2(reticleCenter.x + 0.018f, reticleCenter.y), 0.00055f, -0.00045f);
+        targetCamReticle.Segment(new Vector2(reticleCenter.x, reticleCenter.y - 0.018f), new Vector2(reticleCenter.x, reticleCenter.y - 0.006f), 0.00055f, -0.00045f);
+        targetCamReticle.Segment(new Vector2(reticleCenter.x, reticleCenter.y + 0.006f), new Vector2(reticleCenter.x, reticleCenter.y + 0.018f), 0.00055f, -0.00045f);
+        foreach (var sx in new[] { -1f, 1f })
+        {
+            foreach (var sy in new[] { -1f, 1f })
+            {
+                var corner = new Vector2(reticleCenter.x + sx * 0.058f, reticleCenter.y + sy * 0.052f);
+                targetCamReticle.Segment(corner + new Vector2(sx * 0.000275f, 0f), corner + new Vector2(-sx * 0.008f, 0f), 0.00055f, -0.00045f);
+                targetCamReticle.Segment(corner + new Vector2(0f, sy * 0.000275f), corner + new Vector2(0f, -sy * 0.008f), 0.00055f, -0.00045f);
+            }
+        }
+        targetCamReticle.Mount(targetCamScreen, "WyvernTargetCamReticle", lineMaterial);
+
+        targetCamScreen.gameObject.SetActive(false);
     }
 
     private static void MountMfdAircraftIcon(Transform display, string name, string file, bool defaultActive)

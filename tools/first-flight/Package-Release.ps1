@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Destination,
-    [string]$Version = '0.9.17',
+    [string]$Version = '0.9.30',
     [string]$Project = ''
 )
 
@@ -35,7 +35,7 @@ try {
     if (Test-Path -LiteralPath $sourceLiveries -PathType Container) {
         Copy-Item -LiteralPath $sourceLiveries -Destination (Join-Path $modDir 'WyvernLiveries') -Recurse
     } else {
-        & (Join-Path $PSScriptRoot 'New-TestLivery.ps1') -OutputRoot (Join-Path $modDir 'WyvernLiveries') -Project $Project -FolderName '1_Wyvern_Base_Template' -SlotIndex 1 -Size 2048 | Out-Null
+        & (Join-Path $PSScriptRoot 'New-TestLivery.ps1') -OutputRoot (Join-Path $modDir 'WyvernLiveries') -Project $Project -FolderName '4_Wyvern_Base_Template' -SlotIndex 4 -Size 2048 | Out-Null
     }
     $musicDir = Join-Path $modDir 'WyvernMusic'
     New-Item -ItemType Directory -Force -Path $musicDir | Out-Null
@@ -83,7 +83,7 @@ Installation
       - meta.json
       - WyvernFlight.dll
       - X-02S Strike Wyvern_0.1.0.nobp
-      - WyvernLiveries\1_Wyvern_Base_Template\
+      - WyvernLiveries\4_Wyvern_Base_Template\
       - WyvernMusic\README.txt
    (Or extract this zip directly into your Nuclear Option root folder so the
    BepInEx\plugins\ paths merge alongside Blueprinter_2.1.2.dll.)
@@ -116,12 +116,14 @@ Controls & Features
     * Equip "EML Railgun (20 rounds)" or one of the 5 compact Wyvern internal
       missile racks in the Main Weapon Bay loadout slot. The rear ventral
       bay cutout stays sealed cleanly when flying with non-EML loadouts.
-    * Selecting EML deploys the ventral railgun pod and displays its custom EML
-      HUD icon; firing main-bay missiles lowers the internal rack smoothly
-      on the bay parallel arm; selecting 27 mm cannon opens the dorsal gun
-      hatch; side-bay stores extend on retractable under-intake pylons;
-      wing/pylon hardpoints move solidly with their pylons; deploying flares
-      opens the twin ventral countermeasure doors.
+    * Selecting EML deploys the ventral railgun pod, activates its boresight
+      aiming reticle with ballistic lead pipper and deploy/recharge status
+      cues, and displays its custom EML HUD icon; firing main-bay missiles
+      lowers the internal rack smoothly on the bay parallel arm; selecting
+      27 mm cannon opens the dorsal gun hatch; side-bay doors and retractable
+      under-intake pylons open independently on only the firing side (left or
+      right); wing/pylon hardpoints move solidly with their pylons; deploying
+      flares opens the twin ventral countermeasure doors.
 - Custom Soundtrack (WyvernMusic folder):
     * No music ships in this archive for copyright reasons.
     * Drop your MP3 as:
@@ -139,12 +141,12 @@ Controls & Features
 - Liveries (built-in + drop-in custom PNG textures):
     * Select livery index in the stock aircraft customization screen:
       0 = Sol 1 / Mihaly (Default),
-      1 = X-02S Base Template (ready-to-edit PNG textures copied from the
+      1 = Osea Low-Vis Tactical, 2 = Erusea Naval / Night Ops,
+      3 = Arid Strike, 4 = X-02S Base Template (ready-to-edit PNG textures copied from the
           Wyvern's current base textures: ext1.png, ext2.png, ext3.png,
-          engine.png in BepInEx\plugins\X02S_Strike_Wyvern\WyvernLiveries\1_Wyvern_Base_Template\),
-      2 = Erusea Naval / Night Ops, 3 = Arid Strike.
-    * To make your own skin without rebuilding Unity, edit slot 1 directly or
-      duplicate BepInEx\plugins\X02S_Strike_Wyvern\WyvernLiveries\1_Wyvern_Base_Template\
+          engine.png in BepInEx\plugins\X02S_Strike_Wyvern\WyvernLiveries\4_Wyvern_Base_Template\),
+    * To make your own skin without rebuilding Unity, edit slot 4 directly or
+      duplicate BepInEx\plugins\X02S_Strike_Wyvern\WyvernLiveries\4_Wyvern_Base_Template\
       (see its README.txt), update slotIndex in livery.json, and paint over
       ext1.png / ext2.png / ext3.png / engine.png.
 - Crew & Canopy:
