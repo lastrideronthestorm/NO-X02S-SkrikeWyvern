@@ -150,3 +150,7 @@ crashlytics-build.properties
 *.nobp
 *.glb
 *.glb.meta
+
+# Keep working notes local.
+/docs/*
+!/docs/x02s-design-spec.md
