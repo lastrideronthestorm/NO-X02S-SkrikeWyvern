@@ -19,7 +19,7 @@ This mod adds the X-02S Strike Wyvern from *Ace Combat 7: Skies Unknown* as a pl
 
 ## Credits
 
-**Boris Chung (BorisBC)** gave permission to use his [exterior model](https://sketchfab.com/3d-models/x-02s-strike-wyvern-2e0fc9ab03e44b30817d53ff9c3c2d21) in this mod. The original X-02S design and cockpit assets are credited to **Bandai Namco Entertainment / Project Aces**.
+**Boris Chung (BorisBC)** gave permission to use his [exterior model](https://sketchfab.com/3d-models/x-02s-strike-wyvern-2e0fc9ab03e44b30817d53ff9c3c2d21) **in this mod**, sale or redistribution is prohibited, support his work trough the link. The original X-02S design and cockpit assets are credited to **Bandai Namco Entertainment / Project Aces**.
 
 This is a non-commercial fan project. All assets belong to their respective owners. Redistribution and sale are prohibited. [Project license](LICENSE.md)
 
