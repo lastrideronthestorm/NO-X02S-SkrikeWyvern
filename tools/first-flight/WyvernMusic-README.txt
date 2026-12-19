@@ -1,37 +1,32 @@
-X-02S Strike Wyvern Custom Soundtrack Folder (WyvernMusic)
-========================================================
+X-02S Strike Wyvern | Dynamic music
 
-Why this folder starts empty
-----------------------------
-This mod ships with NO music files so copyrighted audio tracks are never
-redistributed in the mod archive. Instead, the plugin automatically loads any
-audio file you place in this folder while you fly the X-02S Strike Wyvern.
+Place local MP3, OGG Vorbis or WAV tracks here before launching the game.
+Music is optional. No soundtracks are included.
 
-How to add your soundtrack
---------------------------
-1. Place your MP3 (or OGG / WAV) file directly into this folder:
-      <Nuclear Option>\BepInEx\plugins\X02S_Strike_Wyvern\WyvernMusic\
-2. Name your main track:
-      soundtrack.mp3
-   (soundtrack.ogg and soundtrack.wav are also supported if you prefer.)
-3. Optional playlist: any additional .mp3, .ogg, or .wav files placed in this
-   folder play in alphabetical order after soundtrack.mp3 (or alphabetically
-   if no soundtrack.* file is present).
+Takeoff
+Place optional takeoff tracks in the Takeoff subfolder. One is chosen per
+Wyvern spawn. The game triggers it at normal takeoff and handles the fade.
+If none load, or custom music is disabled, the Ifrit cue remains in place.
+The game music slider controls this cue. StartOn and the custom volume
+slider apply to the dynamic playlist.
 
-Behavior & controls
--------------------
-- If this folder contains no audio files, Nuclear Option plays its stock
-  music normally.
-- When at least one valid audio file is loaded and you enter the cockpit of
-  an X-02S Strike Wyvern, the mod smoothly fades out stock game music and
-  plays your custom soundtrack routed through the game's Music volume slider.
-- Press F9 in flight to mute / unmute the custom soundtrack at any time.
+The game measures flight and combat intensity and controls the fades.
+The Wyvern uses five bands with a small buffer to avoid rapid changes.
 
-Configuration (BepInEx\config\local.x02s.wyvern.flight.cfg)
-------------------------------------------------------------
-After launching once, you can customize these settings:
-- [Controls] MusicToggle = F9      (keymap to mute/unmute during flight)
-- [Music] Enabled        = true    (master enable for custom soundtrack)
-- [Music] Volume         = 1.0     (0.0 to 1.5 multiplier inside MusicMixer)
-- [Music] StartOn        = Spawn   ("Spawn" on cockpit entry, or "Takeoff")
-- [Music] Loop           = true    (loop single track or wrap playlist)
+Calm       0-20%     cruising
+Tension   20-40%     approaching threats
+Combat    40-60%     engagement
+Intense   60-80%     heavy fighting
+Critical  80-100%    highest intensity
+
+Tracks in each folder play in shuffled order. Files directly in WyvernMusic
+form a fallback playlist for empty bands. A file named soundtrack.mp3,
+soundtrack.ogg or soundtrack.wav plays first, followed by other filenames
+in alphabetical order. Without a matching track the game uses its own music.
+Takeoff, mission and other priority cues remain under game control.
+
+In BepInEx Configuration Manager open X-02S Wyvern flight visuals > Music.
+Enabled switches custom music on or off. Volume sets its level from 0 to 1
+within the game's music mixer. StartOn selects Spawn or Takeoff. Loop repeats
+the playlists after all tracks have played. No keyboard shortcut is required.
+Restart the game to scan for new tracks.
