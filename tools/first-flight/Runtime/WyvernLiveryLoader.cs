@@ -184,9 +184,15 @@ namespace Wyvern
 
         private static Texture2D LoadTexture(string path, string name)
         {
-            if (!File.Exists(path))
+#if WYVERN_PORTABLE
+            bool encrypted = File.Exists(path + ".sealed");
+            if (!encrypted && !File.Exists(path))
                 return null;
+            var bytes = encrypted ? WyvernVault.Open(File.ReadAllBytes(path + ".sealed")) : File.ReadAllBytes(path);
+#else
+            if (!File.Exists(path)) return null;
             var bytes = File.ReadAllBytes(path);
+#endif
             var texture = new Texture2D(2, 2, TextureFormat.RGBA32, true, false)
             {
                 name = name,
@@ -194,7 +200,10 @@ namespace Wyvern
                 anisoLevel = 8,
                 wrapMode = TextureWrapMode.Repeat,
             };
-            if (!ImageConversion.LoadImage(texture, bytes, true))
+            bool decoded;
+            try { decoded = ImageConversion.LoadImage(texture, bytes, true); }
+            finally { Array.Clear(bytes, 0, bytes.Length); }
+            if (!decoded)
             {
                 UnityEngine.Object.Destroy(texture);
                 throw new InvalidOperationException("Could not decode PNG: " + path);

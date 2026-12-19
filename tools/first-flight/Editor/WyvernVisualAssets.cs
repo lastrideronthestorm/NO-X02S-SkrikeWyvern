@@ -32,7 +32,7 @@ public static partial class WyvernFirstFlight
         {
             var source = sourceMeshes[index];
             var mesh = Object.Instantiate(source);
-            mesh.name = source.name;
+            mesh.name = "WyvernPart_" + index;
             if (index == 0)
                 AssetDatabase.CreateAsset(mesh, MeshAsset);
             else

@@ -1000,8 +1000,8 @@ public static partial class WyvernFirstFlight
         var radar = PanelFace("WyvernRadarScope", CockpitFaces.Round(Vector2.zero, radarRadius, 64));
         // Sample a circle in pixel space, centered on the stock sweep rather than
         // on the full render texture, which also contains labels and a frame.
-        radar.uv = radar.uv.Select(uv => new Vector2((114f + uv.x * 348f) / 1024f,
-            (136f + uv.y * 348f) / 512f)).ToArray();
+        radar.uv = radar.uv.Select(uv => new Vector2((162f + uv.x * 348f) / 1024f,
+            (144f + uv.y * 348f) / 512f)).ToArray();
         radar.RecalculateTangents();
         tactical.SetParent(board, false);
         tactical.localPosition = board.InverseTransformPoint(root.transform.TransformPoint(
@@ -1015,8 +1015,8 @@ public static partial class WyvernFirstFlight
             ?? throw new InvalidOperationException("URP Lit is required for the target camera MFD surface.");
         var targetCamMat = new Material(targetCamShader) { name = "WyvernTargetCamMat" };
         targetCamMat.SetColor("_BaseColor", Color.black);
-        targetCamMat.SetTexture("_EmissionMap",
-            RequireAsset<RenderTexture>(Stock + "RenderTexture/TargetWindowRender_PLACEHOLDER.renderTexture"));
+        // The camera assigns the per-aircraft render texture at runtime.
+        targetCamMat.SetTexture("_EmissionMap", null);
         targetCamMat.SetColor("_EmissionColor", new Color(0.68f, 0.68f, 0.68f, 1f));
         targetCamMat.EnableKeyword("_EMISSION");
         targetCamMat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;

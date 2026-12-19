@@ -13,14 +13,14 @@ using UnityEngine;
 
 namespace Wyvern
 {
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.30")]
+    [BepInDependency("com.nikkorap.blueprinter", "2.2.0")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.41")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
         private Harmony harmony;
         private static GameObject cachedStatusDisplayTemplate;
         internal static ManualLogSource FlightLog;
-        internal static ConfigEntry<KeyCode> MusicToggleKey;
         internal static ConfigEntry<bool> MusicEnabled;
         internal static ConfigEntry<float> MusicVolume;
         internal static ConfigEntry<string> MusicStartOn;
@@ -29,19 +29,24 @@ namespace Wyvern
         private void Awake()
         {
             FlightLog = Logger;
+            harmony = new Harmony(PluginId);
+#if WYVERN_PORTABLE
+            if (!WyvernProtectedBundle.Install(harmony)) return;
+#endif
+            WyvernAudio035.Install(harmony);
+            harmony.Patch(AccessTools.Method(typeof(NuclearOption.PhysicalHUD.PhysicalHUDRoot),"LateUpdate"),
+                postfix: new HarmonyMethod(typeof(WyvernFlightPlugin),nameof(FinishHudStartup)));
             WyvernLiveryLoader.Initialize();
-            MusicToggleKey = Config.Bind("Controls", "MusicToggle", KeyCode.F9,
-                "Mute or unmute custom X-02S WyvernMusic soundtrack while flying. None disables the binding.");
             MusicEnabled = Config.Bind("Music", "Enabled", true,
                 "Play custom audio tracks placed in WyvernMusic while flying the X-02S Strike Wyvern.");
             MusicVolume = Config.Bind("Music", "Volume", 1.0f,
-                "Relative volume multiplier (0.0 to 1.5) inside Nuclear Option's Music mixer group.");
+                new ConfigDescription("Custom track volume within the game music mixer.", new AcceptableValueRange<float>(0f, 1f)));
             MusicStartOn = Config.Bind("Music", "StartOn", "Spawn",
-                "When to begin custom soundtrack playback: Spawn or Takeoff.");
+                new ConfigDescription("When custom tracks become eligible.", new AcceptableValueList<string>("Spawn", "Takeoff")));
             MusicLoop = Config.Bind("Music", "Loop", true,
                 "Loop the custom soundtrack or repeat the WyvernMusic playlist.");
-            WyvernMusicController.Initialize(gameObject);
-            harmony = new Harmony(PluginId);
+            WyvernMusicController.Initialize(gameObject, harmony);
+
             harmony.Patch(AccessTools.DeclaredMethod(typeof(AeroPart), "OnCollisionStay", new[] { typeof(Collision) }),
                 prefix: new HarmonyMethod(typeof(WyvernMotion), nameof(WyvernMotion.AllowContactEffects)));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(ControlSurface), "UpdateJobFields"),
@@ -82,6 +87,7 @@ namespace Wyvern
             if (statusInit != null)
             {
                 harmony.Patch(statusInit,
+                    prefix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnStatusDisplayInitializePrefix)),
                     postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnStatusDisplayInitialize)));
             }
             var partRepair = AccessTools.DeclaredMethod(typeof(UnitPart), "Repair", Type.EmptyTypes);
@@ -89,15 +95,6 @@ namespace Wyvern
             {
                 harmony.Patch(partRepair,
                     postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnUnitPartRepaired)));
-            }
-            foreach (var methodName in new[] { "PlayMusic", "CrossFadeMusic", "QueueMusicClip" })
-            {
-                var method = AccessTools.DeclaredMethod(typeof(MusicManager), methodName);
-                if (method != null)
-                {
-                    harmony.Patch(method,
-                        prefix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(AllowStockMusic)));
-                }
             }
         }
 
@@ -251,7 +248,7 @@ namespace Wyvern
                 reticle.color = new Color(0.35f, 0.95f, 1f, 0.95f);
         }
 
-        private static bool AllowStockMusic() => !WyvernMusicController.IsSuppressingStockMusic;
+
 
         private static void OnCanopyOpen(Aircraft __instance)
         {
@@ -270,8 +267,23 @@ namespace Wyvern
             owner.GetComponent<WyvernMotion>()?.OnCanopyJettisoned();
         }
 
-        private static void OnStatusDisplayInitialize(StatusDisplay __instance, Aircraft __0)
+        private static void OnStatusDisplayInitializePrefix(StatusDisplay __instance, Aircraft __0, out Transform __state)
         {
+            __state = null;
+            if (__instance == null || __0 == null || __0.definition?.jsonKey != Bindings.AircraftId)
+                return;
+            var center = __instance.transform.Find("Multirole1");
+            if (center != null)
+            {
+                center.name = __0.gameObject.name;
+                __state = center;
+            }
+        }
+
+        private static void OnStatusDisplayInitialize(StatusDisplay __instance, Aircraft __0, Transform __state)
+        {
+            if (__state != null)
+                __state.name = "Multirole1";
             if (__instance == null || __0 == null || __0.definition?.jsonKey != Bindings.AircraftId)
                 return;
             if (__instance.GetComponent<WyvernStatusDisplayController>() != null)
@@ -286,6 +298,30 @@ namespace Wyvern
                 owner.GetComponent<WyvernMotion>()?.OnPartRepaired(__instance);
         }
 
+        // A landed spawn can leave the template visible when startup never runs.
+        // Leave actual boot animations and other aircraft under native control.
+        private static NuclearOption.PhysicalHUD.PhysicalLoadingScreen pendingBoot;
+        private static float bootDeadline;
+        private static void FinishHudStartup(NuclearOption.PhysicalHUD.PhysicalHUDRoot __instance)
+        {
+            var owner = __instance.CurrentAircraft;
+            if (owner == null || owner.definition?.jsonKey != Bindings.AircraftId) return;
+            var screen = __instance.LoadingScreen;
+            if (screen == null || !screen.gameObject.activeInHierarchy || screen.IsPlaying)
+            {
+                pendingBoot = null;
+                return;
+            }
+            if (screen != pendingBoot)
+            {
+                pendingBoot = screen;
+                bootDeadline = Time.unscaledTime + 1f;
+            }
+            if (Time.unscaledTime < bootDeadline) return;
+            var label = AccessTools.Field(screen.GetType(),"appNameText").GetValue(screen) as TMPro.TMP_Text;
+            if (label != null && label.text != null && label.text.Contains("VeryLongAndVeryCoolAppName"))
+                screen.gameObject.SetActive(false);
+        }
         private void OnDestroy()
         {
             if (harmony != null)
@@ -323,8 +359,6 @@ namespace Wyvern
                     tuned.name = Bindings.AircraftId + "_parameters";
                     tuned.aircraftName = "X-02S Strike Wyvern";
                     tuned.maxSpeed = 850f;
-                    if (WyvernMusicController.HasConfiguredTracks)
-                        tuned.takeoffMusic = null;
                     if (cachedStatusDisplayTemplate != null)
                         tuned.StatusDisplay = cachedStatusDisplayTemplate;
                     RemapLoadouts(tuned, __instance.weaponManager);
@@ -348,7 +382,7 @@ namespace Wyvern
 
         private static void RemapLoadouts(AircraftParameters tuned, WeaponManager weaponManager)
         {
-            if (tuned.loadouts == null || weaponManager?.hardpointSets == null)
+            if (weaponManager?.hardpointSets == null)
                 return;
 
             var sets = weaponManager.hardpointSets;
@@ -382,38 +416,29 @@ namespace Wyvern
             if (mainBayIndex < 0 && adaptedByStockKey.Count == 0)
                 return;
 
-            var updated = new List<Loadout>(tuned.loadouts.Count);
-            foreach (var source in tuned.loadouts)
+            Loadout Adapt(Loadout source)
             {
-                if (source == null)
-                    continue;
-                var clone = new Loadout();
-                clone.weapons = source.weapons != null
-                    ? new List<WeaponMount>(source.weapons)
-                    : new List<WeaponMount>();
-                // Wyvern removes stock "Rear Weapon Bay" (slot 2 of 7), shifting subsequent sets down by one.
-                if (clone.weapons.Count == sets.Length + 1 && clone.weapons.Count == 7)
-                    clone.weapons.RemoveAt(2);
-                for (var idx = 0; idx < clone.weapons.Count && idx < sets.Length; idx++)
+                if (source == null) return null;
+                var mounts = new List<Loadout.Mount>(source.mounts);
+                if (mounts.Count == sets.Length + 1 && mounts.Count == 7) mounts.RemoveAt(2);
+                if (mainBayIndex >= 0 && mainBayIndex < mounts.Count)
                 {
-                    var current = clone.weapons[idx];
-                    if (current == null)
-                        continue;
-                    var key = !string.IsNullOrEmpty(current.jsonKey)
-                        ? current.jsonKey
-                        : current.name.Replace("_PLACEHOLDER", "");
-                    if (adaptedByStockKey.TryGetValue(key, out var replacement))
+                    var current = mounts[mainBayIndex].WeaponMount;
+                    if (current != null && !allowedMainBay.Contains(current))
                     {
-                        clone.weapons[idx] = replacement;
-                    }
-                    else if (idx == mainBayIndex && !allowedMainBay.Contains(current))
-                    {
-                        clone.weapons[idx] = null;
+                        var key = string.IsNullOrEmpty(current.jsonKey)
+                            ? current.name.Replace("_PLACEHOLDER", "") : current.jsonKey;
+                        mounts[mainBayIndex] = adaptedByStockKey.TryGetValue(key, out var replacement)
+                            ? new Loadout.Mount(replacement) : Loadout.Mount.Empty;
                     }
                 }
-                updated.Add(clone);
+                return new Loadout(mounts);
             }
-            tuned.loadouts = updated;
+            tuned.DefaultPlayerLoadout = Adapt(tuned.DefaultPlayerLoadout);
+            if (tuned.StandardLoadouts != null)
+                tuned.StandardLoadouts = tuned.StandardLoadouts.Select(s => s == null ? null :
+                    new StandardLoadout { Name = s.Name, disabled = s.disabled, FuelRatio = s.FuelRatio,
+                        loadout = Adapt(s.loadout) }).ToArray();
         }
     }
 
@@ -421,6 +446,8 @@ namespace Wyvern
     {
         internal float LeftPos;
         internal float RightPos;
+        internal float LeftDisplay;
+        internal float RightDisplay;
         internal float LeftCommanded;
         internal float RightCommanded;
         internal bool LeftJammed;
@@ -464,10 +491,15 @@ namespace Wyvern
             AccessTools.FieldRefAccess<TailHook, float>("deployedAmount");
         private static readonly AccessTools.FieldRef<BayDoor, float> BayDoorOpenAmount =
             AccessTools.FieldRefAccess<BayDoor, float>("openAmount");
-        private static readonly AccessTools.FieldRef<UnitPart, bool> PartDetached =
-            AccessTools.FieldRefAccess<UnitPart, bool>("detachedFromUnit");
+        private static bool PartDetached(UnitPart part) => part.IsDetached();
         private static readonly AccessTools.FieldRef<WeaponStation, int> StationWeaponIndex =
             AccessTools.FieldRefAccess<WeaponStation, int>("weaponIndex");
+        private static readonly AccessTools.FieldRef<Turbojet, bool> EngineOperable =
+            AccessTools.FieldRefAccess<Turbojet, bool>("operable");
+        private static readonly AccessTools.FieldRef<Turbojet, float> EngineCondition =
+            AccessTools.FieldRefAccess<Turbojet, float>("condition");
+        private static readonly AccessTools.FieldRef<Turbojet, UnitPart[]> EngineCriticalParts =
+            AccessTools.FieldRefAccess<Turbojet, UnitPart[]>("criticalParts");
 
         private Aircraft aircraft;
         private GameObject visual;
@@ -482,6 +514,7 @@ namespace Wyvern
         private AnimationClip gunHatchTrack;
         private AnimationClip railgunTrack;
         private CosmeticTrack canopy;
+        private Transform leftPivot, rightPivot;
         private WingSideTrack wingLeft;
         private WingSideTrack wingRight;
         private bool localCosmetics;
@@ -490,6 +523,10 @@ namespace Wyvern
         private Wheel[] wheels;
         private Turbojet[] engines;
         private WyvernPresentation presentation;
+        internal bool LeftFailed => presentation?.LeftFailed == true;
+        internal bool RightFailed => presentation?.RightFailed == true;
+        internal LandingGear[] LandingGears =>
+            wheels == null ? Array.Empty<LandingGear>() : wheels.Select(w => w.Gear).Where(g => g != null).ToArray();
         private Material exteriorGlass;
         private WyvernDamageVisuals damageVisuals;
         private WyvernStatusDisplayController statusDisplayController;
@@ -613,6 +650,8 @@ namespace Wyvern
             }
 
             var model = visual.GetComponentsInChildren<Transform>(true);
+            leftPivot = Array.Find(model, t => t.name == "PortWingtip_41");
+            rightPivot = Array.Find(model, t => t.name == "StarWingtip_74");
             surfaces = Bindings.Surfaces.Select(binding => new Surface(Find(allNodes, binding.FlightHinge),
                 Find(model, binding.ModelPivot), binding.ComposesWithWings && wingLeft != null && wingRight != null)).ToArray();
             engines = owner.GetComponentsInChildren<Turbojet>(true);
@@ -718,13 +757,42 @@ namespace Wyvern
             wingLeft?.OnRepaired(part, desiredFold);
             wingRight?.OnRepaired(part, desiredFold);
             damageVisuals?.OnPartRepaired(part);
+            if (engines != null && !PartDetached(part) && part.hitPoints >= 99.5f)
+            {
+                for (var i = 0; i < engines.Length; i++)
+                {
+                    var engine = engines[i];
+                    if (engine == null)
+                        continue;
+                    var crit = EngineCriticalParts(engine);
+                    var belongs = engine.name == part.name ||
+                        (crit != null && Array.IndexOf(crit, part) >= 0);
+                    if (!belongs)
+                        continue;
+                    var allIntact = crit == null || crit.All(p => p == null || (!PartDetached(p) && p.hitPoints >= 99.5f));
+                    if (allIntact)
+                    {
+                        EngineOperable(engine) = true;
+                        EngineCondition(engine) = 1f;
+                        engine.damageFactor = 1f;
+                        engine.engineFire = false;
+                    }
+                }
+            }
             statusDisplayController?.NotifyPartRepaired(part);
         }
+
+        // The hinge travels 90 degrees during only part of the full animation.
+        private static float Spread(Transform pivot, WingSideTrack track) =>
+            pivot == null ? track?.Position ?? 1f :
+            1f - Mathf.Clamp01(Quaternion.Angle(Quaternion.identity, pivot.localRotation) / 90f);
 
         internal WyvernWingState CurrentWingState => new WyvernWingState
         {
             LeftPos = wingLeft != null ? wingLeft.Position : 1f,
             RightPos = wingRight != null ? wingRight.Position : 1f,
+            LeftDisplay = Spread(leftPivot, wingLeft),
+            RightDisplay = Spread(rightPivot, wingRight),
             LeftCommanded = wingLeft != null ? wingLeft.Target : 1f,
             RightCommanded = wingRight != null ? wingRight.Target : 1f,
             LeftJammed = wingLeft != null && wingLeft.Jammed,
@@ -754,7 +822,7 @@ namespace Wyvern
             var compressionEnabled = state == LandingGear.GearState.LockedExtended;
             noseSteering.localRotation = steeringRest * Quaternion.Euler(0,
                 compressionEnabled ? GearSteering(wheels[0].Gear) : 0f, 0);
-            var speed = aircraft.rb == null ? 0f : Vector3.Dot(aircraft.rb.velocity, aircraft.transform.forward);
+            var speed = aircraft.rb == null ? 0f : Vector3.Dot(aircraft.rb.linearVelocity, aircraft.transform.forward);
             foreach (var wheel in wheels)
                 wheel.Update(aircraft.transform.up, speed, compressionEnabled);
 
@@ -829,7 +897,7 @@ namespace Wyvern
             {
                 foreach (var set in aircraft.weaponManager.hardpointSets)
                 {
-                    if (set?.weaponMount != null && set.weaponMount.jsonKey == Bindings.RailgunMountKey)
+                    if (set?.mount.WeaponMount != null && set.mount.WeaponMount.jsonKey == Bindings.RailgunMountKey)
                         return true;
                 }
             }
@@ -1379,7 +1447,7 @@ namespace Wyvern
             highAlphaResponse = 0f;
             if (openWingAuthority > 0f && aircraft.rb != null)
             {
-                var velocity = aircraft.transform.InverseTransformDirection(aircraft.rb.velocity);
+                var velocity = aircraft.transform.InverseTransformDirection(aircraft.rb.linearVelocity);
                 if (velocity.z > 0f)
                 {
                     float alpha = Mathf.Atan2(Mathf.Abs(velocity.y), velocity.z) * Mathf.Rad2Deg;
@@ -1537,7 +1605,7 @@ namespace Wyvern
                 if (part != null)
                 {
                     part.onApplyDamage += HandleDamage;
-                    part.onPartDetached += HandleDetach;
+                    part.OnDetach += HandleDetach;
                 }
             }
 

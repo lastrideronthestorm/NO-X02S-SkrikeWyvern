@@ -16,6 +16,7 @@ public static partial class WyvernFirstFlight
     private static void BuildBundle(string output)
     {
         var roots = BlueprinterAssets.GetModAssetPaths(Mod).Where(path => path != ModelPath)
+            .Where(path => !path.StartsWith(VisualAssets + "/", StringComparison.Ordinal))
             .Where(path => !path.StartsWith(PrivateCockpitAssets + "/", StringComparison.Ordinal))
             .Where(path => !Path.GetFileName(path).StartsWith("Collider_", StringComparison.Ordinal)).ToArray();
         if (!PrefabHashWriter.Write(roots))

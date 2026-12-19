@@ -154,3 +154,9 @@ crashlytics-build.properties
 # Keep working notes local.
 /docs/*
 !/docs/x02s-design-spec.md
+
+# Local distribution tooling and protected asset loader
+/tools/first-flight/Package-Private.ps1
+/tools/first-flight/Runtime/WyvernVault.cs
+/tools/first-flight/Runtime/WyvernProtectedBundle.cs
+/tools/first-flight/Strip-PrivateBundle.py

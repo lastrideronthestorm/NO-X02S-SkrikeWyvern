@@ -14,8 +14,13 @@ namespace Wyvern
             AccessTools.FieldRefAccess<StatusDisplay, Image>("aircraftBackground");
         private static readonly AccessTools.FieldRef<StatusDisplay, List<PartStatusDisplay>> StatusDisplaysField =
             AccessTools.FieldRefAccess<StatusDisplay, List<PartStatusDisplay>>("statusDisplays");
-        private static readonly AccessTools.FieldRef<UnitPart, bool> PartDetached =
-            AccessTools.FieldRefAccess<UnitPart, bool>("detachedFromUnit");
+        private static readonly AccessTools.FieldRef<PartStatusDisplay, float> DisplayConditionField =
+            AccessTools.FieldRefAccess<PartStatusDisplay, float>("displayCondition");
+        private static readonly AccessTools.FieldRef<PartStatusDisplay, float> RedThresholdField =
+            AccessTools.FieldRefAccess<PartStatusDisplay, float>("redStatusThreshold");
+        private static readonly AccessTools.FieldRef<PartStatusDisplay, UnitPart> UnitPartField =
+            AccessTools.FieldRefAccess<PartStatusDisplay, UnitPart>("unitPart");
+        private static bool PartDetached(UnitPart part) => part.IsDetached();
 
         private static readonly (string Name, Vector2 SpreadUvTopDown, Vector2 FoldedUvTopDown)[] MarkerSpecs =
         {
@@ -61,15 +66,31 @@ namespace Wyvern
         private Image bgImage;
         private Image bgWingL;
         private Image bgWingR;
-        private readonly Dictionary<string, Sprite> spriteBank = new Dictionary<string, Sprite>(StringComparer.Ordinal);
+        private sealed class RollupEntry
+        {
+            internal UnitPart Primary;
+            internal PartStatusDisplay PrimaryPsd;
+            internal UnitPart[] Secondaries;
+            internal Image Img;
+            internal Action<UnitPart.OnApplyDamage> OnDamage;
+            internal Action<UnitPart> OnDetach;
+        }
+
+        private sealed class GearEntry
+        {
+            internal LandingGear Gear;
+            internal Image Img;
+            internal bool Broken;
+            internal Action<LandingGear> Handler;
+        }
+
         private readonly Dictionary<string, Image> partImages = new Dictionary<string, Image>(StringComparer.Ordinal);
+        private readonly Dictionary<string, PartStatusDisplay> psdByName = new Dictionary<string, PartStatusDisplay>(StringComparer.Ordinal);
         private readonly Dictionary<string, UnitPart> partsByName = new Dictionary<string, UnitPart>(StringComparer.Ordinal);
-        private readonly List<(UnitPart Primary, UnitPart[] Secondaries, Image Img)> rollups =
-            new List<(UnitPart Primary, UnitPart[] Secondaries, Image Img)>();
+        private readonly List<RollupEntry> rollups = new List<RollupEntry>();
         private readonly List<(UnitPart Part, RectTransform Marker, Vector2 SpreadUv, Vector2 FoldedUv, bool LastDetached)> detachedMarkers =
             new List<(UnitPart Part, RectTransform Marker, Vector2 SpreadUv, Vector2 FoldedUv, bool LastDetached)>();
-        private readonly List<(LandingGear Gear, Image Img, bool Broken)> gearEntries =
-            new List<(LandingGear Gear, Image Img, bool Broken)>();
+        private readonly List<GearEntry> gearEntries = new List<GearEntry>();
         private GameObject jamBadgeL;
         private GameObject jamBadgeR;
         private Image wingtipImageL;
@@ -79,43 +100,61 @@ namespace Wyvern
         private bool wasLeftJammed;
         private bool wasRightJammed;
 
+        private string ZoneKeyForPart(UnitPart part) =>
+            part != null && aircraft != null && part.gameObject == aircraft.gameObject ? "Multirole1" : part?.name;
+
         internal void Bind(StatusDisplay display, Aircraft owner)
         {
             statusDisplay = display;
             aircraft = owner;
             motion = owner != null ? owner.GetComponent<WyvernMotion>() : null;
             bgImage = BackgroundField(display);
-
-            var bank = transform.Find(Bindings.StatusSpriteBank);
-            if (bank != null)
-            {
-                foreach (var img in bank.GetComponentsInChildren<Image>(true))
-                {
-                    if (img != null && img.sprite != null && !spriteBank.ContainsKey(img.gameObject.name))
-                        spriteBank.Add(img.gameObject.name, img.sprite);
-                }
-            }
+            if (bgImage != null)
+                bgImage.material = null;
 
             bgWingL = transform.Find("BgWing_L")?.GetComponent<Image>();
             bgWingR = transform.Find("BgWing_R")?.GetComponent<Image>();
+            if (bgWingL != null)
+                bgWingL.material = null;
+            if (bgWingR != null)
+                bgWingR.material = null;
 
             var displays = StatusDisplaysField(display);
             if (displays != null)
             {
                 foreach (var psd in displays)
                 {
-                    if (psd != null && psd.partImage != null && !partImages.ContainsKey(psd.partImage.gameObject.name))
-                        partImages.Add(psd.partImage.gameObject.name, psd.partImage);
+                    if (psd != null && psd.partImage != null)
+                    {
+                        psd.partImage.material = null;
+                        var key = psd.partImage.gameObject.name;
+                        if (!partImages.ContainsKey(key))
+                            partImages.Add(key, psd.partImage);
+                        if (!psdByName.ContainsKey(key))
+                            psdByName.Add(key, psd);
+                    }
                 }
             }
 
             if (owner != null)
             {
-                foreach (var part in owner.GetComponentsInChildren<UnitPart>(true))
+                void RegisterPart(UnitPart part)
                 {
-                    if (part != null && !partsByName.ContainsKey(part.name))
+                    if (part == null)
+                        return;
+                    if (!partsByName.ContainsKey(part.name))
                         partsByName.Add(part.name, part);
+                    if (part.gameObject == owner.gameObject && !partsByName.ContainsKey("Multirole1"))
+                        partsByName.Add("Multirole1", part);
                 }
+
+                if (owner.partLookup != null)
+                {
+                    foreach (var part in owner.partLookup)
+                        RegisterPart(part);
+                }
+                foreach (var part in owner.GetComponentsInChildren<UnitPart>(true))
+                    RegisterPart(part);
             }
 
             partsByName.TryGetValue("wingtip_L", out wingtipPartL);
@@ -126,41 +165,97 @@ namespace Wyvern
             foreach (var rollup in SecondaryRollups)
             {
                 if (!partsByName.TryGetValue(rollup.Primary, out var primary) ||
-                    !partImages.TryGetValue(rollup.Primary, out var img))
+                    !partImages.TryGetValue(rollup.Primary, out var img) ||
+                    !psdByName.TryGetValue(rollup.Primary, out var primaryPsd))
                     continue;
                 var secs = rollup.Secondaries
                     .Select(secName => partsByName.TryGetValue(secName, out var secPart) ? secPart : null)
                     .Where(secPart => secPart != null).ToArray();
                 if (secs.Length > 0)
-                    rollups.Add((primary, secs, img));
+                {
+                    var entry = new RollupEntry
+                    {
+                        Primary = primary,
+                        PrimaryPsd = primaryPsd,
+                        Secondaries = secs,
+                        Img = img,
+                    };
+                    entry.OnDamage = _ => SyncRollup(entry, true);
+                    entry.OnDetach = _ => SyncRollup(entry, true);
+                    foreach (var sec in secs)
+                    {
+                        sec.onApplyDamage += entry.OnDamage;
+                        sec.OnDetach += entry.OnDetach;
+                    }
+                    rollups.Add(entry);
+                }
             }
 
             var gearContainer = transform.Find("WyvernGearOverlays");
-            if (gearContainer != null && owner != null)
+            if (gearContainer != null)
             {
-                var gears = owner.GetComponentsInChildren<LandingGear>(true);
-                foreach (var gear in gears)
+                for (var i = 0; i < gearContainer.childCount; i++)
                 {
-                    if (gear == null)
-                        continue;
-                    var gearImg = gearContainer.Find(gear.name)?.GetComponent<Image>();
-                    if (gearImg == null)
-                        continue;
-                    var idx = gearEntries.Count;
-                    gearEntries.Add((gear, gearImg, false));
-                    gear.onGearBreak += _ =>
+                    var childImg = gearContainer.GetChild(i).GetComponent<Image>();
+                    if (childImg != null)
+                        childImg.material = null;
+                }
+                if (owner != null)
+                {
+                    var gears = motion != null && motion.LandingGears.Length > 0
+                        ? motion.LandingGears
+                        : owner.GetComponentsInChildren<LandingGear>(true);
+                    foreach (var gear in gears)
                     {
-                        var entry = gearEntries[idx];
-                        entry.Broken = true;
-                        gearEntries[idx] = entry;
-                        WakeDisplay();
-                    };
+                        if (gear == null)
+                            continue;
+                        var gearImg = gearContainer.Find(gear.name)?.GetComponent<Image>();
+                        if (gearImg == null)
+                            continue;
+                        var entry = new GearEntry
+                        {
+                            Gear = gear,
+                            Img = gearImg,
+                            Broken = false,
+                        };
+                        entry.Handler = _ =>
+                        {
+                            entry.Broken = true;
+                            WakeDisplay();
+                        };
+                        gearEntries.Add(entry);
+                        gear.onGearBreak += entry.Handler;
+                    }
                 }
             }
 
             BuildOverlays();
             if (motion != null)
                 motion.AttachStatusDisplayController(this);
+        }
+
+        private void OnDestroy()
+        {
+            for (var i = 0; i < rollups.Count; i++)
+            {
+                var r = rollups[i];
+                if (r.Secondaries == null)
+                    continue;
+                for (var s = 0; s < r.Secondaries.Length; s++)
+                {
+                    var sec = r.Secondaries[s];
+                    if (sec == null)
+                        continue;
+                    if (r.OnDamage != null) sec.onApplyDamage -= r.OnDamage;
+                    if (r.OnDetach != null) sec.OnDetach -= r.OnDetach;
+                }
+            }
+            for (var i = 0; i < gearEntries.Count; i++)
+            {
+                var g = gearEntries[i];
+                if (g.Gear != null && g.Handler != null)
+                    g.Gear.onGearBreak -= g.Handler;
+            }
         }
 
         private void BuildOverlays()
@@ -196,7 +291,7 @@ namespace Wyvern
                 tmp.fontStyle = FontStyles.Bold;
                 tmp.color = textColor;
                 tmp.alignment = TextAlignmentOptions.Center;
-                tmp.enableWordWrapping = false;
+                tmp.textWrappingMode = TextWrappingModes.NoWrap;
                 tmp.raycastTarget = false;
                 tmp.text = text;
                 badge.SetActive(false);
@@ -237,23 +332,56 @@ namespace Wyvern
         {
             if (part == null)
                 return;
-            if (partImages.TryGetValue(part.name, out var partImg) && partImg != null && !PartDetached(part) &&
-                part.hitPoints >= 99.5f)
+            var key = ZoneKeyForPart(part);
+            if (!PartDetached(part) && part.hitPoints >= 99.5f && !string.IsNullOrEmpty(key))
             {
-                partImg.color = new Color(1f, 1f, 0f, 0f);
+                if (psdByName.TryGetValue(key, out var psd) && psd != null)
+                    DisplayConditionField(psd) = 1f;
+                if (partImages.TryGetValue(key, out var partImg) && partImg != null)
+                    partImg.color = new Color(1f, 1f, 0f, 0f);
+            }
+            for (var i = 0; i < rollups.Count; i++)
+            {
+                var r = rollups[i];
+                if (r.Primary == part || (r.Secondaries != null && Array.IndexOf(r.Secondaries, part) >= 0))
+                    SyncRollup(r, false);
             }
             if (part.name.StartsWith("gear_", StringComparison.Ordinal) && !PartDetached(part))
             {
                 for (var i = 0; i < gearEntries.Count; i++)
                 {
                     if (gearEntries[i].Gear != null && gearEntries[i].Gear.name == part.name)
-                    {
-                        var entry = gearEntries[i];
-                        entry.Broken = false;
-                        gearEntries[i] = entry;
-                    }
+                        gearEntries[i].Broken = false;
                 }
             }
+        }
+
+        private void SyncRollup(RollupEntry r, bool wake)
+        {
+            if (r == null)
+                return;
+            var minHp = r.Primary != null ? (PartDetached(r.Primary) ? 0f : r.Primary.hitPoints) : 100f;
+            if (r.Secondaries != null)
+            {
+                for (var s = 0; s < r.Secondaries.Length; s++)
+                {
+                    var sec = r.Secondaries[s];
+                    if (sec == null) continue;
+                    var hp = PartDetached(sec) ? 0f : sec.hitPoints;
+                    if (hp < minHp)
+                        minHp = hp;
+                }
+            }
+            var thresh = r.PrimaryPsd != null && RedThresholdField(r.PrimaryPsd) < 99.9f
+                ? RedThresholdField(r.PrimaryPsd)
+                : 30f;
+            var dc = minHp >= 99.5f ? 1f : Mathf.Clamp01((minHp - thresh) / Mathf.Max(1f, 100f - thresh));
+            if (r.PrimaryPsd != null)
+                DisplayConditionField(r.PrimaryPsd) = dc;
+            if (wake && minHp < 99.5f)
+                WakeDisplay();
+            if (minHp >= 99.5f && r.Img != null && (r.Primary == null || !PartDetached(r.Primary)))
+                r.Img.color = new Color(1f, 1f, 0f, 0f);
         }
 
         private void WakeDisplay()
@@ -262,8 +390,16 @@ namespace Wyvern
                 statusDisplay.DisplayDamage();
         }
 
-        private Sprite GetSprite(string key) =>
-            spriteBank.TryGetValue(key, out var sprite) ? sprite : null;
+        private bool failedL, failedR;
+        private void EngineZone(string name, bool failed, ref bool previous, float bgAlpha)
+        {
+            previous = failed;
+            if (!failed)
+                return;
+            if (!partImages.TryGetValue(name, out var img) || img == null)
+                return;
+            img.color = new Color(1f, 0.04f, 0.02f, Mathf.Max(bgAlpha, 0.95f));
+        }
 
         private void LateUpdate()
         {
@@ -272,14 +408,15 @@ namespace Wyvern
 
             var wingState = motion != null
                 ? motion.CurrentWingState
-                : new WyvernWingState { LeftPos = 1f, RightPos = 1f, LeftCommanded = 1f, RightCommanded = 1f };
+                : new WyvernWingState { LeftPos = 1f, RightPos = 1f, LeftDisplay = 1f, RightDisplay = 1f, LeftCommanded = 1f, RightCommanded = 1f };
 
-            UpdateWingSideSilhouettes(true, wingState.LeftPos, bgWingL);
-            UpdateWingSideSilhouettes(false, wingState.RightPos, bgWingR);
+            UpdateWingSideSilhouettes(true, wingState.LeftDisplay, wingState.LeftDetached, bgWingL);
+            UpdateWingSideSilhouettes(false, wingState.RightDisplay, wingState.RightDetached, bgWingR);
 
-            var bgCol = bgImage.color;
-            if (bgWingL != null) bgWingL.color = bgCol;
-            if (bgWingR != null) bgWingR.color = bgCol;
+            var leftFailed = motion != null && motion.LeftFailed;
+            var rightFailed = motion != null && motion.RightFailed;
+            if ((leftFailed && !failedL) || (rightFailed && !failedR))
+                WakeDisplay();
 
             var anyJamChanged = (wingState.LeftJammed && !wasLeftJammed) || (wingState.RightJammed && !wasRightJammed);
             var unjammedL = wasLeftJammed && !wingState.LeftJammed && !wingState.LeftDetached;
@@ -298,34 +435,42 @@ namespace Wyvern
             if (jamBadgeR != null)
                 jamBadgeR.SetActive(wingState.RightJammed && !wingState.RightDetached);
 
-            ApplyJammedTint(wingtipImageL, wingtipPartL, wingState.LeftJammed && !wingState.LeftDetached);
-            ApplyJammedTint(wingtipImageR, wingtipPartR, wingState.RightJammed && !wingState.RightDetached);
+            var bgCol = bgImage.color;
+            var bgAlpha = Mathf.Clamp01(bgCol.a);
+            var clampedBg = new Color(bgCol.r, bgCol.g, bgCol.b, bgAlpha);
+            if (bgWingL != null) bgWingL.color = clampedBg;
+            if (bgWingR != null) bgWingR.color = clampedBg;
 
             for (var i = 0; i < rollups.Count; i++)
+                SyncRollup(rollups[i], false);
+
+            foreach (var kv in psdByName)
             {
-                var r = rollups[i];
-                if (r.Primary == null || r.Img == null || PartDetached(r.Primary))
+                var psd = kv.Value;
+                if (psd == null || psd.partImage == null)
                     continue;
-                var minRatio = Mathf.Clamp01(r.Primary.hitPoints / 100f);
-                var anySecDamaged = false;
-                for (var s = 0; s < r.Secondaries.Length; s++)
+                var unitPart = UnitPartField(psd);
+                if (unitPart != null && PartDetached(unitPart))
+                    continue;
+                var dc = DisplayConditionField(psd);
+                if (dc < 0.995f)
                 {
-                    var sec = r.Secondaries[s];
-                    if (sec == null) continue;
-                    var ratio = PartDetached(sec) ? 0f : Mathf.Clamp01(sec.hitPoints / 100f);
-                    if (ratio < minRatio)
-                    {
-                        minRatio = ratio;
-                        anySecDamaged = true;
-                    }
+                    var visAlpha = Mathf.Lerp(0.84f, 1.0f, 1f - dc) * bgAlpha;
+                    psd.partImage.color = new Color(1f, Mathf.Min(1f, dc * 2f), 0f, visAlpha);
                 }
-                if (anySecDamaged && minRatio < 0.995f)
+                else
                 {
-                    var dc = Mathf.Max(0f, (minRatio * 100f - 30f) / 70f);
-                    var alpha = (1f - dc) * Mathf.Max(bgCol.a, 0.25f);
-                    r.Img.color = new Color(1f, Mathf.Min(1f, dc * 2f), 0f, Mathf.Clamp01(alpha));
+                    psd.partImage.color = new Color(1f, 1f, 0f, 0f);
                 }
             }
+
+            psdByName.TryGetValue("wingtip_L", out var psdL);
+            psdByName.TryGetValue("wingtip_R", out var psdR);
+            ApplyJammedTint(wingtipImageL, wingtipPartL, psdL, wingState.LeftJammed && !wingState.LeftDetached, bgAlpha);
+            ApplyJammedTint(wingtipImageR, wingtipPartR, psdR, wingState.RightJammed && !wingState.RightDetached, bgAlpha);
+
+            EngineZone("engine_L", leftFailed, ref failedL, bgAlpha);
+            EngineZone("engine_R", rightFailed, ref failedR, bgAlpha);
 
             for (var i = 0; i < gearEntries.Count; i++)
             {
@@ -334,13 +479,14 @@ namespace Wyvern
                     continue;
                 g.Img.enabled = g.Broken;
                 if (g.Broken)
-                    g.Img.color = new Color(0.95f, 0.20f, 0.20f, Mathf.Max(0.85f, bgCol.a));
+                    g.Img.color = new Color(0.98f, 0.14f, 0.14f, Mathf.Max(0.90f, bgAlpha));
             }
 
             for (var i = 0; i < detachedMarkers.Count; i++)
             {
                 var m = detachedMarkers[i];
                 var isDetached = m.Part != null && PartDetached(m.Part);
+                var key = ZoneKeyForPart(m.Part);
                 if (isDetached != m.LastDetached)
                 {
                     m.LastDetached = isDetached;
@@ -349,7 +495,7 @@ namespace Wyvern
                     {
                         WakeDisplay();
                     }
-                    else if (partImages.TryGetValue(m.Part.name, out var partImg) && partImg != null)
+                    else if (!string.IsNullOrEmpty(key) && partImages.TryGetValue(key, out var partImg) && partImg != null)
                     {
                         partImg.color = new Color(1f, 1f, 0f, 0f);
                     }
@@ -358,12 +504,16 @@ namespace Wyvern
                     m.Marker.gameObject.SetActive(isDetached);
                 if (isDetached)
                 {
-                    if (partImages.TryGetValue(m.Part.name, out var partImg) && partImg != null)
-                        partImg.color = new Color(0.75f, 0.05f, 0.18f, 1f);
+                    if (!string.IsNullOrEmpty(key) && partImages.TryGetValue(key, out var partImg) && partImg != null)
+                        partImg.color = key.StartsWith("wingtip_", StringComparison.Ordinal)
+                            ? Color.clear
+                            : new Color(0.85f, 0.05f, 0.12f, Mathf.Max(bgAlpha, 0.95f));
                     var isLeft = m.Part.name.EndsWith("_L", StringComparison.Ordinal);
                     var isRight = m.Part.name.EndsWith("_R", StringComparison.Ordinal);
-                    var pos = isLeft ? wingState.LeftPos : (isRight ? wingState.RightPos : 1f);
+                    var pos = isLeft ? wingState.LeftDisplay : (isRight ? wingState.RightDisplay : 1f);
                     var uv = Vector2.Lerp(m.FoldedUv, m.SpreadUv, pos);
+                    if (m.Part.name.StartsWith("wingtip_", StringComparison.Ordinal))
+                        uv = new Vector2(isLeft ? .254f : .746f, .64f);
                     var anchor = new Vector2(uv.x, 1f - uv.y);
                     m.Marker.anchorMin = anchor;
                     m.Marker.anchorMax = anchor;
@@ -371,39 +521,31 @@ namespace Wyvern
             }
         }
 
-        private void UpdateWingSideSilhouettes(bool isLeft, float pos, Image bgSide)
-        {
-            var side = isLeft ? "L" : "R";
-            var state = pos >= 0.95f ? "spread" : (pos <= 0.05f ? "folded" : "transit");
-            if (bgSide != null)
-            {
-                var bgSprite = GetSprite($"dmg_bg_{side}_{state}");
-                if (bgSprite != null && bgSide.sprite != bgSprite)
-                    bgSide.sprite = bgSprite;
-            }
+        private int lastLeft = -1, lastRight = -1;
 
-            var stepState = pos >= 0.5f ? "spread" : "folded";
-            foreach (var partPrefix in new[] { "wingRoot", "wing1", "elevator" })
-                AssignPartSprite($"{partPrefix}_{side}", $"dmg_{partPrefix}_{side}_{stepState}");
-            foreach (var partPrefix in new[] { "wing2", "wingtip" })
-                AssignPartSprite($"{partPrefix}_{side}", $"dmg_{partPrefix}_{side}_{state}");
-        }
-
-        private void AssignPartSprite(string partName, string spriteKey)
+        private void UpdateWingSideSilhouettes(bool left, float spread, bool detached, Image background)
         {
-            if (partImages.TryGetValue(partName, out var img) && img != null)
+            int frame = WyvernWingDisplay.Frame(spread);
+            int key = frame + (detached ? 64 : 0);
+            if ((left ? lastLeft : lastRight) == key) return;
+            if (left) lastLeft = key; else lastRight = key;
+            if (background != null)
+                background.sprite = WyvernWingDisplay.Get(left, detached ? 1 : 0, frame);
+            for (int i = 0; i < WyvernWingDisplay.Parts.Length; i++)
             {
-                var sprite = GetSprite(spriteKey);
-                if (sprite != null && img.sprite != sprite)
-                    img.sprite = sprite;
+                string name = WyvernWingDisplay.Parts[i] + (left ? "_L" : "_R");
+                if (!partImages.TryGetValue(name, out var img) || img == null) continue;
+                img.sprite = WyvernWingDisplay.Get(left, i + 2, frame);
+                if (i == 4) img.enabled = !detached;
             }
         }
-
-        private static void ApplyJammedTint(Image img, UnitPart part, bool showJamTint)
+        private static void ApplyJammedTint(Image img, UnitPart part, PartStatusDisplay psd, bool showJamTint, float bgAlpha)
         {
             if (img == null || part == null || !showJamTint)
                 return;
-            img.color = new Color(1.0f, 0.72f, 0.12f, 0.95f);
+            if (psd != null && DisplayConditionField(psd) <= 0.35f)
+                return;
+            img.color = new Color(1.0f, 0.72f, 0.12f, 0.95f * bgAlpha);
         }
     }
 }

@@ -41,7 +41,7 @@ public static partial class WyvernFirstFlight
     {
         if (!GameAssemblies.IsInstalled || GameAssemblies.InstalledGameVersion != GameVersion ||
             !File.Exists("BlueprinterCache/Assetbundles/_donotship"))
-            throw new InvalidOperationException("The matching 0.34.6 game assemblies and placeholder cache are required.");
+            throw new InvalidOperationException("The matching 0.35 game assemblies and placeholder cache are required.");
 
         var output = RequiredSetting("X02S_FIRST_FLIGHT_OUTPUT");
         Directory.CreateDirectory(output);
@@ -143,7 +143,7 @@ public static partial class WyvernFirstFlight
         properties.FindProperty("jsonKey").stringValue = AircraftId;
         properties.FindProperty("unitName").stringValue = Title;
         properties.FindProperty("WorkshopTag").stringValue = Title;
-        properties.FindProperty("description").stringValue = "Experimental twin-engine multirole fighter with variable-geometry wings, internal missile bays, and an optional electromagnetic railgun.";
+        properties.FindProperty("description").stringValue = "Experimental twin-engine multirole fighter with variable-geometry wings, internal missile bays, and an optional electromagnetic railgun.\nExterior by Boris Chung (BorisBC) — https://sketchfab.com/3d-models/x-02s-strike-wyvern-2e0fc9ab03e44b30817d53ff9c3c2d21";
         properties.FindProperty("code").stringValue = "X-02S";
         properties.FindProperty("length").floatValue = dimensions.size.z;
         properties.FindProperty("width").floatValue = dimensions.size.x;
@@ -183,6 +183,17 @@ public static partial class WyvernFirstFlight
 
         foreach (var node in visual.GetComponentsInChildren<Transform>(true))
             node.gameObject.layer = AircraftLayer;
+        // Strip inward glass duplicates and static display props before copying meshes.
+        var nodes = visual.GetComponentsInChildren<Transform>(true);
+        foreach (var name in new[] { "CanopyGlassInt_15", "CockpitGlassInt_27", "AAM3_258", "AAM4_261", "AAM5_278" })
+        {
+            var unused = FindNode(nodes, name).gameObject;
+            unused.SetActive(false);
+            foreach (var renderer in unused.GetComponentsInChildren<Renderer>(true))
+                Object.DestroyImmediate(renderer);
+            foreach (var filter in unused.GetComponentsInChildren<MeshFilter>(true))
+                Object.DestroyImmediate(filter);
+        }
         PrepareVisualAssets(visual);
 
         var animator = visual.GetComponent<Animator>();
@@ -201,12 +212,6 @@ public static partial class WyvernFirstFlight
         player.playAutomatically = false;
         player.cullingType = AnimationCullingType.AlwaysAnimate;
 
-        // The source contains separate inward-facing copies of both canopy and windscreen glass, plus static showcase missiles.
-        var visualNodes = visual.GetComponentsInChildren<Transform>(true);
-        FindNode(visualNodes, "CanopyGlassInt_15").gameObject.SetActive(false);
-        FindNode(visualNodes, "CockpitGlassInt_27").gameObject.SetActive(false);
-        foreach (var staticMissile in new[] { "AAM3_258", "AAM4_261", "AAM5_278" })
-            FindNode(visualNodes, staticMissile).gameObject.SetActive(false);
         return visual;
     }
 
@@ -216,7 +221,12 @@ public static partial class WyvernFirstFlight
         foreach (var filter in root.GetComponentsInChildren<MeshFilter>(true))
         {
             if (filter.name != "tacScreen" && !filter.name.StartsWith("thrustTransform_", StringComparison.Ordinal))
+            {
                 filter.sharedMesh = null;
+                if (filter.name.EndsWith("_LOD1", StringComparison.Ordinal) &&
+                    filter.TryGetComponent<MeshRenderer>(out var donorRenderer))
+                    donorRenderer.sharedMaterials = Array.Empty<Material>();
+            }
         }
         foreach (var skin in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
         {

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System;
 using System.Linq;
 using HarmonyLib;
@@ -6,7 +7,7 @@ using UnityEngine;
 
 namespace Wyvern
 {
-    internal sealed class WyvernPresentation
+    internal sealed partial class WyvernPresentation
     {
         private static readonly System.Reflection.FieldInfo NozzleAfterburners =
             AccessTools.Field(typeof(JetNozzle), "afterburners");
@@ -156,8 +157,8 @@ namespace Wyvern
                 var mfdRoot = board.Find(Bindings.IntegratedMfd);
                 if (mfdRoot != null)
                 {
-                    integrated = new IntegratedReadouts(board);
-                    radarTitleObj = board.Find("MfdRadarTitle")?.gameObject;
+                    radarTitleObj = (board.Find("MfdRadarTitle") ?? mfdRoot.Find("MfdRadarTitle"))?.gameObject;
+                    integrated = new IntegratedReadouts(board,aircraft);
                     targetCamScreenObj = mfdRoot.Find(Bindings.MfdTargetCamScreen)?.gameObject;
                     targetCamScreenRenderer = targetCamScreenObj != null ? targetCamScreenObj.GetComponent<Renderer>() : null;
                 }
@@ -239,6 +240,9 @@ namespace Wyvern
                 slimeLights, liveryTargets, board);
         }
 
+        internal bool LeftFailed => !left.Operable;
+        internal bool RightFailed => !right.Operable;
+
         internal void Update(WyvernWingState wingState, float hookAmount, WyvernDamageVisuals damage)
         {
             left.Update();
@@ -260,6 +264,7 @@ namespace Wyvern
             UpdateTargetCamDisplay();
             if (ac7Root != null)
                 UpdateAc7Instruments();
+            integrated?.Wings(wingState, LeftFailed, RightFailed);
             if (Time.unscaledTime < nextReadout)
                 return;
             nextReadout = Time.unscaledTime + 0.1f;
@@ -397,9 +402,9 @@ namespace Wyvern
         {
             if (panelFeed == null)
                 return;
-            if (panelCamera != null && panelCamera.targetTexture == panelFeed)
+            if (panelCamera != null)
             {
-                panelCamera.targetTexture = originalFeed;
+                if (panelCamera.targetTexture == panelFeed) panelCamera.targetTexture = originalFeed;
                 panelCamera.aspect = originalAspect;
                 panelCamera.ResetProjectionMatrix();
             }
@@ -421,8 +426,9 @@ namespace Wyvern
                 ReleasePanelFeed();
                 panelCamera = camera;
                 originalFeed = camera.targetTexture;
-                originalAspect = camera.aspect;
+                originalAspect = Mathf.Max(.01f, camera.aspect);
                 var descriptor = originalFeed.descriptor;
+                // Inner glass measures 163.8 x 199 mm, with no text bands.
                 descriptor.width = 819;
                 descriptor.height = 995;
                 // The wide stock labels extend beyond the portrait glass.
@@ -434,6 +440,7 @@ namespace Wyvern
                 }
                 panelFeed = new RenderTexture(descriptor) { name = "Wyvern tactical display" };
                 camera.targetTexture = panelFeed;
+                lastTargetCamTex = null;
             }
             // Keep the full horizontal view as the panel gets taller. Leave the game's
             // fieldOfView value available to its zoom interpolation on the next frame.
@@ -596,149 +603,6 @@ namespace Wyvern
             return text;
         }
 
-        private sealed class IntegratedReadouts
-        {
-            private static TMP_FontAsset displayFont;
-            private static readonly int BaseColorProp = Shader.PropertyToID("_BaseColor");
-            private static readonly Color LabelColor = new Color(0.52f, 0.80f, 0.58f);
-            private static readonly Color ValueColor = new Color(0.63f, 0.98f, 0.66f);
-            private static readonly Color CautionColor = new Color(1f, 0.76f, 0.36f);
-            private static readonly Color WingNormalBase = new Color(0.16f, 0.75f, 0.30f, 1f);
-            private static readonly Color WingNormalEmit = new Color(0.12f, 0.52f, 0.20f, 1f);
-            private static readonly Color WingJamBase = new Color(1.00f, 0.72f, 0.16f, 1f);
-            private static readonly Color WingJamEmit = new Color(0.85f, 0.50f, 0.08f, 1f);
-            private readonly TMP_Text flight;
-            private readonly TMP_Text status;
-            private readonly TMP_Text store;
-            private readonly TMP_Text leftRpm;
-            private readonly TMP_Text rightRpm;
-            private readonly TMP_Text fuel;
-            private readonly TMP_Text throttle;
-            private readonly Transform leftBar;
-            private readonly Transform rightBar;
-            private readonly Transform fuelBar;
-            private readonly Transform throttleBar;
-            private readonly GameObject leftSpread;
-            private readonly GameObject leftFolded;
-            private readonly GameObject leftTransit;
-            private readonly GameObject rightSpread;
-            private readonly GameObject rightFolded;
-            private readonly GameObject rightTransit;
-            private readonly Renderer leftSpreadR;
-            private readonly Renderer leftFoldedR;
-            private readonly Renderer leftTransitR;
-            private readonly Renderer rightSpreadR;
-            private readonly Renderer rightFoldedR;
-            private readonly Renderer rightTransitR;
-            private readonly MaterialPropertyBlock wingBlock = new MaterialPropertyBlock();
-
-            internal IntegratedReadouts(Transform board)
-            {
-                if (displayFont == null)
-                    displayFont = TMP_Settings.defaultFontAsset ??
-                        Resources.FindObjectsOfTypeAll<TMP_FontAsset>().FirstOrDefault() ??
-                        TMP_FontAsset.CreateFontAsset(Resources.GetBuiltinResource<Font>("Arial.ttf"));
-
-                TMP_Text Make(string name, string value, float size, Color color,
-                    TextAlignmentOptions alignment = TextAlignmentOptions.TopLeft)
-                {
-                    var anchor = board.Find(name);
-                    var glyphs = new GameObject("DisplayText", typeof(RectTransform)) { layer = anchor.gameObject.layer };
-                    // TMP Awake must initialize its renderer before an inactive camera anchor can disable it.
-                    var text = glyphs.AddComponent<TextMeshPro>();
-                    text.rectTransform.sizeDelta = Vector2.zero;
-                    text.font = displayFont;
-                    text.fontSize = size;
-                    text.color = color;
-                    text.alignment = alignment;
-                    text.enableWordWrapping = false;
-                    text.richText = false;
-                    text.text = value;
-                    glyphs.transform.SetParent(anchor, false);
-                    return text;
-                }
-
-                Make("MfdFlightTitle", "FLIGHT", 0.143f, ValueColor);
-                Make("MfdRadarTitle", "TACTICAL RADAR", 0.143f, ValueColor);
-                Make("MfdEngineTitle", "RPM / FUEL", 0.130f, ValueColor);
-                Make("MfdSystemsTitle", "X-02S SYSTEMS", 0.143f, ValueColor);
-
-                flight = Make(Bindings.FlightReadout, "", 0.147f, ValueColor, TextAlignmentOptions.TopRight);
-                status = Make(Bindings.StatusReadout, "", 0.103f, ValueColor, TextAlignmentOptions.TopRight);
-                Make("MfdFlightLabels", "SPD\nALT\nAGL\nHDG", 0.147f, LabelColor);
-                Make("MfdStatusLabels", "GEAR\nWING\nHOOK", 0.103f, LabelColor);
-                store = Make("MfdSystemStore", "", 0.121f, ValueColor);
-                leftRpm = Make(Bindings.EngineReadout, "", 0.088f, ValueColor, TextAlignmentOptions.Top);
-                rightRpm = Make("MfdRightRpm", "", 0.088f, ValueColor, TextAlignmentOptions.Top);
-                fuel = Make("MfdFuel", "", 0.088f, ValueColor, TextAlignmentOptions.Top);
-                Make("MfdThrottleLabel", "THR", 0.120f, LabelColor);
-                throttle = Make(Bindings.ThrottleReadout, "", 0.120f, ValueColor, TextAlignmentOptions.TopRight);
-
-                var display = board.Find(Bindings.IntegratedMfd);
-                leftBar = display.Find("LeftRpmBar");
-                rightBar = display.Find("RightRpmBar");
-                fuelBar = display.Find("FuelBar");
-                throttleBar = display.Find("ThrottleBar");
-                leftSpread = display.Find(Bindings.MfdLeftSpread)?.gameObject;
-                leftFolded = display.Find(Bindings.MfdLeftFolded)?.gameObject;
-                leftTransit = display.Find(Bindings.MfdLeftTransit)?.gameObject;
-                rightSpread = display.Find(Bindings.MfdRightSpread)?.gameObject;
-                rightFolded = display.Find(Bindings.MfdRightFolded)?.gameObject;
-                rightTransit = display.Find(Bindings.MfdRightTransit)?.gameObject;
-                leftSpreadR = leftSpread?.GetComponent<Renderer>();
-                leftFoldedR = leftFolded?.GetComponent<Renderer>();
-                leftTransitR = leftTransit?.GetComponent<Renderer>();
-                rightSpreadR = rightSpread?.GetComponent<Renderer>();
-                rightFoldedR = rightFolded?.GetComponent<Renderer>();
-                rightTransitR = rightTransit?.GetComponent<Renderer>();
-            }
-
-            internal void Update(float speed, float altitude, float agl, int heading, float leftRpm, float rightRpm,
-                float fuel, float throttle, string gear, string wing, string hook, string caution,
-                string selectedName, string quantity, WyvernWingState wingState)
-            {
-                flight.text = $"{speed:F0} km/h\n{altitude:F0} m\n{agl:F0} m\n{heading:000}\u00B0";
-                status.text = $"{gear}\n{wing}\n{hook}";
-                store.text = $"{caution}\n{ShortDisplayName(selectedName)}   x{quantity}";
-                store.color = caution == "NOMINAL" ? ValueColor : CautionColor;
-                this.leftRpm.text = $"L\n{Percent(leftRpm)}";
-                this.rightRpm.text = $"R\n{Percent(rightRpm)}";
-                this.fuel.text = $"FUEL\n{Percent(fuel)}";
-                this.throttle.text = Percent(throttle);
-                leftBar.localScale = new Vector3(1f, Mathf.Clamp01(leftRpm), 1f);
-                rightBar.localScale = new Vector3(1f, Mathf.Clamp01(rightRpm), 1f);
-                fuelBar.localScale = new Vector3(1f, Mathf.Clamp01(fuel), 1f);
-                throttleBar.localScale = new Vector3(Mathf.Clamp01(throttle), 1f, 1f);
-                UpdateWingSideIcon(wingState.LeftPos, wingState.LeftJammed, wingState.LeftDetached,
-                    leftSpread, leftFolded, leftTransit, leftSpreadR, leftFoldedR, leftTransitR);
-                UpdateWingSideIcon(wingState.RightPos, wingState.RightJammed, wingState.RightDetached,
-                    rightSpread, rightFolded, rightTransit, rightSpreadR, rightFoldedR, rightTransitR);
-            }
-
-            private void UpdateWingSideIcon(float pos, bool jammed, bool detached,
-                GameObject spread, GameObject folded, GameObject transit,
-                Renderer spreadR, Renderer foldedR, Renderer transitR)
-            {
-                var showSpread = !detached && pos >= 0.95f;
-                var showFolded = !detached && pos <= 0.05f;
-                var showTransit = !detached && !showSpread && !showFolded;
-                if (spread != null && spread.activeSelf != showSpread) spread.SetActive(showSpread);
-                if (folded != null && folded.activeSelf != showFolded) folded.SetActive(showFolded);
-                if (transit != null && transit.activeSelf != showTransit) transit.SetActive(showTransit);
-
-                var activeRenderer = showSpread ? spreadR : (showFolded ? foldedR : (showTransit ? transitR : null));
-                if (activeRenderer != null)
-                {
-                    wingBlock.SetColor(BaseColorProp, jammed ? WingJamBase : WingNormalBase);
-                    wingBlock.SetColor(EmissiveColor, jammed ? WingJamEmit : WingNormalEmit);
-                    activeRenderer.SetPropertyBlock(wingBlock);
-                }
-            }
-
-            private static string Percent(float ratio) => $"{Mathf.RoundToInt(ratio * 100f)}%";
-
-        }
-
         private sealed class Burner
         {
             private readonly Turbojet engine;
@@ -747,6 +611,62 @@ namespace Wyvern
             private readonly object stage;
             private readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
             private float intensity;
+            private static Mesh liner;
+            private static readonly Color[] heat =
+            {
+                new Color(.76f,.048f,.008f),   // reflected red along the petals
+                new Color(3.4f,.57f,.045f),   // copper flame holders
+                new Color(6.8f,2.65f,.55f),   // hot inner edges
+                new Color(1.65f,.095f,.018f)  // recessed chamber
+            };
+
+            // The anchor is 75 mm forward of the petal lip. Build the luminous
+            // surfaces inside that anchor without moving its plume or heat haze.
+            private static Mesh BuildLiner()
+            {
+                var points = new List<Vector3>();
+                var uv = new List<Vector2>();
+                var groups = new List<int>[heat.Length];
+                for (int i=0; i<groups.Length; i++) groups[i] = new List<int>();
+                void Point(float angle, float radius, float depth)
+                {
+                    var p = new Vector3(Mathf.Cos(angle)*radius,Mathf.Sin(angle)*radius,depth);
+                    points.Add(p);
+                    uv.Add(new Vector2(.5f+p.x,.5f+p.y));
+                }
+                void Band(int group, int count, float gap, float outer, float near,
+                    float inner, float far, float offset = 0f)
+                {
+                    float step = 2f*Mathf.PI/count;
+                    for (int i=0; i<count; i++)
+                    {
+                        float a=(i+offset+gap*.5f)*step, b=a+(1f-gap)*step;
+                        int v=points.Count;
+                        Point(a,inner,far);
+                        Point(b,inner,far);
+                        Point(b,outer,near);
+                        Point(a,outer,near);
+                        groups[group].AddRange(new[]{v,v+1,v+2,v,v+2,v+3});
+                    }
+                }
+                Band(0,24,.09f,.442f,.105f,.397f,.268f);
+                Band(1,24,.14f,.397f,.268f,.333f,.354f);
+                Band(2,24,.26f,.375f,.292f,.345f,.330f);
+                Band(2,72,0f,.333f,.354f,.316f,.367f);
+                Band(3,48,.05f,.316f,.367f,.236f,.483f);
+                Band(1,48,.15f,.248f,.461f,.231f,.485f);
+                Band(0,72,0f,.231f,.485f,.160f,.509f);
+                var mesh = new Mesh { name="Wyvern recessed exhaust liner" };
+                mesh.SetVertices(points);
+                mesh.SetUVs(0,uv);
+                mesh.subMeshCount=groups.Length;
+                for (int i=0; i<groups.Length; i++) mesh.SetTriangles(groups[i],i);
+                mesh.RecalculateNormals();
+                mesh.RecalculateTangents();
+                mesh.RecalculateBounds();
+                mesh.UploadMeshData(true);
+                return mesh;
+            }
 
             internal Burner(Turbojet engine, Renderer ring, Renderer plume, object stage)
             {
@@ -754,6 +674,15 @@ namespace Wyvern
                 this.ring = ring;
                 this.plume = plume;
                 this.stage = stage;
+                if (liner == null) liner = BuildLiner();
+                ring.GetComponent<MeshFilter>().sharedMesh = liner;
+                ring.sharedMaterials = Enumerable.Repeat(ring.sharedMaterial,heat.Length).ToArray();
+                var throat = ring.transform.Find("Nozzle Throat");
+                if (throat != null)
+                {
+                    throat.localPosition = Vector3.forward*.525f;
+                    throat.localScale = Vector3.one*1.14f;
+                }
             }
 
             internal float Rpm => engine == null ? 0f : engine.GetRPMRatio();
@@ -769,8 +698,13 @@ namespace Wyvern
                 ring.enabled = intensity > 0.01f;
                 if (!ring.enabled)
                     return;
-                properties.SetColor(EmissiveColor, new Color(5.2f, 1.40f, 0.22f) * intensity);
-                ring.SetPropertyBlock(properties);
+                float pulse = .97f + .03f*Mathf.Sin(Time.time*31f + engine.GetInstanceID()%17);
+                for (int i=0; i<heat.Length; i++)
+                {
+                    properties.SetColor(EmissiveColor,heat[i]*(intensity*pulse));
+                    properties.SetColor("_BaseColor",new Color(.105f,.042f,.022f,1f));
+                    ring.SetPropertyBlock(properties,i);
+                }
             }
         }
     }

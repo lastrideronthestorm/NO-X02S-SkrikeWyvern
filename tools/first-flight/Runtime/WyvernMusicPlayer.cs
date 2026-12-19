@@ -4,7 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using HarmonyLib;
-using Rewired;
+using System.Reflection;
 using UnityEngine;
 using UnityEngine.Networking;
 
@@ -12,92 +12,104 @@ namespace Wyvern
 {
     internal sealed class WyvernMusicController : MonoBehaviour
     {
-        private const float FadeSeconds = 1.5f;
-        private static readonly AccessTools.FieldRef<Aircraft, bool> AircraftAirborne =
-            AccessTools.FieldRefAccess<Aircraft, bool>("airborne");
-        private static WyvernMusicController instance;
+        static readonly string[] Bands = { "Calm", "Tension", "Combat", "Intense", "Critical" };
+        static readonly FieldInfo Layers = AccessTools.Field(typeof(DynamicMusic),"layers");
+        static readonly FieldInfo Clip = AccessTools.Field(Layers.FieldType.GetElementType(),"clip");
+        static readonly AccessTools.FieldRef<DynamicMusic, Dictionary<AudioClip,AudioSource>> Sources =
+            AccessTools.FieldRefAccess<DynamicMusic, Dictionary<AudioClip,AudioSource>>("sources");
+        static readonly AccessTools.FieldRef<DynamicMusic,float> Intensity =
+            AccessTools.FieldRefAccess<DynamicMusic,float>("intensity");
+        static readonly AccessTools.FieldRef<DynamicMusic,bool> Playing =
+            AccessTools.FieldRefAccess<DynamicMusic,bool>("playing");
+        static readonly AccessTools.FieldRef<Aircraft,bool> Airborne =
+            AccessTools.FieldRefAccess<Aircraft,bool>("airborne");
+        static WyvernMusicController instance;
+        readonly List<(string Path, AudioType Type)> discoveredFiles = new List<(string, AudioType)>();
+        readonly Dictionary<int,List<AudioClip>> playlists = new Dictionary<int,List<AudioClip>>();
+        readonly System.Random random = new System.Random();
+        readonly HashSet<AudioClip> played = new HashSet<AudioClip>();
+        readonly List<AudioSource> voices = new List<AudioSource>();
+        readonly List<AudioClip> takeoffTracks = new List<AudioClip>();
+        AircraftParameters takeoffParameters;
+        AudioClip stockTakeoff, customTakeoff;
+        Aircraft activeLocalWyvern;
+        DynamicMusic owner;
+        AudioSource current;
+        Array original, replacement;
+        AudioClip selected;
+        int band = -1, playlist = -2;
+        bool tookOff, faulted;
+        internal int LoadedTrackCount { get; private set; }
+        internal bool IsPlayingCustomTrack => current != null && current.isPlaying && current.volume > .01f;
+        internal float CurrentClipLength => current != null && current.clip != null ? current.clip.length : 0f;
+        internal bool HasMusicMixer => current != null && current.outputAudioMixerGroup != null;
 
-        private readonly List<(string Path, AudioType Type)> discoveredFiles = new List<(string Path, AudioType Type)>();
-        private readonly List<AudioClip> loadedClips = new List<AudioClip>();
-        private AudioSource source;
-        private Aircraft activeLocalWyvern;
-        private int trackIndex;
-        private float currentVolume;
-        private bool userMuted;
-        private bool playlistFinished;
-        private bool wasPlaying;
-        private bool stockFadeTriggered;
-
-        internal static bool HasConfiguredTracks => instance != null && instance.discoveredFiles.Count > 0;
-
-        internal static bool IsSuppressingStockMusic =>
-            instance != null &&
-            instance.discoveredFiles.Count > 0 &&
-            (WyvernFlightPlugin.MusicEnabled == null || WyvernFlightPlugin.MusicEnabled.Value) &&
-            !instance.userMuted &&
-            instance.activeLocalWyvern != null &&
-            !instance.activeLocalWyvern.disabled &&
-            GameManager.IsLocalAircraft(instance.activeLocalWyvern);
-
-        internal int LoadedTrackCount => loadedClips.Count;
-        internal bool IsPlayingCustomTrack => source != null && source.isPlaying && currentVolume > 0.01f;
-        internal float CurrentClipLength => source != null && source.clip != null ? source.clip.length : 0f;
-        internal bool HasMusicMixer => source != null && source.outputAudioMixerGroup != null;
-
-        internal static void Initialize(GameObject host)
+        internal static void Initialize(GameObject host, Harmony harmony)
         {
-            if (instance != null || host == null)
-                return;
-
+            if (instance != null) return;
             instance = host.AddComponent<WyvernMusicController>();
+            if (instance.discoveredFiles.All(e => IsTakeoff(e.Path))) return;
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(DynamicMusic),"Update"),
+                prefix: new HarmonyMethod(typeof(WyvernMusicController),nameof(BeforeMix)),
+                finalizer: new HarmonyMethod(typeof(WyvernMusicController),nameof(AfterMix)));
         }
 
         internal static void ReportLocalWyvern(Aircraft aircraft)
         {
-            if (instance == null || aircraft == null)
-                return;
-
-            if (instance.activeLocalWyvern != aircraft)
+            if (instance == null) return;
+            if (instance.activeLocalWyvern == aircraft)
             {
-                instance.activeLocalWyvern = aircraft;
-                instance.trackIndex = 0;
-                instance.playlistFinished = false;
-                instance.stockFadeTriggered = false;
-                if (instance.source != null && instance.source.isPlaying)
-                {
-                    instance.source.Stop();
-                    instance.wasPlaying = false;
-                }
+                instance.UpdateTakeoff(aircraft);
+                return;
             }
+            instance.RestoreTakeoff();
+            instance.UpdateTakeoff(aircraft);
+            instance.activeLocalWyvern = aircraft;
+            instance.tookOff = false;
+            instance.played.Clear();
+            instance.band = -1;
+            instance.playlist = -2;
         }
 
         internal static void ClearLocalWyvern(Aircraft aircraft)
         {
-            if (instance == null || aircraft == null || instance.activeLocalWyvern != aircraft)
-                return;
-            instance.activeLocalWyvern = null;
-            instance.stockFadeTriggered = false;
-        }
-
-        private void Awake()
-        {
-            DiscoverTracks();
-            if (discoveredFiles.Count == 0)
+            if (instance != null && instance.activeLocalWyvern == aircraft)
             {
-                WyvernFlightPlugin.FlightLog?.LogInfo("No custom audio tracks found in WyvernMusic; using stock game music.");
+                instance.RestoreTakeoff();
+                instance.activeLocalWyvern = null;
             }
         }
 
+        void UpdateTakeoff(Aircraft aircraft)
+        {
+            // Never modify the shared stock profile or the menu preview.
+            var profile = aircraft.definition?.aircraftParameters;
+            if (profile == null || profile.name != Bindings.AircraftId + "_parameters" ||
+                !WyvernFlightPlugin.MusicEnabled.Value || takeoffTracks.Count == 0)
+            {
+                RestoreTakeoff();
+                return;
+            }
+            if (takeoffParameters == profile) return;
+            RestoreTakeoff();
+            takeoffParameters = profile;
+            stockTakeoff = profile.takeoffMusic;
+            customTakeoff = takeoffTracks[random.Next(takeoffTracks.Count)];
+            profile.takeoffMusic = customTakeoff;
+        }
+
+        void RestoreTakeoff()
+        {
+            if (takeoffParameters != null && takeoffParameters.takeoffMusic == customTakeoff)
+                takeoffParameters.takeoffMusic = stockTakeoff;
+            takeoffParameters = null;
+            stockTakeoff = customTakeoff = null;
+        }
+
+        private void Awake() => DiscoverTracks();
         private void Start()
         {
-            source = gameObject.AddComponent<AudioSource>();
-            source.playOnAwake = false;
-            source.spatialBlend = 0f;
-            source.ignoreListenerPause = true;
-            source.volume = 0f;
-
-            if (discoveredFiles.Count > 0)
-                StartCoroutine(LoadDiscoveredTracks());
+            if (discoveredFiles.Count > 0) StartCoroutine(LoadDiscoveredTracks());
         }
 
         private void DiscoverTracks()
@@ -121,11 +133,15 @@ namespace Wyvern
             {
                 if (!Directory.Exists(dir))
                     continue;
-                foreach (var file in Directory.GetFiles(dir))
+                foreach (var folder in new[] { Path.Combine(dir,"Takeoff"), dir }.Concat(Bands.Select(name => Path.Combine(dir,name))))
                 {
-                    var ext = Path.GetExtension(file);
-                    if (TryAudioType(ext, out var type))
-                        collected.Add((file, type));
+                    if (!Directory.Exists(folder)) continue;
+                    foreach (var file in Directory.GetFiles(folder))
+                    {
+                        var ext = Path.GetExtension(file);
+                        if (TryAudioType(ext, out var type))
+                            collected.Add((file, type));
+                    }
                 }
             }
 
@@ -174,9 +190,12 @@ namespace Wyvern
             return false;
         }
 
+        static bool IsTakeoff(string path) => string.Equals(
+            Path.GetFileName(Path.GetDirectoryName(path)), "Takeoff", StringComparison.OrdinalIgnoreCase);
+
         private IEnumerator LoadDiscoveredTracks()
         {
-            foreach (var entry in discoveredFiles)
+            foreach (var entry in discoveredFiles.OrderByDescending(e => IsTakeoff(e.Path)))
             {
                 var uri = new Uri(entry.Path).AbsoluteUri;
                 using (var request = UnityWebRequestMultimedia.GetAudioClip(uri, entry.Type))
@@ -203,127 +222,189 @@ namespace Wyvern
                     }
 
                     clip.name = Path.GetFileNameWithoutExtension(entry.Path);
-                    loadedClips.Add(clip);
+                    if (IsTakeoff(entry.Path))
+                    {
+                        takeoffTracks.Add(clip);
+                        continue;
+                    }
+                    var folder = Path.GetFileName(Path.GetDirectoryName(entry.Path));
+                    int index = Array.FindIndex(Bands, b => string.Equals(b,folder,StringComparison.OrdinalIgnoreCase));
+                    if (!playlists.TryGetValue(index,out var list))
+                        playlists[index] = list = new List<AudioClip>();
+                    list.Add(clip);
+                    LoadedTrackCount++;
                     WyvernFlightPlugin.FlightLog?.LogInfo(
                         $"Loaded custom X-02S soundtrack '{Path.GetFileName(entry.Path)}' ({clip.length:F1}s).");
                 }
             }
         }
 
-        private void Update()
+        // Only lend the mixer our clips for this Update. Native startup schedules
+        // synchronized stems at a common sample offset, unsafe for unrelated songs.
+        static void BeforeMix(DynamicMusic __instance, out WyvernMusicController __state)
         {
-            if (source == null)
-                return;
-            if (activeLocalWyvern == null)
+            __state = null;
+            var player = instance;
+            if (player == null || player.faulted || player.LoadedTrackCount == 0) return;
+            try
             {
-                activeLocalWyvern = null;
-                stockFadeTriggered = false;
-            }
-
-            if (source.outputAudioMixerGroup == null && SoundManager.i != null)
-                source.outputAudioMixerGroup = SoundManager.i.MusicMixer;
-
-            if (discoveredFiles.Count == 0)
-                return;
-
-            var localActive = activeLocalWyvern != null && !activeLocalWyvern.disabled &&
-                GameManager.IsLocalAircraft(activeLocalWyvern);
-            if (!localActive)
-                stockFadeTriggered = false;
-
-            var toggleKey = WyvernFlightPlugin.MusicToggleKey != null ? WyvernFlightPlugin.MusicToggleKey.Value : KeyCode.F9;
-            if (localActive && toggleKey != KeyCode.None && Application.isFocused &&
-                !GameplayUI.GameIsPaused && CursorManager.GetFlags() == CursorFlags.None &&
-                ReInput.isReady && ReInput.controllers.Keyboard.enabled &&
-                ReInput.controllers.Keyboard.GetKeyDown(toggleKey))
-            {
-                userMuted = !userMuted;
-                WyvernFlightPlugin.FlightLog?.LogInfo(
-                    $"Custom X-02S soundtrack {(userMuted ? "muted" : "unmuted")} via {toggleKey}.");
-            }
-
-            var enabled = WyvernFlightPlugin.MusicEnabled == null || WyvernFlightPlugin.MusicEnabled.Value;
-            var startMode = WyvernFlightPlugin.MusicStartOn != null ? WyvernFlightPlugin.MusicStartOn.Value : "Spawn";
-            var startOnSpawn = !string.Equals((startMode ?? "Spawn").Trim(), "Takeoff", StringComparison.OrdinalIgnoreCase);
-            var loop = WyvernFlightPlugin.MusicLoop == null || WyvernFlightPlugin.MusicLoop.Value;
-            var configuredVolume = WyvernFlightPlugin.MusicVolume != null ? WyvernFlightPlugin.MusicVolume.Value : 1.0f;
-
-            var shouldPlay = enabled && !userMuted && loadedClips.Count > 0 && localActive &&
-                !playlistFinished && (startOnSpawn || AircraftAirborne(activeLocalWyvern));
-
-            if (IsSuppressingStockMusic && !stockFadeTriggered)
-            {
-                stockFadeTriggered = true;
-                if (MusicManager.i != null && MusicManager.i.IsPlaying())
-                    MusicManager.i.FadeOut(1.0f);
-            }
-
-            var dt = Time.unscaledDeltaTime;
-            var targetVolume = shouldPlay
-                ? Mathf.Clamp(configuredVolume, 0f, 1.5f) * (GameplayUI.GameIsPaused ? 0.35f : 1f)
-                : 0f;
-
-            if (shouldPlay)
-            {
-                if (!source.isPlaying)
+                if (player.owner != __instance)
                 {
-                    if (wasPlaying && source.clip != null && loadedClips.Contains(source.clip))
-                    {
-                        if (trackIndex + 1 < loadedClips.Count)
-                        {
-                            StartTrack(trackIndex + 1, loadedClips.Count == 1 && loop);
-                        }
-                        else if (loop)
-                        {
-                            StartTrack(0, loadedClips.Count == 1);
-                        }
-                        else
-                        {
-                            playlistFinished = true;
-                            wasPlaying = false;
-                        }
-                    }
-                    else
-                    {
-                        StartTrack(trackIndex < loadedClips.Count ? trackIndex : 0, loadedClips.Count == 1 && loop);
-                    }
+                    player.ResetMix();
+                    player.owner = __instance;
                 }
-                else
-                {
-                    source.loop = loadedClips.Count == 1 && loop;
-                }
+                __state = player;
+                player.Prepare(__instance);
             }
-
-            var fadeStep = FadeSeconds > 0f ? dt / FadeSeconds : 1f;
-            currentVolume = Mathf.MoveTowards(currentVolume, targetVolume, fadeStep * Mathf.Max(1f, Mathf.Clamp(configuredVolume, 0f, 1.5f)));
-            source.volume = currentVolume;
-
-            if (!shouldPlay && currentVolume <= 0.001f && source.isPlaying)
+            catch (Exception error)
             {
-                currentVolume = 0f;
-                source.volume = 0f;
-                if (localActive && userMuted)
-                    source.Pause();
-                else
-                    source.Stop();
-                wasPlaying = false;
+                player.faulted = true;
+                player.Restore(__instance);
+                player.ResetMix();
+                __state = null;
+                WyvernFlightPlugin.FlightLog.LogWarning("Returning to native music: " + error);
             }
         }
 
-        private void StartTrack(int index, bool loopSingle)
+        static void AfterMix(DynamicMusic __instance, WyvernMusicController __state)
         {
-            if (loadedClips.Count == 0)
-                return;
-            trackIndex = Mathf.Clamp(index, 0, loadedClips.Count - 1);
-            source.clip = loadedClips[trackIndex];
-            source.loop = loopSingle;
-            if (!source.isPlaying && source.time <= 0f)
-                source.Play();
-            else
-                source.UnPause();
-            if (!source.isPlaying)
-                source.Play();
-            wasPlaying = true;
+            if (__state != null) __state.Restore(__instance);
+        }
+
+        void Prepare(DynamicMusic music)
+        {
+            var sources = Sources(music);
+            if (sources == null || sources.Count == 0) return;
+            var plane = activeLocalWyvern;
+            bool eligible = plane != null && !plane.disabled && GameManager.IsLocalAircraft(plane)
+                && WyvernFlightPlugin.MusicEnabled.Value && WyvernFlightPlugin.MusicVolume.Value > 0;
+            if (eligible)
+            {
+                tookOff |= Airborne(plane);
+                eligible = tookOff || WyvernFlightPlugin.MusicStartOn.Value != "Takeoff";
+            }
+            if (!eligible)
+            {
+                current = null;
+                playlist = -2;
+            }
+            else if (Playing(music) && MusicManager.i != null && !MusicManager.i.IsPlaying())
+            {
+                float level = Mathf.Clamp01(Intensity(music));
+                // Keep the current band near a boundary to avoid repeated changes.
+                if (band < 0 || level < band*.2f-.035f || level >= (band+1)*.2f+.035f)
+                    band = Mathf.Min(4,(int)(level*5));
+                int next = playlists.ContainsKey(band) ? band : -1;
+                if (next != playlist || current == null || !current.isPlaying)
+                {
+                    playlist = next;
+                    current = Choose(next,music);
+                }
+            }
+
+            if (current != null && current.isPlaying)
+            {
+                original = (Array)Layers.GetValue(music);
+                if (selected != current.clip || replacement == null || replacement.Length != original.Length)
+                {
+                    replacement = (Array)original.Clone();
+                    for (int i=0; i<replacement.Length; i++)
+                    {
+                        var layer = original.GetValue(i);
+                        Clip.SetValue(layer,current.clip);
+                        replacement.SetValue(layer,i);
+                    }
+                    selected = current.clip;
+                }
+                Layers.SetValue(music,replacement);
+            }
+            foreach (var voice in voices)
+                if (voice != null && voice.clip != null) sources.Add(voice.clip,voice);
+        }
+
+        AudioSource Choose(int category, DynamicMusic music)
+        {
+            if (!playlists.TryGetValue(category,out var list)) return null;
+            if (!WyvernFlightPlugin.MusicLoop.Value && list.TrueForAll(played.Contains)) return null;
+            var available = list.Where(c => c != null && !played.Contains(c)).ToList();
+            if (available.Count == 0)
+            {
+                if (!WyvernFlightPlugin.MusicLoop.Value) return null;
+                foreach (var clip in list) played.Remove(clip);
+                available.AddRange(list);
+                if (available.Count > 1 && current != null) available.Remove(current.clip);
+            }
+            var choice = available[category < 0 ? 0 : random.Next(available.Count)];
+            played.Add(choice);
+            var source = voices.FirstOrDefault(v => v != null && v.clip == choice);
+            if (source == null)
+            {
+                source = voices.FirstOrDefault(v => v != null && v.clip == null);
+                if (source == null)
+                {
+                    source = music.gameObject.AddComponent<AudioSource>();
+                    source.playOnAwake = false;
+                    source.spatialBlend = 0f;
+                    source.ignoreListenerPause = true;
+                    source.outputAudioMixerGroup = SoundManager.i.MusicMixer;
+                    voices.Add(source);
+                }
+                source.volume = 0f;
+                source.clip = choice;
+            }
+            if (!source.isPlaying) source.Play();
+            WyvernFlightPlugin.FlightLog.LogInfo("Dynamic music " +
+                (category < 0 ? "playlist" : Bands[category]) + " / " + choice.name);
+            return source;
+        }
+
+        void Restore(DynamicMusic music)
+        {
+            if (original != null)
+            {
+                Layers.SetValue(music,original);
+                original = null;
+            }
+            var sources = Sources(music);
+            foreach (var voice in voices)
+            {
+                if (voice == null || voice.clip == null) continue;
+                if (sources != null && sources.TryGetValue(voice.clip,out var registered) && registered == voice)
+                    sources.Remove(voice.clip);
+                voice.volume = Mathf.Min(voice.volume,WyvernFlightPlugin.MusicVolume.Value);
+                if (voice.volume <= 0f && (voice != current || !Playing(music)))
+                {
+                    if (voice == current) current = null;
+                    voice.Stop();
+                    voice.clip = null;
+                }
+            }
+        }
+
+        void LateUpdate()
+        {
+            if (voices.Count > 0 && (owner == null || !owner.isActiveAndEnabled)) ResetMix();
+        }
+
+        void ResetMix()
+        {
+            foreach (var voice in voices)
+                if (voice != null) { voice.Stop(); Destroy(voice); }
+            voices.Clear();
+            current = null;
+            replacement = null;
+            selected = null;
+            playlist = -2;
+        }
+
+        void OnDestroy()
+        {
+            ResetMix();
+            RestoreTakeoff();
+            foreach (var clip in takeoffTracks) if (clip != null) Destroy(clip);
+            foreach (var list in playlists.Values)
+                foreach (var clip in list) if (clip != null) Destroy(clip);
+            if (instance == this) instance = null;
         }
     }
 }

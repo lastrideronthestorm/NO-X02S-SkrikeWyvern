@@ -8,8 +8,7 @@ namespace Wyvern
 {
     internal sealed class WyvernDamageVisuals
     {
-        private static readonly AccessTools.FieldRef<UnitPart, bool> PartDetached =
-            AccessTools.FieldRefAccess<UnitPart, bool>("detachedFromUnit");
+        private static bool PartDetached(UnitPart part) => part.IsDetached();
 
         private static readonly (string PartName, string[] VisualGroups, string Caution)[] PartMappings =
         {
@@ -67,7 +66,7 @@ namespace Wyvern
                 if (groups.Length == 0)
                     continue;
                 var binding = new PartBinding(part, groups, mapping.Caution);
-                part.onPartDetached += _ => binding.Hide();
+                part.OnDetach += _ => binding.Hide();
                 bindings.Add(binding);
             }
 
@@ -137,13 +136,13 @@ namespace Wyvern
                 col.enabled = false;
             var rb = debris.AddComponent<Rigidbody>();
             rb.mass = 100f;
-            rb.drag = 0.12f;
-            rb.angularDrag = 0.08f;
+            rb.linearDamping = 0.12f;
+            rb.angularDamping = 0.08f;
             rb.interpolation = RigidbodyInterpolation.Interpolate;
             var baseVel = aircraft.cockpit != null && aircraft.cockpit.rb != null
                 ? aircraft.cockpit.rb.GetPointVelocity(debris.transform.position)
-                : (aircraft.rb != null ? aircraft.rb.velocity : Vector3.zero);
-            rb.velocity = baseVel + aircraft.transform.up * 16f - aircraft.transform.forward * 6f;
+                : (aircraft.rb != null ? aircraft.rb.linearVelocity : Vector3.zero);
+            rb.linearVelocity = baseVel + aircraft.transform.up * 16f - aircraft.transform.forward * 6f;
             rb.angularVelocity = aircraft.transform.right * -3.5f;
             UnityEngine.Object.Destroy(debris, 10f);
 

@@ -11,7 +11,7 @@ public static partial class WyvernFirstFlight
 {
     private const string Mod = "x02s-strike-wyvern";
     private const string Title = "X-02S Strike Wyvern";
-    private const string GameVersion = "0.34.6";
+    private const string GameVersion = "0.35";
     private const string Version = "0.1.0";
     private const string ModPath = "Assets/Blueprinter/Mods/" + Mod;
     private const string ModelPath = ModPath + "/Model/X-02S_Strike_Wyvern.glb";

@@ -126,7 +126,7 @@ namespace Wyvern
                 mission.environment.windSpeed = 0f;
                 mission.environment.windTurbulence = 0f;
                 mission.environment.windHeading = 0f;
-                mission.environment.windRandomHeading = 0f;
+                mission.environment.windRandom = 0f;
                 Logger.LogInfo("Roll environment: noon, fixed time, clear weather, zero wind and turbulence.");
             }
             var timeOfDay = Environment.GetEnvironmentVariable("X02S_PROBE_TIME_OF_DAY");
@@ -331,6 +331,7 @@ namespace Wyvern
 
             var weaponsOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_WEAPONS"));
             var damageAndLivery = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_DAMAGE_AND_LIVERY"));
+            var damageZones = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_DAMAGE_ZONES"));
             var airborneLoadout = Environment.GetEnvironmentVariable("X02S_PROBE_AIRBORNE_LOADOUT");
             var rollProbe = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_ROLL"));
             var checkPresentation = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_PRESENTATION"));
@@ -582,11 +583,11 @@ namespace Wyvern
                 // Game 0.34.6 UnitPart.Awake sets hitPoints to 100 for every part.
                 if (initialHealth.Count == 0)
                     throw new InvalidOperationException("Roll probe invalid: no airframe parts registered.");
-                var detached = AccessTools.Field(typeof(UnitPart), "detachedFromUnit");
+
                 var fragmented = AccessTools.Field(typeof(UnitPart), "fragmented");
                 foreach (var pair in initialHealth)
                 {
-                    if (pair.Value < 99.999f || (bool)detached.GetValue(pair.Key) || (bool)fragmented.GetValue(pair.Key))
+                    if (pair.Value < 99.999f || pair.Key.IsDetached() || (bool)fragmented.GetValue(pair.Key))
                         throw new InvalidOperationException($"Roll probe invalid: damaged or detached part {pair.Key.name}, health={pair.Value:F3}.");
                 }
                 Logger.LogInfo($"Roll airframe health is full: {initialHealth.Count} registered parts at 100 HP and attached.");
@@ -600,6 +601,12 @@ namespace Wyvern
             if (damageAndLivery)
             {
                 foreach (var step in CheckDamageAndLivery(plane))
+                    yield return step;
+                yield break;
+            }
+            if (damageZones)
+            {
+                foreach (var step in CheckDamageZones(plane))
                     yield return step;
                 yield break;
             }
@@ -966,8 +973,8 @@ namespace Wyvern
                 ?? throw new InvalidOperationException("Roll loadout requires a weapon manager.");
             var loadout = new Loadout();
             foreach (var set in manager.hardpointSets)
-                loadout.weapons.Add(null);
-            Logger.LogInfo($"Roll loadout: explicitly cleared {loadout.weapons.Count} hardpoint sets.");
+                loadout.mounts.Add(Loadout.Mount.Empty);
+            Logger.LogInfo($"Roll loadout: explicitly cleared {loadout.mounts.Count} hardpoint sets.");
             return loadout;
         }
 
@@ -982,7 +989,7 @@ namespace Wyvern
                     chosen = set.weaponOptions.FirstOrDefault(option => option != null);
                 else if (set.name == "Main Weapon Bay")
                     chosen = set.weaponOptions.Single(option => option != null &&
-                        option.jsonKey == (stockBays ? "AAM1_internalx3" : Bindings.RailgunMountKey));
+                        option.jsonKey == (stockBays ? Bindings.MainBayMountPrefix + "AAM1_internalx3" : Bindings.RailgunMountKey));
                 else if ((stockBays || externalPylons) && set.name == "Side Weapon Bays")
                     chosen = set.weaponOptions.Single(option => option != null && option.jsonKey == "AAM3_single_internal");
                 else if (externalPylons && set.name == "Inner Wing Pylons")
@@ -991,7 +998,7 @@ namespace Wyvern
                     chosen = set.weaponOptions.Single(option => option != null && option.jsonKey == "AAM1_single");
                 else if (set.name == "Tail Hook")
                     chosen = set.weaponOptions.FirstOrDefault(option => option != null && option.tailHook);
-                loadout.weapons.Add(chosen);
+                loadout.mounts.Add(Loadout.Mount.FromWeaponMountSafe(chosen));
             }
             return loadout;
         }
@@ -1702,8 +1709,8 @@ namespace Wyvern
             var parts = plane.partLookup.Where(part => part != null).ToArray();
             var wingtipL = parts.Single(part => part.name == "wingtip_L");
             var elevatorR = parts.Single(part => part.name == "elevator_R");
-            wingtipL.Detach(Vector3.zero, Vector3.zero);
-            elevatorR.Detach(Vector3.zero, Vector3.zero);
+            wingtipL.Break(Vector3.zero, Vector3.zero);
+            elevatorR.Break(Vector3.zero, Vector3.zero);
             yield return new WaitForSeconds(0.25f);
 
             if (portWingGroup.activeInHierarchy || starElevonGroup.activeInHierarchy)
@@ -1740,6 +1747,374 @@ namespace Wyvern
             chaseCapture = Vector3.zero;
             chaseTarget = Vector3.zero;
             Logger.LogInfo($"Damage and livery verified: slime lights={slimeRenderers.Length}, night-ops tint={tinted.r:F2}, detached PortWingGroup_47 & StarElevonROT_50, MFD status updated, parked exit canopy open ({canopyOpenAngle:F1} deg) with {dismountedCount} dismounted pilots.");
+        }
+
+        private IEnumerable<object> CheckDamageZones(Aircraft plane)
+        {
+            var deadline = Time.realtimeSinceStartup + 15f;
+            StatusDisplay statusDisplay = null;
+            while (Time.realtimeSinceStartup < deadline)
+            {
+                statusDisplay = FindObjectsOfType<StatusDisplay>().FirstOrDefault(sd =>
+                    ReferenceEquals(AccessTools.Field(typeof(StatusDisplay), "aircraft")?.GetValue(sd), plane))
+                    ?? (FlightHud.i != null && FlightHud.i.statusAnchor != null
+                        ? FlightHud.i.statusAnchor.GetComponentInChildren<StatusDisplay>(true)
+                        : null);
+                if (statusDisplay != null)
+                    break;
+                yield return null;
+            }
+            if (statusDisplay == null)
+                throw new InvalidOperationException("StatusDisplay did not spawn for player Wyvern.");
+
+            var controller = statusDisplay.GetComponent("WyvernStatusDisplayController")
+                ?? throw new InvalidOperationException("Missing WyvernStatusDisplayController on StatusDisplay.");
+
+            var statusDisplays = (IList)AccessTools.Field(typeof(StatusDisplay), "statusDisplays").GetValue(statusDisplay);
+            var bgImage = (UnityEngine.UI.Image)AccessTools.Field(typeof(StatusDisplay), "aircraftBackground").GetValue(statusDisplay);
+            var partImageField = AccessTools.Field(typeof(PartStatusDisplay), "partImage");
+            var unitPartField = AccessTools.Field(typeof(PartStatusDisplay), "unitPart");
+            var condField = AccessTools.Field(typeof(PartStatusDisplay), "displayCondition");
+            var redThreshField = AccessTools.Field(typeof(PartStatusDisplay), "redStatusThreshold");
+            var displayDamageMethod = AccessTools.DeclaredMethod(typeof(StatusDisplay), "DisplayDamage");
+
+            var gearOverlays = statusDisplay.transform.Find("WyvernGearOverlays");
+            var detachedRoot = statusDisplay.transform.Find("WyvernDetachedMarkers");
+            var jamBadgeL = statusDisplay.transform.Find("WyvernJamBadgeL")?.gameObject;
+            var jamBadgeR = statusDisplay.transform.Find("WyvernJamBadgeR")?.gameObject;
+            var board = plane.GetComponentsInChildren<Transform>(true).FirstOrDefault(n => n.name == Bindings.CockpitBoard);
+            var mfdRoot = board?.Find(Bindings.IntegratedMfd);
+            var mfdEngL = mfdRoot?.Find("Engine damage L")?.GetComponent<Renderer>();
+            var mfdEngR = mfdRoot?.Find("Engine damage R")?.GetComponent<Renderer>();
+
+            int passed = 0, failed = 0, total = 0, bindMissing = 0, repairStuck = 0;
+
+            void Record(bool ok, string tag, string detail)
+            {
+                total++;
+                if (ok)
+                {
+                    passed++;
+                    Logger.LogInfo($"ZONE_PASS [{tag}] {detail}");
+                }
+                else
+                {
+                    failed++;
+                    Logger.LogWarning($"ZONE_FAIL [{tag}] {detail}");
+                }
+            }
+
+            // Audit 1: Binding inventory across all PartStatusDisplay entries
+            var psdEntries = new List<(string Name, PartStatusDisplay Psd, UnityEngine.UI.Image Img, UnitPart Part)>();
+            for (var i = 0; i < statusDisplays.Count; i++)
+            {
+                var psd = (PartStatusDisplay)statusDisplays[i];
+                var img = psd != null ? (UnityEngine.UI.Image)partImageField.GetValue(psd) : null;
+                var up = psd != null ? (UnitPart)unitPartField.GetValue(psd) : null;
+                var red = psd != null ? (float)redThreshField.GetValue(psd) : -1f;
+                var imgName = img != null ? img.gameObject.name : $"NULL_{i}";
+                var texFmt = img?.sprite?.texture != null ? img.sprite.texture.format.ToString() : "NONE";
+                var sprName = img?.sprite != null ? img.sprite.name : "NONE";
+                Logger.LogInfo($"BIND [{i:D2}] img={imgName} unitPart={(up != null ? up.name : "NULL")} sprite={sprName} fmt={texFmt} redThresh={red:F2}");
+                if (img == null || up == null)
+                {
+                    bindMissing++;
+                    Logger.LogWarning($"BIND_FAIL [{i:D2}] img={imgName} unitPart={(up != null ? up.name : "NULL")}");
+                }
+                psdEntries.Add((imgName, psd, img, up));
+            }
+
+            List<(string Name, Color Col, string Fmt)> LitHudZones()
+            {
+                var list = new List<(string, Color, string)>();
+                foreach (var entry in psdEntries)
+                {
+                    if (entry.Img == null || !entry.Img.enabled || !entry.Img.gameObject.activeInHierarchy)
+                        continue;
+                    if (entry.Img.color.a > 0.02f)
+                    {
+                        var fmt = entry.Img.sprite?.texture != null ? entry.Img.sprite.texture.format.ToString() : "NONE";
+                        list.Add((entry.Name, entry.Img.color, fmt));
+                    }
+                }
+                return list;
+            }
+
+            List<string> LitGearOverlays()
+            {
+                var list = new List<string>();
+                if (gearOverlays == null) return list;
+                for (var i = 0; i < gearOverlays.childCount; i++)
+                {
+                    var img = gearOverlays.GetChild(i).GetComponent<UnityEngine.UI.Image>();
+                    if (img != null && img.enabled) list.Add(img.gameObject.name);
+                }
+                return list;
+            }
+
+            List<string> ActiveDetached()
+            {
+                var list = new List<string>();
+                if (detachedRoot == null) return list;
+                for (var i = 0; i < detachedRoot.childCount; i++)
+                {
+                    var ch = detachedRoot.GetChild(i).gameObject;
+                    if (ch.activeSelf) list.Add(ch.name);
+                }
+                return list;
+            }
+
+            // Look forward/slightly down at dark glareshield for crisp HUD StatusDisplay captures
+            cockpitLook = new Vector2(8f, 0f);
+            yield return null;
+            yield return null;
+
+            // Audit 2: Baseline clean check
+            var baseLit = LitHudZones();
+            var baseGears = LitGearOverlays();
+            var baseDet = ActiveDetached();
+            var baseOk = baseLit.Count == 0 && baseGears.Count == 0 && baseDet.Count == 0 &&
+                         !(jamBadgeL != null && jamBadgeL.activeSelf) &&
+                         !(jamBadgeR != null && jamBadgeR.activeSelf) &&
+                         !(mfdEngL != null && mfdEngL.enabled) &&
+                         !(mfdEngR != null && mfdEngR.enabled);
+            Record(baseOk, "baseline", $"lit=[{string.Join(",", baseLit.Select(x => x.Name))}] gears=[{string.Join(",", baseGears)}] det=[{string.Join(",", baseDet)}] mfdL={mfdEngL?.enabled} mfdR={mfdEngR?.enabled}");
+
+            // Expected HUD zone mapping for every UnitPart on Wyvern
+            var expectedMap = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                { "intake_L", "gearbay_L" }, { "intake_R", "gearbay_R" },
+                { "flap_L", "wing1_L" }, { "wing1_FL", "wing1_L" },
+                { "flap_R", "wing1_R" }, { "wing1_FR", "wing1_R" },
+                { "aileron_L", "wing2_L" }, { "wing2_FL", "wing2_L" },
+                { "aileron_R", "wing2_R" }, { "wing2_FR", "wing2_R" },
+            };
+
+            string ExpectedZoneFor(UnitPart part)
+            {
+                if (part.gameObject == plane.gameObject)
+                    return "Multirole1";
+                return expectedMap.TryGetValue(part.name, out var mapped) ? mapped : part.name;
+            }
+
+            var captureSet = new HashSet<string>(StringComparer.Ordinal)
+            {
+                "nose", "engine_L", "wing1_L", "wing2_L", "wingtip_L", "elevator_R", "intake_L", "fuselage_R"
+            };
+
+            var operableField = AccessTools.Field(typeof(Turbojet), "operable");
+            var sortedParts = plane.partLookup.Where(p => p != null).Distinct().OrderBy(p => p.name, StringComparer.Ordinal).ToArray();
+            Logger.LogInfo($"Auditing {sortedParts.Length} UnitParts in plane.partLookup...");
+
+            // Audit 3: Isolated damage & repair across ALL UnitParts
+            foreach (var part in sortedParts)
+            {
+                var expectedZone = ExpectedZoneFor(part);
+                var safeName = part.gameObject == plane.gameObject ? "root_Multirole1" : part.name;
+
+                // Apply non-lethal damage cleanly around ~50 HP
+                part.ApplyDamage(45f, 0f, 0f, 0f);
+                if (part.hitPoints > 65f)
+                {
+                    part.hitPoints = 50f;
+                    part.ApplyDamage(1f, 0f, 0f, 0f);
+                }
+                yield return null;
+                yield return null;
+
+                var lit = LitHudZones();
+                var bgAlpha = bgImage != null ? bgImage.color.a : 0f;
+                var gears = LitGearOverlays();
+                var det = ActiveDetached();
+                var jamL = jamBadgeL != null && jamBadgeL.activeSelf;
+                var jamR = jamBadgeR != null && jamBadgeR.activeSelf;
+                var mfdL = mfdEngL != null && mfdEngL.enabled;
+                var mfdR = mfdEngR != null && mfdEngR.enabled;
+
+                var litNames = lit.Select(x => x.Name).ToArray();
+                var hasExpected = litNames.Contains(expectedZone);
+                var unexpected = litNames.Where(n => n != expectedZone).ToArray();
+                var expectJamL = part.name == "wingtip_L";
+                var expectJamR = part.name == "wingtip_R";
+                var expectMfdL = part.name == "engine_L" && engines.Any(e => e != null && e.name == "engine_L" && !(bool)operableField.GetValue(e));
+                var expectMfdR = part.name == "engine_R" && engines.Any(e => e != null && e.name == "engine_R" && !(bool)operableField.GetValue(e));
+                var extraFlagsOk = gears.Count == 0 && det.Count == 0 && jamL == expectJamL && jamR == expectJamR && mfdL == expectMfdL && mfdR == expectMfdR;
+                var ok = hasExpected && unexpected.Length == 0 && bgAlpha > 0.1f && extraFlagsOk;
+                var litDesc = string.Join(",", lit.Select(x => $"{x.Name}(rgb={x.Col.r:F2}/{x.Col.g:F2}/{x.Col.b:F2} a={x.Col.a:F2} {x.Fmt})"));
+                Record(ok, $"part:{safeName}", $"hp={part.hitPoints:F1} detached={part.IsDetached()} expect={expectedZone} bgA={bgAlpha:F2} lit=[{litDesc}] jam=({jamL},{jamR}) mfd=({mfdL},{mfdR}) det=[{string.Join(",", det)}] gears=[{string.Join(",", gears)}]");
+
+                if (captureSet.Contains(part.name) || part.gameObject == plane.gameObject)
+                {
+                    Capture("dmg-" + safeName);
+                    yield return new WaitForEndOfFrame();
+                }
+
+                // Repair and verify full cleanup
+                part.Repair();
+                yield return null;
+                yield return null;
+
+                var postLit = LitHudZones();
+                var postJamL = jamBadgeL != null && jamBadgeL.activeSelf;
+                var postJamR = jamBadgeR != null && jamBadgeR.activeSelf;
+                var postMfdL = mfdEngL != null && mfdEngL.enabled;
+                var postMfdR = mfdEngR != null && mfdEngR.enabled;
+                if (postLit.Count > 0 || postJamL || postJamR || postMfdL || postMfdR)
+                {
+                    repairStuck++;
+                    Logger.LogWarning($"REPAIR_FAIL [{safeName}] remained lit=[{string.Join(",", postLit.Select(x => $"{x.Name}(a={x.Col.a:F2})"))}] jam=({postJamL},{postJamR}) mfd=({postMfdL},{postMfdR})");
+                    // Clean slate for subsequent part isolation checks
+                    foreach (var entry in psdEntries)
+                    {
+                        if (entry.Img != null) entry.Img.color = new Color(1f, 1f, 0f, 0f);
+                        if (entry.Psd != null) condField.SetValue(entry.Psd, 1f);
+                    }
+                    yield return null;
+                }
+            }
+
+            // Audit 4: Independent Engine Failures (HUD + Cockpit MFD)
+            cockpitLook = new Vector2(36f, 0f);
+            yield return null;
+            yield return null;
+
+            var engLComp = engines.FirstOrDefault(e => e != null && e.name == "engine_L");
+            var engRComp = engines.FirstOrDefault(e => e != null && e.name == "engine_R");
+
+            if (engLComp != null && engRComp != null)
+            {
+                operableField.SetValue(engLComp, false);
+                engLComp.damageFactor = 0f;
+                yield return null;
+                yield return null;
+                yield return null;
+
+                var litL = LitHudZones().Select(x => x.Name).ToArray();
+                var mfdL = mfdEngL != null && mfdEngL.enabled;
+                var mfdR = mfdEngR != null && mfdEngR.enabled;
+                Record(litL.Contains("engine_L") && !litL.Contains("engine_R") && litL.Length == 1 && mfdL && !mfdR,
+                    "engineFail:L", $"hud=[{string.Join(",", litL)}] mfd=({mfdL},{mfdR})");
+                Capture("dmg-mfd-engine-L");
+                yield return new WaitForEndOfFrame();
+
+                operableField.SetValue(engLComp, true);
+                engLComp.damageFactor = 1f;
+                yield return null;
+                yield return null;
+                yield return null;
+
+                var clrL = LitHudZones();
+                var mfdClrL = !(mfdEngL != null && mfdEngL.enabled) && !(mfdEngR != null && mfdEngR.enabled);
+                Record(clrL.Count == 0 && mfdClrL, "engineRestore:L", $"hud=[{string.Join(",", clrL.Select(x => x.Name))}] mfd=({mfdEngL?.enabled},{mfdEngR?.enabled})");
+
+                operableField.SetValue(engRComp, false);
+                engRComp.damageFactor = 0f;
+                yield return null;
+                yield return null;
+                yield return null;
+
+                var litR = LitHudZones().Select(x => x.Name).ToArray();
+                mfdL = mfdEngL != null && mfdEngL.enabled;
+                mfdR = mfdEngR != null && mfdEngR.enabled;
+                Record(litR.Contains("engine_R") && !litR.Contains("engine_L") && litR.Length == 1 && !mfdL && mfdR,
+                    "engineFail:R", $"hud=[{string.Join(",", litR)}] mfd=({mfdL},{mfdR})");
+                Capture("dmg-mfd-engine-R");
+                yield return new WaitForEndOfFrame();
+
+                operableField.SetValue(engRComp, true);
+                engRComp.damageFactor = 1f;
+                yield return null;
+                yield return null;
+                yield return null;
+
+                var clrR = LitHudZones();
+                var mfdClrR = !(mfdEngL != null && mfdEngL.enabled) && !(mfdEngR != null && mfdEngR.enabled);
+                Record(clrR.Count == 0 && mfdClrR, "engineRestore:R", $"hud=[{string.Join(",", clrR.Select(x => x.Name))}] mfd=({mfdEngL?.enabled},{mfdEngR?.enabled})");
+            }
+
+            // Audit 5: Folded-Wing Damage Zone Check
+            cockpitLook = new Vector2(8f, 0f);
+            var motion = plane.GetComponent("WyvernMotion");
+            if (motion != null)
+            {
+                var mTrav = Traverse.Create(motion);
+                mTrav.Field("manualWingOverride").SetValue(true);
+                mTrav.Field("manualWingTarget").SetValue(0f);
+                mTrav.Method("SetHealthyWingTargets", 0f, "damage zone folded test").GetValue();
+                var foldDeadline = Time.realtimeSinceStartup + 6f;
+                while (Time.realtimeSinceStartup < foldDeadline)
+                {
+                    var state = mTrav.Property("CurrentWingState").GetValue();
+                    var ld = (float)Traverse.Create(state).Field("LeftDisplay").GetValue();
+                    var rd = (float)Traverse.Create(state).Field("RightDisplay").GetValue();
+                    if (ld < 0.05f && rd < 0.05f) break;
+                    yield return null;
+                }
+                var wtL = sortedParts.FirstOrDefault(p => p.name == "wingtip_L");
+                if (wtL != null)
+                {
+                    wtL.ApplyDamage(45f, 0f, 0f, 0f);
+                    yield return null;
+                    yield return null;
+                    var fLit = LitHudZones();
+                    var fNames = fLit.Select(x => x.Name).ToArray();
+                    var fSpr = psdEntries.FirstOrDefault(x => x.Name == "wingtip_L").Img?.sprite;
+                    Record(fNames.Length == 1 && fNames[0] == "wingtip_L" &&
+                           (jamBadgeL != null && jamBadgeL.activeSelf) &&
+                           !(jamBadgeR != null && jamBadgeR.activeSelf),
+                        "folded:wingtip_L", $"lit=[{string.Join(",", fNames)}] spr={fSpr?.name} rect={fSpr?.textureRect} jamL={jamBadgeL?.activeSelf} jamR={jamBadgeR?.activeSelf}");
+                    Capture("dmg-wingtip-L-folded");
+                    yield return new WaitForEndOfFrame();
+                    wtL.Repair();
+                    yield return null;
+                    yield return null;
+                }
+                mTrav.Field("manualWingTarget").SetValue(1f);
+                mTrav.Method("SetHealthyWingTargets", 1f, "damage zone spread restore").GetValue();
+                yield return null;
+            }
+
+            // Audit 6: Independent Landing Gear Break (kinematic runway guard so plane doesn't smash nose/wings)
+            if (plane.rb != null) plane.rb.isKinematic = true;
+            var breakWheelMethod = AccessTools.DeclaredMethod(typeof(LandingGear), "BreakWheel");
+            var gearsList = (wheels ?? Array.Empty<LandingGear>()).Where(g => g != null).OrderBy(g => g.name, StringComparer.Ordinal).ToArray();
+            if (gearsList.Length != 3)
+                Record(false, "gear:count", $"expected 3 landing gears, found {gearsList.Length}");
+            foreach (var g in gearsList)
+            {
+                var gearName = g.name;
+                breakWheelMethod.Invoke(g, null);
+                yield return null;
+                yield return null;
+
+                var litG = LitGearOverlays();
+                var litH = LitHudZones().Select(x => x.Name).ToArray();
+                Record(litG.Count == 1 && litG[0] == gearName && litH.Length == 0,
+                    $"gear:{gearName}", $"gearOverlays=[{string.Join(",", litG)}] extraHud=[{string.Join(",", litH)}]");
+                if (gearName == "gear_L_sprung")
+                {
+                    Capture("dmg-gear-L");
+                    yield return new WaitForEndOfFrame();
+                }
+
+                // Clear Broken flag cleanly for the next isolated gear check
+                var gearEntriesObj = (IList)AccessTools.Field(controller.GetType(), "gearEntries").GetValue(controller);
+                for (var gi = 0; gi < gearEntriesObj.Count; gi++)
+                {
+                    var boxed = gearEntriesObj[gi];
+                    var flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+                    var fBroken = boxed.GetType().GetField("Broken", flags) ?? boxed.GetType().GetField("Item3", flags);
+                    if (fBroken != null)
+                    {
+                        fBroken.SetValue(boxed, false);
+                        if (boxed.GetType().IsValueType)
+                            gearEntriesObj[gi] = boxed;
+                    }
+                }
+                yield return null;
+            }
+
+            Logger.LogInfo($"Damage zones audit complete: passed={passed}/{total}, failed={failed}, bindMissing={bindMissing}, repairStuck={repairStuck}");
         }
 
         private IEnumerable<object> CheckWeaponsAndRailgun(Aircraft plane)

@@ -12,6 +12,7 @@ $Output = (Resolve-Path -LiteralPath $Output).Path
 $Game = (Resolve-Path -LiteralPath $Game).Path
 $bundle = Join-Path $Output 'X-02S Strike Wyvern_0.1.0.nobp'
 $companion = Join-Path $Output 'WyvernFlight.dll'
+$portable = [Reflection.Assembly]::ReflectionOnlyLoadFrom($companion).GetManifestResourceNames() -contains "Wyvern.Portable.nobp"
 $pluginPath = Join-Path $Game 'BepInEx/plugins'
 $modPluginDir = Join-Path $pluginPath 'X02S_Strike_Wyvern'
 $gameLog = Join-Path $Game 'BepInEx/LogOutput.log'
@@ -22,7 +23,7 @@ $loaderLog = Join-Path $Output "bepinex-$runName.log"
 if ($StartupOnly -and ($AutomatedFlight -or $Cosmetics)) { throw 'Choose either -StartupOnly or a flight probe.' }
 if ($Cosmetics) {
     $AutomatedFlight = $true
-    foreach ($override in @('X02S_PROBE_AIRCRAFT', 'X02S_PROBE_SPAWN_ONLY', 'X02S_PROBE_RESPAWN_ONLY', 'X02S_PROBE_MENU_ONLY', 'X02S_PROBE_WEAPONS', 'X02S_PROBE_AIRBORNE_LOADOUT', 'X02S_PROBE_PRESENTATION', 'X02S_PROBE_DAMAGE_AND_LIVERY')) {
+    foreach ($override in @('X02S_PROBE_AIRCRAFT', 'X02S_PROBE_SPAWN_ONLY', 'X02S_PROBE_RESPAWN_ONLY', 'X02S_PROBE_MENU_ONLY', 'X02S_PROBE_WEAPONS', 'X02S_PROBE_AIRBORNE_LOADOUT', 'X02S_PROBE_PRESENTATION', 'X02S_PROBE_DAMAGE_AND_LIVERY', 'X02S_PROBE_DAMAGE_ZONES')) {
         if ([Environment]::GetEnvironmentVariable($override)) {
             throw "Clear $override before using -Cosmetics."
         }
@@ -32,8 +33,8 @@ if ($Cosmetics) {
 if (Get-Process NuclearOption -ErrorAction SilentlyContinue) {
     throw 'Close the existing Nuclear Option client before starting an isolated test.'
 }
-if (!(Test-Path -LiteralPath (Join-Path $pluginPath 'Blueprinter_2.1.2.dll') -PathType Leaf)) {
-    throw 'This test requires the Blueprinter 2.1.2 runtime in BepInEx/plugins.'
+if (!(Test-Path -LiteralPath (Join-Path $pluginPath 'Blueprinter_2.2.0.dll') -PathType Leaf)) {
+    throw 'This test requires the Blueprinter 2.2.0 runtime in BepInEx/plugins.'
 }
 if (Test-Path -LiteralPath $modPluginDir) {
     throw "A test artifact folder is already installed at $modPluginDir"
@@ -53,7 +54,7 @@ try {
     New-Item -ItemType Directory -Force -Path $modPluginDir | Out-Null
     $installedDirs += $modPluginDir
     $stagingPlan = @(
-        @{ Source = $bundle; DestDir = $modPluginDir },
+        if (!$portable) { @{ Source = $bundle; DestDir = $modPluginDir } }
         @{ Source = $companion; DestDir = $modPluginDir }
     ) + ($rootArtifacts | ForEach-Object { @{ Source = $_; DestDir = $pluginPath } })
     foreach ($entry in $stagingPlan) {
@@ -77,10 +78,10 @@ try {
   "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, tandem pilot and WSO cockpit visuals, deployable ventral EML railgun with custom HUD icon, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, recessed panoramic four-zone cockpit MFD, carrier compatibility, drop-in custom PNG liveries, and drop-in WyvernMusic custom soundtrack support.",
   "artifact": {
     "fileName": "WyvernFlight.dll",
-    "version": "0.9.30",
+    "version": "0.9.41",
     "category": "release",
     "type": "plugin",
-    "gameVersion": "0.34.6",
+    "gameVersion": "0.35",
     "downloadUrl": null,
     "downloadURL": null,
     "hash": "sha256:$companionHash",
@@ -125,7 +126,7 @@ try {
 
     if (!(Test-Path -LiteralPath $clientLog)) { throw 'The fresh client did not write its log.' }
     $log = Get-Content -LiteralPath $clientLog -Raw
-    $fileName = [regex]::Escape((Split-Path -Leaf $bundle))
+    $fileName = if ($portable) { "Wyvern\.Portable\.nobp" } else { [regex]::Escape((Split-Path -Leaf $bundle)) }
     $patches = [regex]::Match($log, '(?m)X-02S Strike Wyvern (\d+)/(\d+) locations applied')
     Select-String -LiteralPath $clientLog -Pattern 'BundleRegistry|Wyvern|ApplyingOps -> Ready' | ForEach-Object Line
     if (!$ready -or $log -notmatch "(?m)BundleRegistry.*Loaded.*$fileName" -or
@@ -144,6 +145,7 @@ try {
         $result = if ($env:X02S_PROBE_MENU_ONLY) { 'Stock aircraft selection verified:' }
             elseif ($env:X02S_PROBE_WEAPONS) { 'Weapons verified:' }
             elseif ($env:X02S_PROBE_DAMAGE_AND_LIVERY) { 'Damage and livery verified:' }
+            elseif ($env:X02S_PROBE_DAMAGE_ZONES) { 'Damage zones audit complete:' }
             elseif ($env:X02S_PROBE_AIRBORNE_LOADOUT) { 'Airborne loadout verified:' }
             elseif ($env:X02S_PROBE_SPAWN_ONLY -and $env:X02S_PROBE_PRESENTATION) { 'Spawn presentation captured:' }
             elseif ($env:X02S_PROBE_PRESENTATION) { 'Presentation verified:' }

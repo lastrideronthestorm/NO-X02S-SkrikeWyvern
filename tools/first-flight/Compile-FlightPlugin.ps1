@@ -2,6 +2,10 @@ param(
     [Parameter(Mandatory)][string]$Output,
     [Parameter(Mandatory)][string]$Unity,
     [Parameter(Mandatory)][string]$Game,
+    [string]$ProtectedBundle,
+    [string]$BuildSeed,
+    [string]$WingFrames = (Join-Path $Output "wing.frames"),
+    [string]$Blueprinter = (Join-Path $Game "BepInEx/plugins/Blueprinter_2.2.0.dll"),
     [switch]$Probe
 )
 
@@ -21,11 +25,20 @@ $bindings = Join-Path $PSScriptRoot 'WyvernBindings.cs'
 if ($Probe) {
     $references += '/reference:' + (Join-Path $managed 'UniTask.dll')
     $references += '/reference:' + (Join-Path $managed 'UnityEngine.ScreenCaptureModule.dll')
-    $references += '/reference:' + (Join-Path $Game 'BepInEx/plugins/Blueprinter_2.1.2.dll')
+    $references += '/reference:' + $Blueprinter
     $source = Join-Path $PSScriptRoot 'Test/WyvernSinglePlayerProbe.cs'
     $target = Join-Path $Output 'WyvernSinglePlayerProbe.dll'
 } else {
     $references += '/reference:' + (Join-Path $managed 'Rewired_Core.dll')
+    $references += '/reference:' + (Join-Path $managed 'UnityEngine.AssetBundleModule.dll')
+    if (Test-Path -LiteralPath $WingFrames) { $references += "/resource:$WingFrames,Wyvern.WingFrames" }
+    if ($ProtectedBundle) {
+        $references += '/define:WYVERN_PORTABLE'
+        if (!(Test-Path -LiteralPath $WingFrames)) { throw "Missing wing.frames. Run Prepare-035.py first." }
+        if (!$BuildSeed) { throw "Missing portable build seed" }
+        $references += "/resource:$ProtectedBundle,Wyvern.Portable.nobp"
+        $references += "/resource:$BuildSeed,Wyvern.BuildSeed"
+    }
     $source = (Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'Runtime') -Filter '*.cs' -File).FullName
     $target = Join-Path $Output 'WyvernFlight.dll'
 }
