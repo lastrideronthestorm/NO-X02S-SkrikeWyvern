@@ -11,12 +11,6 @@ public static partial class WyvernFirstFlight
     private static void FitVisualEffects(GameObject root, Transform[] model)
     {
         var stock = root.GetComponentsInChildren<Transform>(true);
-        var ringMesh = StoreAsset(BurnerMesh(), VisualAssets + "/WyvernBurnerRing.asset");
-        var ring = PresentationMaterial("WyvernBurner", new Color(0.24f, 0.055f, 0.012f),
-            new Color(5.2f, 1.40f, 0.22f));
-
-        var throatInsert = StoreAsset(NozzleInsert(), VisualAssets + "/WyvernNozzleInsert.asset");
-        var throatMetal = PresentationMaterial("WyvernThroatMetal", new Color(0.095f, 0.065f, 0.048f), Color.black);
         foreach (var (side, modelSide, nozzleName, wingName) in new[]
         {
             ("L", "Port", "PortNozzleRing_136", "PortWingtip_41"),
@@ -31,9 +25,6 @@ public static partial class WyvernFirstFlight
             var glow = AddPresentationNode(nozzle, Bindings.BurnerRing + side,
                 lip + root.transform.forward * 0.075f);
             glow.rotation = root.transform.rotation;
-            AddPresentationSurface(glow, ringMesh, ring).enabled = false;
-            var insert = AddPresentationNode(glow, "Nozzle Throat", glow.position + root.transform.forward * 0.085f);
-            AddPresentationSurface(insert, throatInsert, throatMetal);
             Debug.Log($"[Wyvern fit] Nozzle {side} lip={lip:F3}, burner={glow.position:F3}.");
 
             // Retain stock particle timing and the nozzle's force application point.
@@ -177,39 +168,6 @@ public static partial class WyvernFirstFlight
         mesh.vertices = outline.Select(point => new Vector3(point.x, point.y, 0)).ToArray();
         mesh.uv = outline.Select(point => new Vector2((point.x - minX) / width, (point.y - minY) / height)).ToArray();
         mesh.triangles = triangles.ToArray();
-        mesh.RecalculateNormals();
-        mesh.RecalculateTangents();
-        return mesh;
-    }
-
-    private static Mesh NozzleInsert()
-    {
-        var outline = Enumerable.Range(0, 48).Select(index =>
-        {
-            var angle = -2f * Mathf.PI * index / 48f;
-            return new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * 0.395f;
-        }).ToArray();
-        return PanelFace("WyvernNozzleInsert", outline);
-    }
-
-    private static Mesh BurnerMesh()
-    {
-        const int segments = 28;
-        var points = new List<Vector3>();
-        var triangles = new List<int>();
-        for (var segment = 0; segment < segments; segment++)
-        {
-            var start = 2f * Mathf.PI * (segment + 0.07f) / segments;
-            var end = 2f * Mathf.PI * (segment + 0.93f) / segments;
-            var first = points.Count;
-            points.Add(new Vector3(Mathf.Cos(start) * 0.340f, Mathf.Sin(start) * 0.340f, 0.050f));
-            points.Add(new Vector3(Mathf.Cos(end) * 0.340f, Mathf.Sin(end) * 0.340f, 0.050f));
-            points.Add(new Vector3(Mathf.Cos(end) * 0.440f, Mathf.Sin(end) * 0.440f, 0f));
-            points.Add(new Vector3(Mathf.Cos(start) * 0.440f, Mathf.Sin(start) * 0.440f, 0f));
-            triangles.AddRange(new[] { first, first + 1, first + 2, first, first + 2, first + 3 });
-        }
-        var mesh = new Mesh { name = "WyvernBurnerRing", vertices = points.ToArray(), triangles = triangles.ToArray() };
-        mesh.uv = points.Select(point => new Vector2(point.x + 0.5f, point.y + 0.5f)).ToArray();
         mesh.RecalculateNormals();
         mesh.RecalculateTangents();
         return mesh;

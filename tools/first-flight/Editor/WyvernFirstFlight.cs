@@ -11,7 +11,7 @@ public static partial class WyvernFirstFlight
 {
     private const string Mod = "x02s-strike-wyvern";
     private const string Title = "X-02S Strike Wyvern";
-    private const string GameVersion = "0.35";
+    private const string GameVersion = "0.34.6";
     private const string Version = "0.1.0";
     private const string ModPath = "Assets/Blueprinter/Mods/" + Mod;
     private const string ModelPath = ModPath + "/Model/X-02S_Strike_Wyvern.glb";
@@ -36,8 +36,13 @@ public static partial class WyvernFirstFlight
             var nodes = visual.GetComponentsInChildren<Transform>(true);
             var renderers = visual.GetComponentsInChildren<Renderer>(true);
             var triangleCount = visual.GetComponentsInChildren<MeshFilter>(true)
+                .Where(filter => filter.sharedMesh != null)
                 .Sum(filter => Enumerable.Range(0, filter.sharedMesh.subMeshCount)
-                    .Sum(submesh => (long)filter.sharedMesh.GetIndexCount(submesh) / 3));
+                    .Sum(submesh => (long)filter.sharedMesh.GetIndexCount(submesh) / 3))
+                + visual.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+                .Where(skin => skin.sharedMesh != null)
+                .Sum(skin => Enumerable.Range(0, skin.sharedMesh.subMeshCount)
+                    .Sum(submesh => (long)skin.sharedMesh.GetIndexCount(submesh) / 3));
             Debug.Log($"[Wyvern inspect] {renderers.Length} renderers, {triangleCount} triangles, " +
                 $"{clip.length:F3}s, {AnimationUtility.GetCurveBindings(clip).Length} curves.");
             foreach (var time in new[] { 0f, 40f / 24f, 80f / 24f, 50f / 24f, 140f / 24f, 160f / 24f })

@@ -33,8 +33,8 @@ if ($Cosmetics) {
 if (Get-Process NuclearOption -ErrorAction SilentlyContinue) {
     throw 'Close the existing Nuclear Option client before starting an isolated test.'
 }
-if (!(Test-Path -LiteralPath (Join-Path $pluginPath 'Blueprinter_2.2.0.dll') -PathType Leaf)) {
-    throw 'This test requires the Blueprinter 2.2.0 runtime in BepInEx/plugins.'
+if (!(Test-Path -LiteralPath (Join-Path $pluginPath 'Blueprinter_2.2.1.dll') -PathType Leaf)) {
+    throw 'This test requires the Blueprinter 2.2.1 runtime in BepInEx/plugins.'
 }
 if (Test-Path -LiteralPath $modPluginDir) {
     throw "A test artifact folder is already installed at $modPluginDir"
@@ -78,7 +78,7 @@ try {
   "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, tandem pilot and WSO cockpit visuals, deployable ventral EML railgun with custom HUD icon, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, recessed panoramic four-zone cockpit MFD, carrier compatibility, drop-in custom PNG liveries, and drop-in WyvernMusic custom soundtrack support.",
   "artifact": {
     "fileName": "WyvernFlight.dll",
-    "version": "0.9.41",
+    "version": "0.9.42",
     "category": "release",
     "type": "plugin",
     "gameVersion": "0.35",
@@ -142,7 +142,9 @@ try {
             if ((Get-Date) -ge $probeDeadline) { throw "The single-player probe timed out. See $clientLog" }
         }
         Select-String -LiteralPath $clientLog -Pattern 'X-02S single-player test|X-02S Wyvern flight visuals' | ForEach-Object Line
-        $result = if ($env:X02S_PROBE_MENU_ONLY) { 'Stock aircraft selection verified:' }
+        $result = if ($env:X02S_PROBE_COCKPIT_LOSS) { 'Cockpit breakup verified:' }
+            elseif ($env:X02S_PROBE_CARRIER -eq '1') { 'Deck launch verified:' }
+            elseif ($env:X02S_PROBE_MENU_ONLY) { 'Stock aircraft selection verified:' }
             elseif ($env:X02S_PROBE_WEAPONS) { 'Weapons verified:' }
             elseif ($env:X02S_PROBE_DAMAGE_AND_LIVERY) { 'Damage and livery verified:' }
             elseif ($env:X02S_PROBE_DAMAGE_ZONES) { 'Damage zones audit complete:' }

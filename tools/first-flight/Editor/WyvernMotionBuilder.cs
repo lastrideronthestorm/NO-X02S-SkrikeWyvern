@@ -17,12 +17,14 @@ public static partial class WyvernFirstFlight
     {
         var showcase = Showcase();
         var gear = SliceTrack(showcase, Bindings.GearClip, 40, 80,
-            node => node.Contains("Gear") || node.Contains("SuspensionArm"));
+            node => node.Contains("Gear") || node.Contains("SuspensionArm") || node.Contains("Wheel ring"));
         var canopy = SliceTrack(showcase, Bindings.CanopyClip, 140, 160, node => node.StartsWith("Canopy", StringComparison.Ordinal));
         var wingsLeft = SliceTrack(showcase, Bindings.WingClipLeft, 0, 50,
-            node => node.StartsWith("Port", StringComparison.Ordinal) && IsWingNode(node));
+            node => (node.StartsWith("Port", StringComparison.Ordinal) && IsWingNode(node)) ||
+                node.StartsWith("XR | Port ", StringComparison.Ordinal));
         var wingsRight = SliceTrack(showcase, Bindings.WingClipRight, 0, 50,
-            node => node.StartsWith("Star", StringComparison.Ordinal) && IsWingNode(node));
+            node => (node.StartsWith("Star", StringComparison.Ordinal) && IsWingNode(node)) ||
+                node.StartsWith("XR | Star ", StringComparison.Ordinal));
         var nozzles = SliceTrack(showcase, Bindings.NozzleClip, 0, 80,
             node => node.Contains("Nozzle"));
         var hook = SliceTrack(showcase, Bindings.HookClip, 95, 120,
@@ -79,7 +81,8 @@ public static partial class WyvernFirstFlight
         var curves = AnimationUtility.GetCurveBindings(clip);
         if (curves.Length == 0 || !Mathf.Approximately(clip.length, end - start))
             throw new InvalidOperationException($"Invalid {name} track length or binding count.");
-        Debug.Log($"[Wyvern motion] {name}: {curves.Length} bindings, {curves.Select(curve => curve.path).Distinct().Count()} pivots, {clip.length:F3}s.");
+        var morphCount = curves.Count(curve => curve.propertyName.StartsWith("blendShape.", StringComparison.Ordinal));
+        Debug.Log($"[Wyvern motion] {name}: {curves.Length} bindings ({morphCount} blendShape), {curves.Select(curve => curve.path).Distinct().Count()} pivots, {clip.length:F3}s.");
         return StoreAsset(clip, $"{Generated}/{name}.anim");
     }
 
@@ -90,12 +93,16 @@ public static partial class WyvernFirstFlight
     {
         RequirePivots(gear, "NoseGearMain_214", "PortGearMain_232", "StarGearMain_222", "NoseGearDoor3_192",
             "PortNoseGearDoor_193", "RearGearPortDoorMain_200", "RearGearStarDoorMain_197", "NoseGearHydraulics1_212",
-            "PortGearHydraulics1_233", "StarGearHydraulics1_223");
+            "PortGearHydraulics1_233", "StarGearHydraulics1_223",
+            "NoseGearWheel_mat_Wyvern_ext2_0", "XR | Wheel ring L", "XR | Wheel ring R",
+            "NoseGearDoor3_mat_Wyvern_ext2_0", "RearGearPortDoorMain_mat_Wyvern_ext2_0", "RearGearStarDoorMain_mat_Wyvern_ext2_0");
         RequirePivots(canopy, "Canopy_18", "CanopyCylinder_14", "CanopyHydraulic_19");
         RequirePivots(wingsLeft, "PortWingtip_41", "PortWingletTopBase_45", "PortLeadingEdgeTop_36",
-            "PortLeadingEdgeBtm_37", "PortCanardTip_54", "PortElevon_52", "PortPressureReliefDoor_77");
+            "PortLeadingEdgeBtm_37", "PortCanardTip_54", "PortElevon_52", "PortPressureReliefDoor_77",
+            "XR | Port Wingtip", "XR | Port LeadingEdgeTop", "XR | Port FlapMain");
         RequirePivots(wingsRight, "StarWingtip_74", "StarWingletTopBase_70", "StarLeadingEdgeTop_64",
-            "StarLeadingEdgeBtm_65", "StarCanardTip_57", "StarElevon_49", "StarPressureReliefDoor_79");
+            "StarLeadingEdgeBtm_65", "StarCanardTip_57", "StarElevon_49", "StarPressureReliefDoor_79",
+            "XR | Star Wingtip", "XR | Star LeadingEdgeTop", "XR | Star FlapMain");
         RequirePivots(nozzles, "PortNozzleRing_136", "StarNozzleRing_188",
             "PortOutsideNozzleFlap1_124", "StarOutsideNozzleFlap1_170",
             "PortInsideNozzleBlade1_92", "StarInsideNozzleBlade1_172");

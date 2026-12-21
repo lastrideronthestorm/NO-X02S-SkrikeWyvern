@@ -22,11 +22,16 @@ public static partial class WyvernFirstFlight
         var materials = new Dictionary<Material, Material>();
         var canopy = CreateCanopyMaterial();
         var filters = visual.GetComponentsInChildren<MeshFilter>(true);
-        var sourceMeshes = filters.Select(filter => filter.sharedMesh).Distinct().ToArray();
+        var skins = visual.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+        var sourceMeshes = filters.Select(filter => filter.sharedMesh)
+            .Concat(skins.Select(skin => skin.sharedMesh))
+            .Where(mesh => mesh != null)
+            .Distinct()
+            .ToArray();
         var meshes = new Dictionary<Mesh, Mesh>();
 
         // Keep the original GLB outside the bundle dependency graph. Meshes retain their local
-        // coordinates, and the renderer material copies reference compressed texture imports.
+        // coordinates (and blend shapes), and renderer material copies reference compressed texture imports.
         AssetDatabase.DeleteAsset(MeshAsset);
         for (var index = 0; index < sourceMeshes.Length; index++)
         {
@@ -40,9 +45,22 @@ public static partial class WyvernFirstFlight
             meshes.Add(source, mesh);
         }
         foreach (var filter in filters)
-            filter.sharedMesh = meshes[filter.sharedMesh];
+        {
+            if (filter.sharedMesh != null)
+                filter.sharedMesh = meshes[filter.sharedMesh];
+        }
+        foreach (var skin in skins)
+        {
+            if (skin.sharedMesh != null)
+            {
+                skin.sharedMesh = meshes[skin.sharedMesh];
+                skin.localBounds = skin.sharedMesh.bounds;
+                skin.updateWhenOffscreen = true;
+            }
+        }
 
-        foreach (var renderer in visual.GetComponentsInChildren<MeshRenderer>(true))
+        foreach (var renderer in visual.GetComponentsInChildren<Renderer>(true)
+            .Where(candidate => candidate is MeshRenderer || candidate is SkinnedMeshRenderer))
         {
             var assigned = renderer.sharedMaterials;
             for (var index = 0; index < assigned.Length; index++)
@@ -59,7 +77,7 @@ public static partial class WyvernFirstFlight
             renderer.sharedMaterials = assigned;
         }
         AssetDatabase.SaveAssets();
-        Debug.Log($"[Wyvern visual] Stored {meshes.Count} meshes and {textures.Count} texture imports at up to {MaxTextureSize}px.");
+        Debug.Log($"[Wyvern visual] Stored {meshes.Count} meshes ({skins.Length} skinned) and {textures.Count} texture imports at up to {MaxTextureSize}px.");
     }
 
     private static Material CopyVisualMaterial(Material original, Dictionary<string, byte[]> sourceTextures,
@@ -70,10 +88,25 @@ public static partial class WyvernFirstFlight
             throw new InvalidOperationException("URP Lit is required for the exterior materials.");
 
         var material = new Material(shader) { name = original.name };
-        material.SetColor("_BaseColor", original.GetColor("baseColorFactor"));
-        material.SetFloat("_Cull", original.GetFloat("_CullMode"));
-        material.SetFloat("_Metallic", original.GetFloat("metallicFactor"));
-        material.SetFloat("_Smoothness", 1f - original.GetFloat("roughnessFactor"));
+        material.SetColor("_BaseColor", original.HasProperty("baseColorFactor") ? original.GetColor("baseColorFactor") : Color.white);
+        material.SetFloat("_Cull", original.HasProperty("_CullMode") ? original.GetFloat("_CullMode") : (float)UnityEngine.Rendering.CullMode.Off);
+        material.SetFloat("_Metallic", original.HasProperty("metallicFactor") ? original.GetFloat("metallicFactor") : 1f);
+        material.SetFloat("_Smoothness", 1f - (original.HasProperty("roughnessFactor") ? original.GetFloat("roughnessFactor") : 1f));
+
+        var alphaClip = original.name == "mat_Wyvern_InternalTrim" ||
+            original.IsKeywordEnabled("_ALPHATEST_ON") ||
+            original.GetTag("RenderType", false) == "TransparentCutout";
+        if (alphaClip)
+        {
+            var cutoff = original.HasProperty("alphaCutoff") ? original.GetFloat("alphaCutoff")
+                : (original.HasProperty("_Cutoff") ? original.GetFloat("_Cutoff") : 0.4f);
+            material.SetFloat("_Surface", 0f);
+            material.SetFloat("_AlphaClip", 1f);
+            material.SetFloat("_Cutoff", cutoff);
+            material.EnableKeyword("_ALPHATEST_ON");
+            material.SetOverrideTag("RenderType", "TransparentCutout");
+            material.renderQueue = (int)UnityEngine.Rendering.RenderQueue.AlphaTest;
+        }
 
         void CopyMap(string gltf, string urp, TextureImporterType type, bool srgb, string keyword = null)
         {
@@ -82,10 +115,12 @@ public static partial class WyvernFirstFlight
             var key = source.name + ":" + urp;
             if (!textures.TryGetValue(key, out var texture))
             {
-                if (!sourceTextures.TryGetValue(source.name, out var png))
+                if (!sourceTextures.TryGetValue(source.name, out var png) &&
+                    !sourceTextures.TryGetValue(source.name + ".png", out png))
                     throw new InvalidOperationException($"Missing source texture {source.name} for {original.name}.");
                 var packed = urp == "_MetallicGlossMap";
-                texture = ImportTexture(source, packed ? ConvertMetallicRoughness(png) : png, type, srgb, packed);
+                var keepAlpha = packed || (urp == "_BaseMap" && alphaClip);
+                texture = ImportTexture(source, packed ? ConvertMetallicRoughness(png) : png, type, srgb, packed, keepAlpha);
                 textures.Add(key, texture);
             }
             material.SetTexture(urp, texture);
@@ -97,7 +132,14 @@ public static partial class WyvernFirstFlight
         CopyMap("normalTexture", "_BumpMap", TextureImporterType.NormalMap, false, "_NORMALMAP");
         CopyMap("metallicRoughnessTexture", "_MetallicGlossMap", TextureImporterType.Default, false, "_METALLICSPECGLOSSMAP");
         if (material.GetTexture("_MetallicGlossMap") != null)
+        {
             material.SetFloat("_Smoothness", 1f);
+            if (original.HasProperty("occlusionTexture") && original.GetTexture("occlusionTexture") != null)
+            {
+                material.SetTexture("_OcclusionMap", material.GetTexture("_MetallicGlossMap"));
+                material.SetFloat("_OcclusionStrength", original.HasProperty("occlusionStrength") ? original.GetFloat("occlusionStrength") : 1f);
+            }
+        }
         CopyMap("emissiveTexture", "_EmissionMap", TextureImporterType.Default, true, "_EMISSION");
         if (original.HasProperty("emissiveFactor"))
         {
@@ -118,17 +160,17 @@ public static partial class WyvernFirstFlight
             if (!map.LoadImage(png))
                 throw new InvalidDataException("Could not read a glTF metallic-roughness map.");
             var pixels = map.GetPixels32();
-            // glTF packs roughness in green and metalness in blue. URP Lit reads
-            // metalness from red and smoothness from alpha.
+            // glTF ORM packs occlusion in red, roughness in green, and metalness in blue.
+            // URP Lit reads metalness from red, occlusion from green, and smoothness from alpha.
             for (var i = 0; i < pixels.Length; i++)
-                pixels[i] = new Color32(pixels[i].b, 0, 0, (byte)(255 - pixels[i].g));
+                pixels[i] = new Color32(pixels[i].b, pixels[i].r, 0, (byte)(255 - pixels[i].g));
             map.SetPixels32(pixels);
             return map.EncodeToPNG();
         }
         finally { Object.DestroyImmediate(map); }
     }
 
-    private static Texture2D ImportTexture(Texture2D source, byte[] png, TextureImporterType type, bool colorTexture, bool packed)
+    private static Texture2D ImportTexture(Texture2D source, byte[] png, TextureImporterType type, bool colorTexture, bool packed, bool keepAlpha)
     {
         var name = BlueprinterAssets.SanitizeFileName(Path.GetFileName(source.name)).Replace(".png", "");
         var path = $"{VisualAssets}/{name}{(packed ? "_URP" : "")}.png";
@@ -138,15 +180,18 @@ public static partial class WyvernFirstFlight
             AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
         }
         var importer = (TextureImporter)AssetImporter.GetAtPath(path);
-        var alpha = packed ? TextureImporterAlphaSource.FromInput : TextureImporterAlphaSource.None;
+        var alpha = keepAlpha ? TextureImporterAlphaSource.FromInput : TextureImporterAlphaSource.None;
+        var alphaIsTransparency = !packed && keepAlpha;
         if (importer.textureType != type || importer.maxTextureSize != MaxTextureSize || importer.sRGBTexture != colorTexture ||
-            importer.textureCompression != TextureImporterCompression.Compressed || importer.alphaSource != alpha)
+            importer.textureCompression != TextureImporterCompression.Compressed || importer.alphaSource != alpha ||
+            importer.alphaIsTransparency != alphaIsTransparency)
         {
             importer.textureType = type;
             importer.maxTextureSize = MaxTextureSize;
             importer.sRGBTexture = colorTexture;
             importer.textureCompression = TextureImporterCompression.Compressed;
             importer.alphaSource = alpha;
+            importer.alphaIsTransparency = alphaIsTransparency;
             importer.mipmapEnabled = true;
             importer.wrapMode = source.wrapMode;
             importer.filterMode = source.filterMode;

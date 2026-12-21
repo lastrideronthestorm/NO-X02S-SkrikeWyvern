@@ -31,6 +31,8 @@ public static partial class WyvernFirstFlight
         ("revetment1", new[] { "revetment1" }),
         ("hangar_med", new[] { "hangar_med" }),
         ("FleetCarrier1", new[] { "hangar_R1", "hangar_R2", "hangar_R3" }),
+        // Annex: R1 catches the nose on the lift, R2 routes the wing into the island.
+        ("AssaultCarrier1", new[] { "hangar_R3" }),
     };
     private const int AircraftLayer = 14;
 
@@ -41,7 +43,7 @@ public static partial class WyvernFirstFlight
     {
         if (!GameAssemblies.IsInstalled || GameAssemblies.InstalledGameVersion != GameVersion ||
             !File.Exists("BlueprinterCache/Assetbundles/_donotship"))
-            throw new InvalidOperationException("The matching 0.35 game assemblies and placeholder cache are required.");
+            throw new InvalidOperationException($"The matching {GameVersion} game assemblies and placeholder cache are required.");
 
         var output = RequiredSetting("X02S_FIRST_FLIGHT_OUTPUT");
         Directory.CreateDirectory(output);

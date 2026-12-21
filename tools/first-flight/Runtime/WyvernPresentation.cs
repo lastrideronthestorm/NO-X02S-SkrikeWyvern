@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using System;
 using System.Linq;
 using HarmonyLib;
@@ -212,12 +211,24 @@ namespace Wyvern
 
             Burner BindBurner(string side)
             {
-                var ring = Find(Bindings.BurnerRing + side).GetComponent<Renderer>();
+                var modelSide = side == "L" ? "Port" : "Star";
+                var anchor = Find(Bindings.BurnerRing + side);
                 var plume = Find(Bindings.BurnerPlume + side)?.GetComponent<Renderer>();
                 var nozzle = Find("nozzle_" + side);
                 var engine = engines.First(candidate => nozzle.IsChildOf(candidate.transform));
                 var stages = (Array)NozzleAfterburners.GetValue(nozzle.GetComponent<JetNozzle>());
-                return new Burner(engine, ring, plume, stages.GetValue(0));
+                var fan = Find(modelSide + "fan_mat_Wyvern_Engine_0")?.GetComponent<Renderer>();
+                var liner = Find(modelSide + "engineInner_mat_Wyvern_Engine_0")?.GetComponent<Renderer>();
+                var petalRenderers = nodes
+                    .Where(node => (node.name.StartsWith(modelSide + "InsideNozzleBlade", StringComparison.Ordinal) ||
+                            node.name.StartsWith(modelSide + "OutsideNozzleFlap", StringComparison.Ordinal)) &&
+                        node.name.EndsWith("_mat_Wyvern_Engine_0", StringComparison.Ordinal))
+                    .Select(node => node.GetComponent<Renderer>())
+                    .Where(renderer => renderer is MeshRenderer)
+                    .Distinct()
+                    .ToArray();
+                var nozzleRing = Find(modelSide + "NozzleRing_mat_Wyvern_Engine_0")?.GetComponent<Renderer>();
+                return new Burner(side, engine, anchor, plume, nozzleRing, stages.GetValue(0), fan, liner, petalRenderers);
             }
 
             var slimeLights = nodes
@@ -225,8 +236,8 @@ namespace Wyvern
                 .Select(node => node.GetComponent<Renderer>())
                 .Where(renderer => renderer != null).ToArray();
             var liveryTargets = nodes
-                .Select(node => node.GetComponent<MeshRenderer>())
-                .Where(renderer => renderer != null && renderer.sharedMaterial != null)
+                .Select(node => node.GetComponent<Renderer>())
+                .Where(renderer => (renderer is MeshRenderer || renderer is SkinnedMeshRenderer) && renderer.sharedMaterial != null)
                 .Select(renderer => new { Renderer = renderer, Slot = ClassifyLiverySlot(renderer.sharedMaterial.name) })
                 .Where(entry => entry.Slot.HasValue)
                 .Select(entry => new LiveryTarget(entry.Renderer, entry.Slot.Value))
@@ -245,8 +256,9 @@ namespace Wyvern
 
         internal void Update(WyvernWingState wingState, float hookAmount, WyvernDamageVisuals damage)
         {
-            left.Update();
-            right.Update();
+            var liveryChanged = UpdateLivery();
+            left.Update(liveryChanged);
+            right.Update(liveryChanged);
             var lightsActive = navLights != null && LightsOn(navLights);
             if (strobe != null)
                 strobe.enabled = lightsActive && Mathf.Repeat(Time.time, 1.35f) < 0.075f;
@@ -260,7 +272,6 @@ namespace Wyvern
                         slimeLights[index].SetPropertyBlock(slimeBlock);
                 }
             }
-            UpdateLivery();
             UpdateTargetCamDisplay();
             if (ac7Root != null)
                 UpdateAc7Instruments();
@@ -512,13 +523,13 @@ namespace Wyvern
             }
         }
 
-        private void UpdateLivery()
+        private bool UpdateLivery()
         {
             if (liveryTargets == null || liveryTargets.Length == 0)
-                return;
+                return false;
             var index = Mathf.Max(0, aircraft.NetworkLiveryKey.Index);
             if (index == lastLiveryIndex)
-                return;
+                return false;
             lastLiveryIndex = index;
 
             if (WyvernLiveryLoader.TryGetPack(index, out var pack))
@@ -536,7 +547,7 @@ namespace Wyvern
                     liveryBlock.SetColor(target.ColorProperty, tint);
                     target.Renderer.SetPropertyBlock(liveryBlock);
                 }
-                return;
+                return true;
             }
 
             var presetTint = LiveryTints[index % LiveryTints.Length];
@@ -556,6 +567,7 @@ namespace Wyvern
                     target.Renderer.SetPropertyBlock(null);
                 }
             }
+            return true;
         }
 
         private static WyvernMaterialSlot? ClassifyLiverySlot(string materialName)
@@ -605,106 +617,99 @@ namespace Wyvern
 
         private sealed class Burner
         {
+            // The C11 emission map supplies the hot metal pattern on the actual meshes.
+            private static readonly Color FanGlow = new Color(5.8f, 5.2f, 3.4f);
+            private static readonly Color LinerGlow = new Color(2.8f, 2.4f, 1.6f);
+            private static readonly Color PetalGlow = new Color(0.85f, 0.65f, 0.42f);
             private readonly Turbojet engine;
-            private readonly Renderer ring;
-            private readonly Renderer plume;
+            private readonly Renderer fan, liner, plume, nozzleRing;
+            private readonly Renderer[] petals;
+            private readonly Light chamberLight;
             private readonly object stage;
             private readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
-            private float intensity;
-            private static Mesh liner;
-            private static readonly Color[] heat =
-            {
-                new Color(.76f,.048f,.008f),   // reflected red along the petals
-                new Color(3.4f,.57f,.045f),   // copper flame holders
-                new Color(6.8f,2.65f,.55f),   // hot inner edges
-                new Color(1.65f,.095f,.018f)  // recessed chamber
-            };
+            private float combustion, wallHeat, petalHeat, dryHeat;
 
-            // The anchor is 75 mm forward of the petal lip. Build the luminous
-            // surfaces inside that anchor without moving its plume or heat haze.
-            private static Mesh BuildLiner()
-            {
-                var points = new List<Vector3>();
-                var uv = new List<Vector2>();
-                var groups = new List<int>[heat.Length];
-                for (int i=0; i<groups.Length; i++) groups[i] = new List<int>();
-                void Point(float angle, float radius, float depth)
-                {
-                    var p = new Vector3(Mathf.Cos(angle)*radius,Mathf.Sin(angle)*radius,depth);
-                    points.Add(p);
-                    uv.Add(new Vector2(.5f+p.x,.5f+p.y));
-                }
-                void Band(int group, int count, float gap, float outer, float near,
-                    float inner, float far, float offset = 0f)
-                {
-                    float step = 2f*Mathf.PI/count;
-                    for (int i=0; i<count; i++)
-                    {
-                        float a=(i+offset+gap*.5f)*step, b=a+(1f-gap)*step;
-                        int v=points.Count;
-                        Point(a,inner,far);
-                        Point(b,inner,far);
-                        Point(b,outer,near);
-                        Point(a,outer,near);
-                        groups[group].AddRange(new[]{v,v+1,v+2,v,v+2,v+3});
-                    }
-                }
-                Band(0,24,.09f,.442f,.105f,.397f,.268f);
-                Band(1,24,.14f,.397f,.268f,.333f,.354f);
-                Band(2,24,.26f,.375f,.292f,.345f,.330f);
-                Band(2,72,0f,.333f,.354f,.316f,.367f);
-                Band(3,48,.05f,.316f,.367f,.236f,.483f);
-                Band(1,48,.15f,.248f,.461f,.231f,.485f);
-                Band(0,72,0f,.231f,.485f,.160f,.509f);
-                var mesh = new Mesh { name="Wyvern recessed exhaust liner" };
-                mesh.SetVertices(points);
-                mesh.SetUVs(0,uv);
-                mesh.subMeshCount=groups.Length;
-                for (int i=0; i<groups.Length; i++) mesh.SetTriangles(groups[i],i);
-                mesh.RecalculateNormals();
-                mesh.RecalculateTangents();
-                mesh.RecalculateBounds();
-                mesh.UploadMeshData(true);
-                return mesh;
-            }
-
-            internal Burner(Turbojet engine, Renderer ring, Renderer plume, object stage)
+            internal Burner(string side, Turbojet engine, Transform anchor, Renderer plume, Renderer nozzleRing,
+                object stage, Renderer fan, Renderer liner, Renderer[] petals)
             {
                 this.engine = engine;
-                this.ring = ring;
                 this.plume = plume;
+                this.nozzleRing = nozzleRing;
                 this.stage = stage;
-                if (liner == null) liner = BuildLiner();
-                ring.GetComponent<MeshFilter>().sharedMesh = liner;
-                ring.sharedMaterials = Enumerable.Repeat(ring.sharedMaterial,heat.Length).ToArray();
-                var throat = ring.transform.Find("Nozzle Throat");
-                if (throat != null)
+                this.fan = fan;
+                this.liner = liner;
+                this.petals = petals;
+                // Cast light from the fan down the inside of the real exhaust tube.
+                // Keep the range inside this nacelle and avoid shadow-map passes.
+                if (fan != null)
                 {
-                    throat.localPosition = Vector3.forward*.525f;
-                    throat.localScale = Vector3.one*1.14f;
+                    var lamp = new GameObject("Wyvern chamber light");
+                    lamp.transform.SetParent(fan.transform, false);
+                    lamp.transform.position = Vector3.Lerp(fan.bounds.center, anchor.position, 0.22f);
+                    chamberLight = lamp.AddComponent<Light>();
+                    chamberLight.enabled = false;
+                    chamberLight.type = LightType.Point;
+                    chamberLight.range = 1.05f;
+                    chamberLight.color = new Color(1f, 0.38f, 0.09f);
+                    chamberLight.shadows = LightShadows.None;
                 }
+
+                // Older exports include a disk on the plume anchor. Never render it.
+                var disk = anchor.GetComponent<Renderer>();
+                if (disk != null) disk.enabled = false;
+                var throat = anchor.Find("Nozzle Throat");
+                if (throat != null) throat.gameObject.SetActive(false);
+                var haze = anchor.Find("heat_haze_" + side);
+                if (haze != null)
+                {
+                    haze.localPosition = new Vector3(0f, 0f, -1.35f);
+                    haze.localScale = new Vector3(0.55f, 0.55f, 0.75f);
+                }
+                ApplyHeat();
             }
 
             internal float Rpm => engine == null ? 0f : engine.GetRPMRatio();
             internal bool Operable => engine != null && EngineOperable(engine);
 
-            internal void Update()
+            private void Emit(Renderer target, Color color)
             {
-                var operable = engine != null && EngineOperable(engine);
-                if (plume != null)
-                    plume.forceRenderingOff = !operable;
-                var target = operable ? (float)AfterburnerAmount.GetValue(stage) : 0f;
-                intensity = Mathf.MoveTowards(intensity, Mathf.Clamp01(target), Time.deltaTime * 4f);
-                ring.enabled = intensity > 0.01f;
-                if (!ring.enabled)
-                    return;
-                float pulse = .97f + .03f*Mathf.Sin(Time.time*31f + engine.GetInstanceID()%17);
-                for (int i=0; i<heat.Length; i++)
+                if (target == null) return;
+                target.GetPropertyBlock(properties);
+                properties.SetColor(EmissiveColor, color);
+                target.SetPropertyBlock(properties);
+            }
+
+            private void ApplyHeat()
+            {
+                if (chamberLight != null)
                 {
-                    properties.SetColor(EmissiveColor,heat[i]*(intensity*pulse));
-                    properties.SetColor("_BaseColor",new Color(.105f,.042f,.022f,1f));
-                    ring.SetPropertyBlock(properties,i);
+                    chamberLight.intensity = 16f * combustion + 3f * wallHeat;
                 }
+                Emit(fan, FanGlow * (combustion + dryHeat));
+                Emit(liner, LinerGlow * (wallHeat + dryHeat * 0.5f));
+                var color = PetalGlow * petalHeat;
+                foreach (var petal in petals) Emit(petal, color);
+            }
+
+            internal void Update(bool forceApply)
+            {
+                var running = Operable;
+                var intact = nozzleRing == null || !nozzleRing.forceRenderingOff;
+                if (plume != null)
+                    plume.forceRenderingOff = !running || !intact;
+                var target = running ? Mathf.Clamp01((float)AfterburnerAmount.GetValue(stage)) : 0f;
+                var dt = Time.deltaTime;
+                // Combustion responds first. The liner and petals heat and cool more slowly.
+                var previous = new Vector4(combustion, wallHeat, petalHeat, dryHeat);
+                combustion = Mathf.MoveTowards(combustion, target, dt * (target > combustion ? 2.8f : 1.8f));
+                wallHeat = Mathf.MoveTowards(wallHeat, combustion, dt * (combustion > wallHeat ? 1.65f : 0.95f));
+                petalHeat = Mathf.MoveTowards(petalHeat, wallHeat, dt * (wallHeat > petalHeat ? 1.1f : 0.65f));
+                var dryTarget = running ? 0.045f * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.55f, 1f, Rpm)) : 0f;
+                dryHeat = Mathf.MoveTowards(dryHeat, dryTarget, dt * 0.12f);
+                if (forceApply || !previous.Equals(new Vector4(combustion, wallHeat, petalHeat, dryHeat)))
+                    ApplyHeat();
+                if (chamberLight != null)
+                    chamberLight.enabled = intact && fan != null && !fan.forceRenderingOff && chamberLight.intensity > 0.001f;
             }
         }
     }

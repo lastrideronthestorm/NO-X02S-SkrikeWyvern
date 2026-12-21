@@ -18,11 +18,16 @@ for obj in env.objects:
         vertices = mesh['m_VertexData']
         assert vertices['m_VertexCount'] == 64 and vertices['m_Channels'][4]['offset'] == 40
         buf = bytearray(vertices['m_DataSize'])
-        for offset in range(40, 64*48, 48):
-            u,v = struct.unpack_from('<ff', buf, offset)
-            struct.pack_into('<ff', buf, offset, u + 48/1024, v + 8/512)
-        vertices['m_DataSize'] = bytes(buf)
-        obj.save_typetree(mesh)
+        u, v = zip(*(struct.unpack_from('<ff', buf, offset) for offset in range(40, 64*48, 48)))
+        bounds = (min(u), max(u), min(v), max(v))
+        if bounds == (114/1024, 462/1024, 136/512, 484/512):
+            for offset in range(40, 64*48, 48):
+                uu, vv = struct.unpack_from('<ff', buf, offset)
+                struct.pack_into('<ff', buf, offset, uu + 48/1024, vv + 8/512)
+            vertices['m_DataSize'] = bytes(buf)
+            obj.save_typetree(mesh)
+        else:
+            assert bounds == (162/1024, 510/1024, 144/512, 492/512), f'Unexpected WyvernRadarScope UVs: {bounds}'
     elif obj.type.name == 'Texture2D':
         tex = obj.read()
         if tex.m_Name.startswith('dmg_') and (tex.m_Name.endswith(('_folded', '_spread')) or tex.m_Name.startswith('dmg_engine_') or tex.m_Name == 'dmg_bg_body'):
@@ -43,7 +48,15 @@ for obj in env.objects:
         asset = obj.read()
         manifest = json.loads(asset.m_Script)
         assert manifest['gameVersion'] == '0.34.6' and manifest['schemaVersion'] == 3
-        manifest.update(gameVersion='0.35', modVersion='0.9.41')
+        manifest.update(gameVersion='0.35', modVersion='0.9.42')
+        # Older C11 exports predate the Annex deck tests.
+        op, = [op for op in manifest['Ops'] if op['opId'] == 'OpAddAircraftToHangars']
+        payload = json.loads(op['payloadJson'])
+        assert payload['aircraftJsonKey'] == 'X02S_Strike_Wyvern'
+        annex = {'hangarUnitJsonKey': 'AssaultCarrier1', 'hangarNames': ['hangar_R3']}
+        if not any(h['hangarUnitJsonKey'] == 'AssaultCarrier1' for h in payload['hangars']):
+            payload['hangars'].append(annex)
+            op['payloadJson'] = json.dumps(payload, separators=(',', ':'))
         # This private material is embedded as a dependency, not an addressable root.
         # The runtime assigns the live camera feed to the renderer property block.
         for patch in manifest['Patches']:
@@ -53,24 +66,26 @@ for obj in env.objects:
         manifest['Patches'] = [p for p in manifest['Patches'] if p['PatchLocations']]
         # RemoveStockVisuals clears the donor meshes. Avoid resolving the
         # ambiguous stock LOD material only for these empty renderer slots.
-        lod, = [p for p in manifest['Patches'] if
+        lods = [p for p in manifest['Patches'] if
                 p['GameAsset']['id'] == 'LOD|UnityEngine.Material, UnityEngine.CoreModule']
-        from collections import Counter
-        empty = Counter()
-        for item in env.objects:
-            if item.type.name == 'MeshFilter':
-                filt = item.read()
-                name = filt.m_GameObject.read().m_Name
-                if name.endswith('_LOD1') and not filt.m_Mesh.path_id:
-                    empty[name] += 1
-        slots = lod['PatchLocations']
-        assert all(q['asset']['name'] == 'X02S_Strike_Wyvern' and
-                   q['componentType'].startswith('UnityEngine.MeshRenderer,') and
-                   q['memberPath'] == 'sharedMaterials[0]' for q in slots)
-        assert Counter(q['hierarchyPath'].split('/')[-1] for q in slots) == empty
-        assert not any(q['hierarchyPath'].endswith('_LOD1') and q['memberPath'] == 'sharedMesh'
-                       for p in manifest['Patches'] for q in p['PatchLocations'])
-        manifest['Patches'].remove(lod)
+        if lods:
+            lod, = lods
+            from collections import Counter
+            empty = Counter()
+            for item in env.objects:
+                if item.type.name == 'MeshFilter':
+                    filt = item.read()
+                    name = filt.m_GameObject.read().m_Name
+                    if name.endswith('_LOD1') and not filt.m_Mesh.path_id:
+                        empty[name] += 1
+            slots = lod['PatchLocations']
+            assert all(q['asset']['name'] == 'X02S_Strike_Wyvern' and
+                       q['componentType'].startswith('UnityEngine.MeshRenderer,') and
+                       q['memberPath'] == 'sharedMaterials[0]' for q in slots)
+            assert Counter(q['hierarchyPath'].split('/')[-1] for q in slots) == empty
+            assert not any(q['hierarchyPath'].endswith('_LOD1') and q['memberPath'] == 'sharedMesh'
+                           for p in manifest['Patches'] for q in p['PatchLocations'])
+            manifest['Patches'].remove(lod)
         replacements = {
             "railgunHit_dusty": "railgunHit_dirt",
             "bulletImpact1": "bulletImpact_armour1",
@@ -190,6 +205,9 @@ for o in check.objects:
         assert o.read_typetree() == material
     elif o.path_id == manifest_id:
         parsed = json.loads(o.read().m_Script)
+        saved, = [op for op in parsed['Ops'] if op['opId'] == 'OpAddAircraftToHangars']
+        bays = json.loads(saved['payloadJson'])['hangars']
+        assert [h for h in bays if h['hangarUnitJsonKey'] == 'AssaultCarrier1'] == [annex]
         assert not any(p['GameAsset']['asset']['locator'] == 'LOD' for p in parsed['Patches'])
         assert parsed['gameVersion']=='0.35' and len(parsed['Patches'])==len(manifest['Patches'])
     else:

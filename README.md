@@ -8,14 +8,20 @@ This mod adds the X-02S Strike Wyvern from *Ace Combat 7: Skies Unknown* as a pl
 
 - Nuclear Option 0.35 (Steam build 27462665)
 - BepInEx 5.4.23.6 (Windows x64)
-- Blueprinter Runtime 2.2.0
+- Blueprinter Runtime 2.2.1
 
 ## Installation
 
 1. Extract BepInEx into the game folder. Launch the game once, then close it so BepInEx can create its folders.
-2. Move older Blueprinter DLLs outside the plugins folder. Place [Blueprinter_2.2.0.dll](https://github.com/nikkorap/NOBlueprinter-Releases/releases/tag/2.2.0) in `BepInEx\plugins\`.
+2. Move older Blueprinter DLLs outside the plugins folder. Place [Blueprinter_2.2.1.dll](https://github.com/nikkorap/NOBlueprinter-Releases/releases/tag/2.2.1) in `BepInEx\plugins\`.
 3. Move any earlier Wyvern folder outside BepInEx. Extract the release ZIP into `BepInEx\plugins\` so the `X02S_Strike_Wyvern` folder sits directly inside it. Copy any personal music and liveries from your backup.
 4. Check that `BepInEx\plugins\X02S_Strike_Wyvern\` contains `WyvernFlight.dll` and the `WyvernLiveries` folder. The aircraft bundle is embedded in the DLL. Launch the game through Steam.
+
+## Source and assets
+
+The [runtime source](tools/first-flight/Runtime) includes [WyvernVault.cs](tools/first-flight/Runtime/WyvernVault.cs) and [WyvernProtectedBundle.cs](tools/first-flight/Runtime/WyvernProtectedBundle.cs). The mod checks and decrypts the packaged aircraft in memory. It skips Blueprinter’s disk cache only for its own embedded bundle. The loader works offline, so this protection can deter casual copying but cannot prevent extraction.
+
+The original models, textures and private packaging tools are excluded from the repository. The source alone cannot recreate the release assets.
 
 ## Credits
 

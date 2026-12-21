@@ -13,8 +13,8 @@ using UnityEngine;
 
 namespace Wyvern
 {
-    [BepInDependency("com.nikkorap.blueprinter", "2.2.0")]
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.41")]
+    [BepInDependency("com.nikkorap.blueprinter", "2.2.1")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.42")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -1442,8 +1442,12 @@ namespace Wyvern
             var leftDetached = wingLeft != null && wingLeft.Detached;
             var rightDetached = wingRight != null && wingRight.Detached;
 
-            // A jammed tip contributes its actual extension. A missing tip contributes zero.
-            openWingAuthority = 0.5f * ((leftDetached ? 0f : leftPos) + (rightDetached ? 0f : rightPos));
+            // Keep baseline handling through takeoff, landing and gear travel.
+            // Fold penalties still follow the physical wings in every gear state.
+            var gearUp = aircraft.gearState == LandingGear.GearState.LockedRetracted;
+            openWingAuthority = gearUp
+                ? 0.5f * ((leftDetached ? 0f : leftPos) + (rightDetached ? 0f : rightPos))
+                : 0f;
             highAlphaResponse = 0f;
             if (openWingAuthority > 0f && aircraft.rb != null)
             {
@@ -1477,7 +1481,7 @@ namespace Wyvern
                     if (entry.Part == null || PartDetached(entry.Part))
                         continue;
                     var pos = entry.IsLeft ? leftPos : rightPos;
-                    var desiredDelta = entry.Base * Mathf.Lerp(-FoldedWingAreaReduction, OpenWingAreaBonus, pos);
+                    var desiredDelta = entry.Base * Mathf.Lerp(-FoldedWingAreaReduction, gearUp ? OpenWingAreaBonus : 0f, pos);
                     var step = desiredDelta - entry.AppliedDelta;
                     if (Mathf.Abs(step) > 1e-6f)
                     {
@@ -1495,7 +1499,7 @@ namespace Wyvern
                     if (entry.Part == null || PartDetached(entry.Part))
                         continue;
                     var pos = entry.IsLeft ? leftPos : rightPos;
-                    var desiredDelta = entry.Base * Mathf.Lerp(-FoldedWingDragReduction, OpenWingDragBonus, pos);
+                    var desiredDelta = entry.Base * Mathf.Lerp(-FoldedWingDragReduction, gearUp ? OpenWingDragBonus : 0f, pos);
                     var step = desiredDelta - entry.AppliedDelta;
                     if (Mathf.Abs(step) > 1e-6f)
                     {

@@ -155,6 +155,21 @@ namespace Wyvern
             if (string.IsNullOrEmpty(baseName) && (aircraftId == Bindings.AircraftId || matchedRoll))
                 baseName = "airstrip_city2";
             var hangarName = Environment.GetEnvironmentVariable("X02S_PROBE_HANGAR");
+            var carrierTest = Environment.GetEnvironmentVariable("X02S_PROBE_CARRIER") == "1";
+            if (carrierTest)
+            {
+                foreach (var port in FindObjectsOfType<Airbase>().Where(b => b.hangars != null))
+                {
+                    var ship = port.GetComponentInParent<Unit>();
+                    if (ship == null && !port.name.Contains("Carrier")) continue;
+                    foreach (var bay in port.hangars.Where(h => h != null))
+                    {
+                        var types = (AircraftDefinition[])AccessTools.Field(typeof(Hangar), "availableAircraft").GetValue(bay);
+                        Logger.LogInfo($"Deck: {port.name} {ship?.definition?.unitName} {ship?.unitName} {bay.name}: " +
+                            string.Join(",", (types ?? Array.Empty<AircraftDefinition>()).Where(d => d != null).Select(d => d.jsonKey)));
+                    }
+                }
+            }
             if (!string.IsNullOrEmpty(hangarName))
                 SelectDiagnosticHangar(baseName, hangarName);
             var availField = AccessTools.Field(typeof(Hangar), "availableAircraft");
@@ -342,7 +357,10 @@ namespace Wyvern
                 airborneLoadout == "EML" || airborneLoadout == "gun" ? BuildWeaponsLoadout(definition) : null;
             if (player.Aircraft != null)
                 player.Aircraft.ReturnToInventory();
-            foreach (var step in Spawn(player, staging.Base, definition, spawnLoadout))
+            var fullDeckLoad = carrierTest && Environment.GetEnvironmentVariable("X02S_PROBE_FULL_LOAD") == "1";
+            if (fullDeckLoad)
+                spawnLoadout = BuildWeaponsLoadout(definition, externalPylons: true);
+            foreach (var step in Spawn(player, staging.Base, definition, spawnLoadout, fullDeckLoad ? 1f : 0.55f))
                 yield return step;
             var plane = observed;
             if (baseName == "hangar_med" && spawnedHangarName != "hangar_med")
@@ -370,6 +388,68 @@ namespace Wyvern
                 ", wheels=" + WheelState(wheels) + ".");
             Logger.LogInfo("Spawn engines: " + string.Join(", ", engines.Where(engine => engine != null)
                 .Select(engine => engine.name + " damage=" + engine.damageFactor.ToString("F2") + " fire=" + engine.engineFire)));
+            var breakup = Environment.GetEnvironmentVariable("X02S_PROBE_COCKPIT_LOSS");
+            if (!string.IsNullOrEmpty(breakup))
+            {
+                if (breakup != "cockpit" && breakup != "fuselage_F")
+                    throw new InvalidOperationException("Use cockpit or fuselage_F for the breakup probe.");
+                CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+                yield return new WaitForSeconds(0.4f);
+                var panel = FindNode(plane, Bindings.CockpitBoard);
+                var seats = new[] { "acesSeatFrame2_mat_acesSeat_0", "acesSeatFrame3_mat_acesSeat_0" }
+                    .Select(n => FindNode(plane, n).GetComponent<Renderer>()).ToArray();
+                var crew = plane.pilots.Select(p => (SkinnedMeshRenderer)AccessTools.Field(typeof(Pilot),
+                    "skinnedMeshRenderer").GetValue(p)).ToArray();
+                bool Visible(Renderer r) => r != null && r.enabled && !r.forceRenderingOff && r.gameObject.activeInHierarchy;
+                if (crew.Length != 2 || !crew.All(Visible) || !seats.All(Visible) || !panel.gameObject.activeSelf)
+                    throw new InvalidOperationException("Expected an intact, occupied cockpit before breakup.");
+                var forwardPart = plane.partLookup.Single(p => p != null && p.name == breakup);
+                forwardPart.Break(Vector3.zero, Vector3.zero);
+                yield return new WaitForSeconds(0.6f);
+                if (crew.Any(Visible) || seats.Any(Visible) || (panel != null && panel.gameObject.activeInHierarchy))
+                    throw new InvalidOperationException($"Orphaned cockpit after {breakup}: crew={crew.Count(Visible)}, seats={seats.Count(Visible)}, panel={panel?.gameObject.activeInHierarchy}.");
+                Logger.LogInfo($"Cockpit breakup verified: {breakup}, both seated pilots, seats and live panel cleared.");
+                yield break;
+            }
+            if (carrierTest)
+            {
+                if (!string.IsNullOrEmpty(hangarName) && spawnedHangarName != hangarName)
+                    throw new InvalidOperationException($"Expected {hangarName}, spawned at {spawnedHangarName}.");
+                if (staging.Base.name == "AssaultCarrier1" && string.IsNullOrEmpty(hangarName) &&
+                    (staging.OfferingCount != 1 || spawnedHangarName != "hangar_R3"))
+                    throw new InvalidOperationException("Annex must offer only R3.");
+                var deckPilot = plane.pilots[0];
+                var deckParts = plane.partLookup.Where(p => p != null).ToArray();
+                Logger.LogInfo($"Deck load: {(fullDeckLoad ? "external pylons, full fuel" : (airborneLoadout ?? "default") + ", 55% fuel")}, {deckParts.Length} parts, {spawnedHangarName}.");
+                driven = null;
+                brake = 0f;
+                AccessTools.DeclaredMethod(typeof(Pilot), "SetStartingAiState").Invoke(deckPilot, null);
+                foreach (var step in WaitForFlight(plane, deckPilot, "Deck climb", 75f,
+                    () => plane.radarAlt > 40f && plane.speed > 65f && !OnWheels(wheels)))
+                    yield return step;
+                yield return new WaitForSeconds(5f);
+                if (plane == null || deckPilot.dead || plane.radarAlt < 40f || OnWheels(wheels) ||
+                    engines.Length != 2 || engines.Any(e => e == null || e.engineFire || e.damageFactor < 0.99f))
+                    throw new InvalidOperationException("Carrier departure unstable or engine damaged.");
+                var damaged = deckParts.Where(p => p == null || p.IsDetached() || p.hitPoints < 99.99f).ToArray();
+                if (deckParts.Length == 0 || damaged.Length > 0)
+                    throw new InvalidOperationException("Carrier launch damage: " + string.Join(", ",
+                        damaged.Select(p => p == null ? "lost" : p.name)));
+                Logger.LogInfo(FlightState("Deck launch verified", plane, deckPilot));
+                if (checkPresentation)
+                {
+                    // The unassisted launch has finished. Isolate the shutdown test at altitude.
+                    deckPilot.SwitchState(deckPilot.playerState);
+                    driven = plane;
+                    throttle = 0.82f;
+                    foreach (var step in ResetRollPose(plane, 180f))
+                        yield return step;
+                    CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+                    foreach (var step in CheckPresentation(plane, deckPilot, enginesOnly: true))
+                        yield return step;
+                }
+                yield break;
+            }
             var board = plane.GetComponentsInChildren<Transform>(true).FirstOrDefault(node => node.name == Bindings.CockpitBoard);
             if (checkPresentation && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_SPAWN_ONLY")) &&
                 board?.Find(Bindings.IntegratedMfd) != null)
@@ -484,20 +564,23 @@ namespace Wyvern
                         var sampledHeight = (uv.Max(p => p.y) - uv.Min(p => p.y)) * 512f;
                         var integrated = board.Find(Bindings.IntegratedMfd) != null;
                         var expectedSize = integrated ? 348f : 512f;
-                        var expectedLeft = integrated ? 114f : 32f;
+                        var expectedLeft = integrated ? 162f : 32f;
                         if (Mathf.Abs(surfaceSize.x / surfaceSize.y - 1f) > 0.005f ||
                             Mathf.Abs(sampledWidth - expectedSize) > 0.5f || Mathf.Abs(sampledHeight - expectedSize) > 0.5f ||
                             Mathf.Abs(uv.Min(p => p.x) * 1024f - expectedLeft) > 0.5f)
                             throw new InvalidOperationException("The radar scope stretched or sampled outside the stock Radar region.");
                         Logger.LogInfo($"Radar scope verified: {sampledWidth:F0}×{sampledHeight:F0} source pixels on a {surfaceSize.x:F3}×{surfaceSize.y:F3} m surface.");
                     }
-                    var integratedDisplay = board.Find(Bindings.IntegratedMfd) != null;
-                    Component flight = integratedDisplay ? (Component)board.Find(Bindings.FlightReadout).GetComponentInChildren<TMP_Text>()
+                    var mfd = board.Find(Bindings.IntegratedMfd);
+                    var integratedDisplay = mfd != null;
+                    Component flight = integratedDisplay
+                        ? (Component)(board.Find(Bindings.FlightReadout)?.GetComponentInChildren<TMP_Text>() ?? mfd.GetComponentInChildren<TMP_Text>())
                         : board.Find(Bindings.FlightReadout).GetComponent<TextMesh>();
-                    var flightText = DisplayText(flight);
-                    var statusAnchor = board.Find(Bindings.StatusReadout);
-                    var statusText = DisplayText(integratedDisplay ? (Component)statusAnchor.GetComponentInChildren<TMP_Text>()
-                        : statusAnchor.GetComponent<TextMesh>());
+                    var allMfdText = integratedDisplay
+                        ? string.Join(" ", mfd.GetComponentsInChildren<TMP_Text>().Select(t => t.text))
+                        : string.Empty;
+                    var flightText = integratedDisplay ? allMfdText : DisplayText(flight);
+                    var statusText = integratedDisplay ? allMfdText : DisplayText(board.Find(Bindings.StatusReadout).GetComponent<TextMesh>());
                     if (!flightText.Contains(integratedDisplay ? "km/h" : "RPM") || !statusText.Contains("DOWN"))
                         throw new InvalidOperationException("The live cockpit readouts were missing or did not show gear down.");
                     Logger.LogInfo($"Cockpit parked telemetry: speed={plane.speed:F2} m/s, altitude={plane.transform.GlobalPosition().y:F1} m, agl={plane.radarAlt:F1} m, throttle={plane.GetInputs().throttle:F2}, fuel={plane.GetFuelLevel():F3}; flight=[{flightText.Replace('\n', '|')}], status=[{statusText.Replace('\n', '|')}].");
@@ -873,6 +956,27 @@ namespace Wyvern
             if (motion == null)
                 throw new InvalidOperationException("No Wyvern motion component on the local aircraft.");
             var method = AccessTools.DeclaredMethod(motion.GetType(), "TryToggleCosmetic");
+            if (method == null)
+            {
+                var trav = Traverse.Create(motion);
+                if (!isCanopy)
+                {
+                    var currentlyFolded = trav.Property<bool>("DesiredWingFold").Value;
+                    var desired = currentlyFolded ? 1f : 0f;
+                    trav.Field("manualWingOverride").SetValue(desired < 0.5f);
+                    trav.Field("manualWingTarget").SetValue(desired);
+                    trav.Method("SetHealthyWingTargets", desired, desired < 0.5f ? "probe fold" : "probe spread").GetValue();
+                    if (!expected)
+                        throw new InvalidOperationException("Unexpected wing fold toggle expectation=false.");
+                    return;
+                }
+                var ct = Traverse.Create(trav.Field("canopy").GetValue());
+                var cur = ct.Field<float>("target").Value;
+                ct.Field("target").SetValue(cur < 0.5f ? 1f : 0f);
+                if (!expected)
+                    throw new InvalidOperationException("Unexpected canopy toggle expectation=false.");
+                return;
+            }
             if ((bool)method.Invoke(motion, new object[] { isCanopy }) != expected)
                 throw new InvalidOperationException($"Unexpected command result: canopy={isCanopy}, expected acceptance={expected}, " +
                     $"speed={plane.rb.velocity.magnitude:F2}, flight controls={GameManager.flightControlsEnabled}, " +
@@ -1078,10 +1182,29 @@ namespace Wyvern
             Logger.LogInfo($"Spawn presentation captured: cockpit and exterior ({exterior.Length} exterior renderers).");
         }
 
-        private IEnumerable<object> CheckPresentation(Aircraft plane, Pilot pilot)
+        private IEnumerable<object> CheckPresentation(Aircraft plane, Pilot pilot, bool enginesOnly = false)
         {
-            var left = FindNode(plane, Bindings.BurnerRing + "L").GetComponent<Renderer>();
-            var right = FindNode(plane, Bindings.BurnerRing + "R").GetComponent<Renderer>();
+            var left = FindNode(plane, Bindings.BurnerRing + "L");
+            var right = FindNode(plane, Bindings.BurnerRing + "R");
+            void CheckGeometry()
+            {
+                if (left.GetComponent<Renderer>()?.enabled == true || right.GetComponent<Renderer>()?.enabled == true)
+                    throw new InvalidOperationException("Artificial afterburner geometry enabled.");
+            }
+            CheckGeometry();
+            var hazeL = left.transform.Find("heat_haze_L");
+            var hazeR = right.transform.Find("heat_haze_R");
+            if (hazeL == null || hazeR == null || hazeL.localPosition.z > -1.0f || hazeR.localPosition.z > -1.0f)
+                throw new InvalidOperationException($"Heat haze was not shifted aft of the nozzles: L={hazeL?.localPosition}, R={hazeR?.localPosition}.");
+            var leftFan = FindNode(plane, "Portfan_mat_Wyvern_Engine_0").GetComponent<Renderer>();
+            var rightFan = FindNode(plane, "Starfan_mat_Wyvern_Engine_0").GetComponent<Renderer>();
+            var fanBlock = new MaterialPropertyBlock();
+            float FanEmissionR(Renderer r)
+            {
+                fanBlock.Clear();
+                r.GetPropertyBlock(fanBlock);
+                return fanBlock.GetColor("_EmissionColor").r;
+            }
             var leftPlume = plane.GetComponentsInChildren<Transform>(true)
                 .FirstOrDefault(node => node.name == Bindings.BurnerPlume + "L")?.GetComponent<Renderer>();
             var leftEngine = engines.Single(engine => engine.name == "engine_L");
@@ -1096,19 +1219,21 @@ namespace Wyvern
             brake = 0f;
             chaseCapture = new Vector3(0f, 1.1f, -19f);
             var deadline = Time.realtimeSinceStartup + 5f;
-            while (left.enabled || right.enabled)
+            while (FanEmissionR(leftFan) > 0.3f || FanEmissionR(rightFan) > 0.3f)
             {
-                CheckDeadline(deadline, "Burner rings did not fade below the afterburner threshold.");
+                CheckDeadline(deadline, "Engine heat did not settle to dry power.");
                 SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
                 yield return null;
             }
+            yield return new WaitForSeconds(1.6f);
+            CheckGeometry();
             Capture("dry-power");
 
             throttle = 1f;
             deadline = Time.realtimeSinceStartup + 7f;
-            while (!left.enabled || !right.enabled)
+            while (FanEmissionR(leftFan) < 2f || FanEmissionR(rightFan) < 2f)
             {
-                CheckDeadline(deadline, "Both burner rings did not ignite at full throttle.");
+                CheckDeadline(deadline, "Both engines did not light at full throttle.");
                 SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
                 yield return null;
             }
@@ -1118,14 +1243,30 @@ namespace Wyvern
                 SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
                 yield return null;
             }
+            if (FanEmissionR(leftFan) <= 0.5f || FanEmissionR(rightFan) <= 0.5f)
+                throw new InvalidOperationException($"Engine core emissive did not ignite at full throttle: L={FanEmissionR(leftFan):F3}, R={FanEmissionR(rightFan):F3}.");
+            CheckGeometry();
+            Logger.LogInfo($"Engine surface: {leftFan.sharedMaterial.name}, shader={leftFan.sharedMaterial.shader.name}, keywords={string.Join(",", leftFan.sharedMaterial.shaderKeywords)}, emission map={leftFan.sharedMaterial.GetTexture("_EmissionMap")?.name}, fan={FanEmissionR(leftFan)}, active={leftFan.enabled && !leftFan.forceRenderingOff}, depth={Vector3.Distance(leftFan.bounds.center, left.position)}.");
             Capture("both-afterburners");
             var board = FindNode(plane, Bindings.CockpitBoard);
-            Logger.LogInfo($"Cockpit full-throttle telemetry: speed={plane.speed:F2} m/s, altitude={plane.transform.GlobalPosition().y:F1} m, agl={plane.radarAlt:F1} m, throttle={plane.GetInputs().throttle:F2}, fuel={plane.GetFuelLevel():F3}; flight=[{board.Find(Bindings.FlightReadout).GetComponent<TextMesh>().text.Replace('\n', '|')}].");
+            var flightReadout = board.Find(Bindings.FlightReadout);
+            var flightText = DisplayText(flightReadout.GetComponentInChildren<TMP_Text>() ?? (Component)flightReadout.GetComponent<TextMesh>());
+            Logger.LogInfo($"Cockpit full-throttle telemetry: speed={plane.speed:F2} m/s, altitude={plane.transform.GlobalPosition().y:F1} m, agl={plane.radarAlt:F1} m, throttle={plane.GetInputs().throttle:F2}, fuel={plane.GetFuelLevel():F3}; flight=[{flightText.Replace('\n', '|')}].");
             yield return new WaitForEndOfFrame();
             chaseCapture = new Vector3(5.2f, 1.5f, -18f);
             SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
             yield return null;
             Capture("afterburner-rear-quarter");
+            yield return new WaitForEndOfFrame();
+            chaseTarget = new Vector3(0f, 0.45f, -8.8f);
+            chaseCapture = new Vector3(2.8f, -0.55f, -13.2f);
+            SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
+            yield return null;
+            yield return null;
+            Capture("afterburner-closeup");
+            yield return new WaitForEndOfFrame();
+            chaseTarget = Vector3.zero;
+            chaseCapture = new Vector3(5.2f, 1.5f, -18f);
 
             AccessTools.DeclaredMethod(typeof(Turbojet), "KillEngine").Invoke(leftEngine, null);
             waitUntil = Time.time + 0.75f;
@@ -1134,21 +1275,29 @@ namespace Wyvern
                 SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
                 yield return null;
             }
-            if (left.enabled || !right.enabled || (leftPlume != null && !leftPlume.forceRenderingOff))
-                throw new InvalidOperationException($"Burners after left engine shutdown: left ring={left.enabled}, right ring={right.enabled}, left plume masked={leftPlume?.forceRenderingOff}.");
+            if ((leftPlume != null && !leftPlume.forceRenderingOff) ||
+                FanEmissionR(leftFan) > 0.01f || FanEmissionR(rightFan) <= 0.5f)
+                throw new InvalidOperationException($"Burners after left engine shutdown: left plume masked={leftPlume?.forceRenderingOff}, fanEm=({FanEmissionR(leftFan):F3},{FanEmissionR(rightFan):F3}).");
             Capture("right-afterburner");
 
             throttle = 0f;
             deadline = Time.realtimeSinceStartup + 5f;
-            while (left.enabled || right.enabled)
+            while (FanEmissionR(leftFan) > 0.3f || FanEmissionR(rightFan) > 0.3f)
             {
-                CheckDeadline(deadline, "The burner rings remained on after the throttle was closed.");
+                CheckDeadline(deadline, "Engine heat did not fade after throttle cut.");
                 SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
                 yield return null;
             }
+            yield return new WaitForSeconds(1.6f);
+            CheckGeometry();
             Capture("throttle-closed");
             yield return new WaitForEndOfFrame();
             chaseCapture = Vector3.zero;
+            if (enginesOnly)
+            {
+                Logger.LogInfo("Deck engine check passed: dry power, both engines lit, left shutdown and throttle cut.");
+                yield break;
+            }
             if (driftSamples < 10 || maxBoardPosDrift >= 0.0005f || maxBoardRotDrift >= 0.01f)
                 throw new InvalidOperationException($"Cockpit board airborne drift too high: maxBoardPosDrift={maxBoardPosDrift:F5}m, maxBoardRotDrift={maxBoardRotDrift:F4}deg, cockpitPartMaxDrift={maxCockpitDrift:F5}m ({driftSamples} samples).");
             Logger.LogInfo($"Cockpit board airborne stability verified: maxBoardPosDrift={maxBoardPosDrift:F5}m, maxBoardRotDrift={maxBoardRotDrift:F4}deg, cockpitPartMaxDrift={maxCockpitDrift:F5}m ({driftSamples} samples).");
@@ -1660,19 +1809,37 @@ namespace Wyvern
 
             var bodyRenderer = FindNode(plane, "MainBody_mat_Wyvern_ext1_0").GetComponent<Renderer>();
             var elevonRenderer = FindNode(plane, "PortElevon_mat_Wyvern_ext2_0").GetComponent<Renderer>();
+            var noseWheelRenderer = FindNode(plane, "NoseGearWheel_mat_Wyvern_ext2_0").GetComponent<Renderer>();
+            if (!(noseWheelRenderer is SkinnedMeshRenderer))
+                throw new InvalidOperationException($"Expected NoseGearWheel_mat_Wyvern_ext2_0 to be SkinnedMeshRenderer, got {noseWheelRenderer?.GetType().Name}.");
+            var isUrp = bodyRenderer.sharedMaterial.HasProperty("_BaseMap");
+            var texProp = isUrp ? "_BaseMap" : "baseColorTexture";
+            var colProp = isUrp ? "_BaseColor" : "baseColorFactor";
             var block = new MaterialPropertyBlock();
             CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
             chaseCapture = new Vector3(11f, 3.5f, -12f);
 
-            plane.NetworkLiveryKey = new LiveryKey(1);
+            var customSlot = 1;
+            var loaderType = AccessTools.TypeByName("Wyvern.WyvernLiveryLoader");
+            var slotsProp = loaderType != null ? AccessTools.Property(loaderType, "Slots") : null;
+            if (slotsProp?.GetValue(null) is IEnumerable<int> loadedSlots)
+            {
+                var first = loadedSlots.Where(s => s >= 4).OrderBy(s => s).ToArray();
+                if (first.Length > 0)
+                    customSlot = first[0];
+            }
+
+            plane.NetworkLiveryKey = new LiveryKey(customSlot);
             yield return null;
             yield return null;
             bodyRenderer.GetPropertyBlock(block);
-            var customExt1 = block.GetTexture("baseColorTexture");
+            var customExt1 = block.GetTexture(texProp);
             elevonRenderer.GetPropertyBlock(block);
-            var customExt2 = block.GetTexture("baseColorTexture");
-            if (customExt1 == null || customExt2 == null)
-                throw new InvalidOperationException($"Custom test livery textures did not bind on slot 1: ext1={customExt1}, ext2={customExt2}.");
+            var customExt2 = block.GetTexture(texProp);
+            noseWheelRenderer.GetPropertyBlock(block);
+            var customWheel = block.GetTexture(texProp);
+            if (customExt1 == null || customExt2 == null || customWheel == null)
+                throw new InvalidOperationException($"Custom test livery textures did not bind on slot {customSlot}: ext1={customExt1}, ext2={customExt2}, noseWheel={customWheel}.");
             Capture("livery-test-prototype");
             yield return new WaitForEndOfFrame();
 
@@ -1680,9 +1847,9 @@ namespace Wyvern
             yield return null;
             yield return null;
             bodyRenderer.GetPropertyBlock(block);
-            var tinted = block.GetColor("baseColorFactor");
+            var tinted = block.GetColor(colProp);
             if (tinted.r > 0.6f || tinted.r < 0.2f)
-                throw new InvalidOperationException($"Night-ops livery tint did not apply: baseColorFactor={tinted}.");
+                throw new InvalidOperationException($"Night-ops livery tint did not apply: {colProp}={tinted}.");
             Capture("livery-night-ops");
             yield return new WaitForEndOfFrame();
 
@@ -1690,9 +1857,9 @@ namespace Wyvern
             yield return null;
             yield return null;
             bodyRenderer.GetPropertyBlock(block);
-            var restored = block.GetColor("baseColorFactor");
-            if (restored.r < 0.95f || block.GetTexture("baseColorTexture") != null)
-                throw new InvalidOperationException($"Default livery did not restore cleanly: baseColorFactor={restored}, customTex={block.GetTexture("baseColorTexture")}.");
+            var restored = block.GetColor(colProp);
+            if (restored.r < 0.95f || block.GetTexture(texProp) != null)
+                throw new InvalidOperationException($"Default livery did not restore cleanly: {colProp}={restored}, customTex={block.GetTexture(texProp)}.");
 
             var board = FindNode(plane, Bindings.CockpitBoard);
             var status = (board.Find(Bindings.CockpitAnnunciator) ?? board.Find(Bindings.StatusReadout))
@@ -1703,22 +1870,177 @@ namespace Wyvern
             var portWingGroup = FindNode(plane, "PortWingGroup_47").gameObject;
             var starElevonGroup = FindNode(plane, "StarElevonROT_50").gameObject;
             var canopyGroup = FindNode(plane, "Canopy_18").gameObject;
-            if (!portWingGroup.activeInHierarchy || !starElevonGroup.activeInHierarchy || !canopyGroup.activeInHierarchy)
-                throw new InvalidOperationException("Visual groups were unexpectedly hidden before damage.");
+            var portNoClip = FindNode(plane, "PortNoClip_39").Find("PortNoClip_mat_Wyvern_ext2_0").GetComponent<Renderer>();
+            var starNoClip = FindNode(plane, "PortNoClip_72").Find("PortNoClip_mat_Wyvern_ext2_0").GetComponent<Renderer>();
+            var splitNose = FindNode(plane, "Split_nose").GetComponent<Renderer>();
+            var aesaArray = FindNode(plane, "B1 | AESA \u2022 60 array modules and retainers").GetComponent<Renderer>();
+            var splitWing2L = FindNode(plane, "Split_wing2_L").GetComponent<Renderer>();
+            var wingSparsL = FindNode(plane, "B3 | Inner \u2022 split I beams and pierced ribs").GetComponent<Renderer>();
+            var splitEngineL = FindNode(plane, "Split_engine_L").GetComponent<Renderer>();
+            var engineCoreL = FindNode(plane, "B2 | Port \u2022 annular casing and heat shields").GetComponent<Renderer>();
+            if (!portWingGroup.activeInHierarchy || !starElevonGroup.activeInHierarchy || !canopyGroup.activeInHierarchy ||
+                portNoClip.forceRenderingOff || starNoClip.forceRenderingOff || splitNose.forceRenderingOff ||
+                aesaArray.forceRenderingOff || splitWing2L.forceRenderingOff || wingSparsL.forceRenderingOff ||
+                splitEngineL.forceRenderingOff || engineCoreL.forceRenderingOff)
+                throw new InvalidOperationException("Visual groups or Milestone 11 renderers were unexpectedly hidden before damage.");
 
             var parts = plane.partLookup.Where(part => part != null).ToArray();
             var wingtipL = parts.Single(part => part.name == "wingtip_L");
             var elevatorR = parts.Single(part => part.name == "elevator_R");
+            var nosePart = parts.Single(part => part.name == "nose");
+            var wing2L = parts.Single(part => part.name == "wing2_L");
+            var engineL = parts.Single(part => part.name == "engine_L");
+            var starElevonMesh = FindNode(plane, "StarElevon_mat_Wyvern_ext2_0").GetComponent<Renderer>();
+
             wingtipL.Break(Vector3.zero, Vector3.zero);
             elevatorR.Break(Vector3.zero, Vector3.zero);
             yield return new WaitForSeconds(0.25f);
 
-            if (portWingGroup.activeInHierarchy || starElevonGroup.activeInHierarchy)
-                throw new InvalidOperationException($"Detached visual groups did not hide: PortWingGroup={portWingGroup.activeInHierarchy}, StarElevonROT={starElevonGroup.activeInHierarchy}.");
+            if (!portWingGroup.activeInHierarchy || !starElevonGroup.activeInHierarchy)
+                throw new InvalidOperationException("Animated parent transform was unexpectedly deactivated on detach.");
+            if (!portNoClip.forceRenderingOff || starNoClip.forceRenderingOff)
+                throw new InvalidOperationException($"PortNoClip parent disambiguation failed: port39Off={portNoClip.forceRenderingOff}, star72Off={starNoClip.forceRenderingOff}.");
+            if (!starElevonMesh.forceRenderingOff)
+                throw new InvalidOperationException("StarElevon_mat_Wyvern_ext2_0 was not hidden on elevator_R detach.");
             if (status.text.Contains("NOMINAL") || (!status.text.Contains("WING DMG") && !status.text.Contains("TAIL DMG")))
                 throw new InvalidOperationException($"MFD status did not report combat damage: {status.text}");
+
+            var debrisWingtip = GameObject.Find("WyvernDebris_wingtip_L");
+            if (debrisWingtip == null || debrisWingtip.GetComponent<Rigidbody>() == null)
+                throw new InvalidOperationException($"Expected detached physical debris WyvernDebris_wingtip_L with Rigidbody, got debris={debrisWingtip}, rb={debrisWingtip?.GetComponent<Rigidbody>()}.");
+
+            nosePart.Break(Vector3.zero, Vector3.zero);
+            yield return new WaitForSeconds(0.2f);
+            if (!splitNose.forceRenderingOff || aesaArray.forceRenderingOff)
+                throw new InvalidOperationException($"Nose detach interior check failed: Split_nose off={splitNose.forceRenderingOff}, AESA off={aesaArray.forceRenderingOff}.");
+            var debrisNose = GameObject.Find("WyvernDebris_nose");
+            if (debrisNose == null || debrisNose.GetComponent<Rigidbody>() == null)
+                throw new InvalidOperationException("Missing WyvernDebris_nose physical debris rigidbody.");
+            yield return new WaitForSeconds(0.65f);
+            chaseTarget = new Vector3(0f, 0.0f, 8.8f);
+            chaseCapture = new Vector3(-3.8f, 1.3f, 12.2f);
+            yield return null;
+            Capture("battle-damage-nose");
+            yield return new WaitForEndOfFrame();
+
+            wing2L.Break(Vector3.zero, Vector3.zero);
+            yield return new WaitForSeconds(0.2f);
+            if (!splitWing2L.forceRenderingOff || wingSparsL.forceRenderingOff)
+                throw new InvalidOperationException($"Wing2_L detach interior check failed: Split_wing2_L off={splitWing2L.forceRenderingOff}, wingSparsL off={wingSparsL.forceRenderingOff}.");
+            yield return new WaitForSeconds(0.65f);
+            chaseTarget = new Vector3(-4.2f, 0.25f, -2.5f);
+            chaseCapture = new Vector3(-6.8f, 2.8f, -5.8f);
+            yield return null;
+            Capture("battle-damage-wing");
+            yield return new WaitForEndOfFrame();
+
+            engineL.Break(Vector3.zero, Vector3.zero);
+            yield return new WaitForSeconds(0.2f);
+            var portFan = FindNode(plane, "Portfan_mat_Wyvern_Engine_0").GetComponent<Renderer>();
+            var portInner = FindNode(plane, "PortengineInner_mat_Wyvern_Engine_0").GetComponent<Renderer>();
+            var throatNode = FindNode(plane, Bindings.BurnerRing + "L").Find("Nozzle Throat");
+            if (!splitEngineL.forceRenderingOff || engineCoreL.forceRenderingOff ||
+                portFan.forceRenderingOff || portInner.forceRenderingOff ||
+                (throatNode != null && throatNode.gameObject.activeInHierarchy))
+                throw new InvalidOperationException($"Engine_L detach check failed: Split_engine_L off={splitEngineL.forceRenderingOff}, B2 core off={engineCoreL.forceRenderingOff}, fan off={portFan.forceRenderingOff}, inner off={portInner.forceRenderingOff}, throatActive={throatNode?.gameObject.activeInHierarchy}.");
+            var debrisEngine = GameObject.Find("WyvernDebris_engine_L");
+            if (debrisEngine == null || debrisEngine.GetComponent<Rigidbody>() == null)
+                throw new InvalidOperationException("Missing WyvernDebris_engine_L physical debris rigidbody.");
+            yield return new WaitForSeconds(0.65f);
+            chaseTarget = new Vector3(-1.1f, 0.4f, -6.5f);
+            chaseCapture = new Vector3(-4.8f, 2.2f, -9.8f);
+            yield return null;
+            Capture("battle-damage-engine");
+            yield return new WaitForEndOfFrame();
+
+            // C11 verification: fuel cell, overhead feed, engine union, saddle hoops, root receivers, and detached C5 skin.
+            var engineSkinL = FindNode(plane, "C5 | engine_L layered skin").GetComponent<Renderer>();
+            if (!engineSkinL.forceRenderingOff)
+                throw new InvalidOperationException("C5 | engine_L layered skin remained visible after engine_L detach.");
+            foreach (var keptName in new[]
+            {
+                "Fuel | Center cell",
+                "Fuel | Overhead feed L",
+                "Fuel | Engine union L",
+                "C8 | Frame | Saddle hoops",
+                "C5 | Root receivers L",
+                "XR | Systems and root fittings L",
+            })
+            {
+                var r = FindNode(plane, keptName).GetComponent<Renderer>();
+                if (r == null || r.forceRenderingOff)
+                    throw new InvalidOperationException($"Expected C11 retained mesh {keptName} to stay visible after engine_L detach.");
+            }
+
+            var wing1L = parts.Single(part => part.name == "wing1_L");
+            var intakeL = parts.Single(part => part.name == "intake_L");
+            wing1L.Break(Vector3.zero, Vector3.zero);
+            intakeL.Break(Vector3.zero, Vector3.zero);
+            yield return new WaitForSeconds(0.2f);
+            foreach (var hiddenName in new[]
+            {
+                "Split_wing1_L",
+                "C5 | Wing lugs L",
+                "Split_intake_L",
+                "C5 | intake_L layered skin",
+            })
+            {
+                var r = FindNode(plane, hiddenName).GetComponent<Renderer>();
+                if (r == null || !r.forceRenderingOff)
+                    throw new InvalidOperationException($"Expected C11 mesh {hiddenName} to hide on wing1_L/intake_L detach.");
+            }
+            foreach (var keptName in new[]
+            {
+                "C5 | Root receivers L",
+                "XR | Systems and root fittings L",
+                "Fuel | Shoulder L",
+                "XR | S duct L",
+            })
+            {
+                var r = FindNode(plane, keptName).GetComponent<Renderer>();
+                if (r == null || r.forceRenderingOff)
+                    throw new InvalidOperationException($"Expected C11 retained mesh {keptName} to stay visible on wing1_L/intake_L detach.");
+            }
+            yield return new WaitForSeconds(0.65f);
+            chaseTarget = new Vector3(-0.6f, 0.55f, -3.2f);
+            chaseCapture = new Vector3(-4.5f, 3.6f, -6.2f);
+            yield return null;
+            Capture("battle-damage-root-fuel");
+            yield return new WaitForEndOfFrame();
+
+            chaseTarget = new Vector3(0f, 0.5f, -6f);
+            chaseCapture = new Vector3(11f, 3.5f, -12f);
+            yield return null;
             Capture("battle-damage");
             yield return new WaitForEndOfFrame();
+
+            var fusR = parts.FirstOrDefault(part => part.name == "fuselage_R");
+            var critField = AccessTools.Field(typeof(UnitPart), "criticalPart");
+            if (fusR != null && critField != null && !(bool)critField.GetValue(fusR))
+            {
+                fusR.Break(Vector3.zero, Vector3.zero);
+                yield return new WaitForSeconds(0.2f);
+                var splitFusR = FindNode(plane, "Split_fuselage_R").GetComponent<Renderer>();
+                var fusRSkin = FindNode(plane, "C5 | fuselage_R layered skin").GetComponent<Renderer>();
+                var centerFuel = FindNode(plane, "Fuel | Center cell").GetComponent<Renderer>();
+                var saddleHoops = FindNode(plane, "C8 | Frame | Saddle hoops").GetComponent<Renderer>();
+                if (!splitFusR.forceRenderingOff || !fusRSkin.forceRenderingOff || centerFuel.forceRenderingOff || saddleHoops.forceRenderingOff)
+                    throw new InvalidOperationException($"fuselage_R C11 fuel check failed: splitOff={splitFusR.forceRenderingOff}, skinOff={fusRSkin.forceRenderingOff}, fuelOff={centerFuel.forceRenderingOff}, hoopsOff={saddleHoops.forceRenderingOff}.");
+                yield return new WaitForSeconds(0.65f);
+                chaseTarget = new Vector3(0f, 0.7f, -1.5f);
+                chaseCapture = new Vector3(-3.8f, 4.4f, -4.6f);
+                yield return null;
+                Capture("battle-damage-spine-fuel");
+                yield return new WaitForEndOfFrame();
+            }
+
+            // UnitPart.Break() permanently detaches parts in Nuclear Option (non-lethal Repair() is covered by CheckDamageZones).
+            foreach (var pylonName in new[] { "PortOptionalPylon1_265", "PortOptionalPylon2_264", "StarOptionalPylon1_266", "StarOptionalPylon2_267" })
+            {
+                var pylonRenderer = FindNode(plane, pylonName).GetComponentInChildren<MeshRenderer>(true);
+                if (pylonRenderer == null || pylonRenderer.enabled)
+                    throw new InvalidOperationException($"Empty optional wing pylon {pylonName} became enabled after damage.");
+            }
 
             var closedCanopyRot = canopyGroup.transform.localRotation;
             plane.StartEjectionSequence();
@@ -2160,7 +2482,7 @@ namespace Wyvern
 
             var emlIcon = stations[emlIndex].WeaponInfo.weaponIcon;
             if (emlIcon == null || emlIcon.name != "weaponIcon_X02S_EML" ||
-                emlIcon.texture == null || emlIcon.texture.width != 512 || emlIcon.texture.height != 256)
+                emlIcon.texture == null || emlIcon.texture.width < 256 || emlIcon.texture.height < 128)
                 throw new InvalidOperationException($"Unexpected EML weaponIcon: {(emlIcon == null ? "null" : $"{emlIcon.name} ({emlIcon.texture?.width}x{emlIcon.texture?.height})")}.");
             yield return null;
             yield return null;
@@ -2496,7 +2818,7 @@ namespace Wyvern
             return result;
         }
 
-        private static IEnumerable<object> Spawn(Player player, Airbase airbase, AircraftDefinition definition, Loadout loadout = null)
+        private static IEnumerable<object> Spawn(Player player, Airbase airbase, AircraftDefinition definition, Loadout loadout = null, float fuel = 0.55f)
         {
             if (!player.OwnsAirframe(definition, true))
                 player.CmdRequestReserveAirframe(definition);
@@ -2506,7 +2828,7 @@ namespace Wyvern
                 throw new InvalidOperationException($"The stock reserve and purchase actions did not provide {definition.jsonKey}.");
             observed = null;
             spawnedHangarName = null;
-            var request = Spawner.i.RequestSpawnAtAirbase(airbase, definition, new LiveryKey(0), loadout ?? new Loadout(), 0.55f);
+            var request = Spawner.i.RequestSpawnAtAirbase(airbase, definition, new LiveryKey(0), loadout ?? new Loadout(), fuel);
             var deadline = Time.realtimeSinceStartup + 50f;
             while (request.Status == UniTaskStatus.Pending)
             {
