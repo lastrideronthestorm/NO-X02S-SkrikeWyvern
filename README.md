@@ -6,7 +6,7 @@ This mod adds the X-02S Strike Wyvern from *Ace Combat 7: Skies Unknown* as a pl
 
 ## Requirements
 
-- Nuclear Option 0.35 (Steam build 27462665)
+- Nuclear Option 0.35.3 (Steam build 27560655)
 - BepInEx 5.4.23.6 (Windows x64)
 - Blueprinter Runtime 2.2.1
 
@@ -16,6 +16,21 @@ This mod adds the X-02S Strike Wyvern from *Ace Combat 7: Skies Unknown* as a pl
 2. Move older Blueprinter DLLs outside the plugins folder. Place [Blueprinter_2.2.1.dll](https://github.com/nikkorap/NOBlueprinter-Releases/releases/tag/2.2.1) in `BepInEx\plugins\`.
 3. Move any earlier Wyvern folder outside BepInEx. Extract the release ZIP into `BepInEx\plugins\` so the `X02S_Strike_Wyvern` folder sits directly inside it. Copy any personal music and liveries from your backup.
 4. Check that `BepInEx\plugins\X02S_Strike_Wyvern\` contains `WyvernFlight.dll` and the `WyvernLiveries` folder. The aircraft bundle is embedded in the DLL. Launch the game through Steam.
+
+## Custom music
+
+Custom music is optional and no soundtracks are included. Place local `.mp3`, `.ogg`, or `.wav` files in `BepInEx\plugins\X02S_Strike_Wyvern\WyvernMusic\` before launching the game:
+
+- **Fallback playlist:** Drop tracks directly inside `WyvernMusic\` to play for any empty intensity band. A file named `soundtrack.mp3`, `soundtrack.ogg`, or `soundtrack.wav` plays first, followed by other filenames in alphabetical order.
+- **Takeoff cue:** Put optional takeoff tracks in `WyvernMusic\Takeoff\`. One is picked per Wyvern spawn and triggered at takeoff (controlled by the game's music slider).
+- **Dynamic intensity bands:** Put tracks in the matching subfolders to shuffle as flight and combat intensity changes:
+  - `Calm\` (0–20%, cruising)
+  - `Tension\` (20–40%, approaching threats)
+  - `Combat\` (40–60%, engagement)
+  - `Intense\` (60–80%, heavy fighting)
+  - `Critical\` (80–100%, highest intensity)
+
+Empty bands fall back to tracks in `WyvernMusic\`, or to the game's own music if none are present. In BepInEx Configuration Manager, open **X-02S Wyvern flight visuals → Music** to configure **Enabled**, **Volume** (0–1), **StartOn** (`Spawn` or `Takeoff`), and **Loop**. Restart the game to scan for newly added tracks.
 
 ## Source and assets
 

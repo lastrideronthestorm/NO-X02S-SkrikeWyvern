@@ -21,6 +21,8 @@ namespace Wyvern
         private static Aircraft driven;
         private static float throttle;
         private static float brake;
+        private static float pitch;
+        private static float roll;
         private static int inputFrames;
         private static string aircraftId;
         private static string spawnedHangarName;
@@ -227,7 +229,7 @@ namespace Wyvern
                 var previewMotion = preview.GetComponent("WyvernMotion")
                     ?? throw new InvalidOperationException("Menu preview missing WyvernMotion.");
                 var previewCanopyTrack = AccessTools.Field(previewMotion.GetType(), "canopy").GetValue(previewMotion);
-                var previewCanopyPos = (float)AccessTools.Property(previewCanopyTrack.GetType(), "Position").GetValue(previewCanopyTrack);
+                var previewCanopyPos = (float)AccessTools.Field(previewCanopyTrack.GetType(), "position").GetValue(previewCanopyTrack);
                 if (previewCanopyPos < 0.95f || !FindNode(preview, "Canopy_18").gameObject.activeInHierarchy)
                     throw new InvalidOperationException($"Menu preview canopy did not open cleanly (pos={previewCanopyPos:F2}).");
                 var loadoutSelector = AccessTools.Field(typeof(AircraftSelectionMenu), "loadoutSelector").GetValue(menu)
@@ -256,10 +258,30 @@ namespace Wyvern
                     updateWeapons.Invoke(loadoutSelector, new object[] { true });
                 }
 
-                // Clear every slot first so all animated doors settle closed before sampling baselines.
-                ApplyMenuSlots(preview.weaponManager.hardpointSets.Select(set => (set.name, (WeaponMount)null)).ToArray());
-                yield return new WaitForSecondsRealtime(1.8f);
+                var outerSet = preview.weaponManager.hardpointSets.Single(s => s.name == "Outer Wing Pylons");
+                var tankOption = outerSet.weaponOptions.FirstOrDefault(m => m != null && IsTank(m));
+                if (tankOption != null)
+                {
+                    ApplyMenuSlots((outerSet.name, tankOption));
+                    yield return new WaitForSecondsRealtime(.5f);
+                    if (outerSet.hardpoints.Any(h => h.GetSpawnedPrefab() == null)) throw new Exception("Tank preview missing.");
+                    Logger.LogInfo("Tank preview mounted.");
+                    // Clear every slot first so all animated doors settle closed before sampling baselines.
+                    ApplyMenuSlots(preview.weaponManager.hardpointSets.Select(set => (set.name, (WeaponMount)null)).ToArray());
+                    yield return new WaitForSecondsRealtime(1.8f);
 
+                    if (preview.GetFuelTanks().Any(t => t == null || IsExternal(t))) throw new Exception("Stale preview cell.");
+                    Logger.LogInfo("Tank preview cleared.");
+                }
+                else
+                {
+                    if (outerSet.weaponOptions.Any(m => m != null && m.jsonKey.StartsWith("X02S_DropTank", StringComparison.Ordinal)))
+                        throw new Exception("Built-in X-02S drop tank should not be registered.");
+                    Logger.LogInfo("Standalone outer pylons verified: no built-in drop tank registered.");
+                    // Clear every slot first so all animated doors settle closed before sampling baselines.
+                    ApplyMenuSlots(preview.weaponManager.hardpointSets.Select(set => (set.name, (WeaponMount)null)).ToArray());
+                    yield return new WaitForSecondsRealtime(1.8f);
+                }
                 foreach (var staticMissile in new[] { "AAM3_258", "AAM4_261", "AAM5_278" })
                 {
                     var staticNode = preview.GetComponentsInChildren<Transform>(true).FirstOrDefault(n => n.name == staticMissile);
@@ -345,6 +367,8 @@ namespace Wyvern
             }
 
             var weaponsOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_WEAPONS"));
+            var tailstrikeOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_TAILSTRIKE"));
+            var gearDoorsOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_GEAR_DOORS"));
             var damageAndLivery = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_DAMAGE_AND_LIVERY"));
             var damageZones = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_DAMAGE_ZONES"));
             var airborneLoadout = Environment.GetEnvironmentVariable("X02S_PROBE_AIRBORNE_LOADOUT");
@@ -360,6 +384,11 @@ namespace Wyvern
             var fullDeckLoad = carrierTest && Environment.GetEnvironmentVariable("X02S_PROBE_FULL_LOAD") == "1";
             if (fullDeckLoad)
                 spawnLoadout = BuildWeaponsLoadout(definition, externalPylons: true);
+            var storeTest = Environment.GetEnvironmentVariable("X02S_PROBE_STORES");
+            bool intactTanks = storeTest == "intact";
+            if (intactTanks) storeTest = "tanks";
+            if (storeTest == "tanks" || storeTest == "missiles")
+                spawnLoadout = BuildWeaponsLoadout(definition, stockBays: true, externalPylons: true, tanks: storeTest == "tanks");
             foreach (var step in Spawn(player, staging.Base, definition, spawnLoadout, fullDeckLoad ? 1f : 0.55f))
                 yield return step;
             var plane = observed;
@@ -388,6 +417,88 @@ namespace Wyvern
                 ", wheels=" + WheelState(wheels) + ".");
             Logger.LogInfo("Spawn engines: " + string.Join(", ", engines.Where(engine => engine != null)
                 .Select(engine => engine.name + " damage=" + engine.damageFactor.ToString("F2") + " fire=" + engine.engineFire)));
+            if (storeTest == "tanks" || storeTest == "missiles")
+            {
+                var outer = plane.weaponManager.hardpointSets.Single(s => s.name == "Outer Wing Pylons");
+                var lh = outer.hardpoints.Single(h => h.part.name == "wing2_L");
+                var rh = outer.hardpoints.Single(h => h.part.name == "wing2_R");
+                var leftRack = lh.GetSpawnedPrefab();
+                var rightRack = rh.GetSpawnedPrefab();
+                if (leftRack == null || rightRack == null) throw new Exception("Outer mounts missing.");
+                CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+                chaseCapture = new Vector3(-10f, -0.6f, 13f);
+                yield return new WaitForSeconds(.5f);
+                Capture("external-" + storeTest);
+                yield return new WaitForEndOfFrame();
+                if (storeTest == "tanks")
+                {
+                    var cells = plane.GetFuelTanks().Where(t => IsExternal(t)).ToArray();
+                    Logger.LogInfo($"External cells={cells.Length}, kg={cells.Sum(t => t.fuelMass)}, all fuel={plane.GetFuelQuantity()}.");
+                    if (cells.Length != 2 || cells.Any(t => t.fuelMass <= 0)) throw new Exception("Tanks did not fill.");
+                    var loaded = cells.Sum(t => t.fuelMass);
+                    plane.UseFuel(50f);
+                    if (cells.Sum(t => t.fuelMass) >= loaded) throw new Exception("No fuel flow.");
+                    var tankPilot = plane.pilots[0];
+                    tankPilot.SwitchState(tankPilot.playerState);
+                    driven = plane;
+                    throttle = .85f;
+                    brake = 0;
+                    foreach (var step in ResetRollPose(plane, 180f)) yield return step;
+                    plane.SetGear(false);
+                    yield return new WaitForSeconds(6f);
+                    if (intactTanks)
+                    {
+                        var pair = plane.weaponStations.Single(s => s.Weapons.Contains(rightRack.GetComponentInChildren<Weapon>(true)));
+                        plane.weaponManager.SetActiveStation(pair.Number);
+                        bool paired = cells.All(t => t.GetType().Name == "AryxDropTankFuelTank");
+                        for (int remaining = paired ? 0 : 1; remaining >= 0; remaining--)
+                        {
+                            yield return new WaitForSeconds(Mathf.Max(1f, pair.WeaponInfo.fireInterval + .2f));
+                            Logger.LogInfo($"Tank release safety={pair.SafetyIsOn(plane)} ammo={pair.Ammo} interval={pair.WeaponInfo.fireInterval}");
+                            tankPilot.Fire();
+                            yield return new WaitForSeconds(.5f);
+                            var activeCells = plane.GetFuelTanks().Count(IsExternal);
+                            Logger.LogInfo($"Tank release remaining={activeCells} ammo={pair.GetAmmoTotal()}");
+                            if (activeCells != remaining || pair.GetAmmoTotal() != remaining)
+                                throw new Exception("Wrong number of tanks after jettison.");
+                        }
+                        Logger.LogInfo("Stores verified: intact pair");
+                        yield break;
+                    }
+                }
+                lh.part.Break(Vector3.zero,Vector3.zero);
+                yield return new WaitForSeconds(.3f);
+                if (leftRack != null && leftRack.activeInHierarchy) throw new Exception("Lost wing retained its store.");
+                if (!rightRack.activeInHierarchy) throw new Exception("Opposite store lost.");
+                if (storeTest == "tanks")
+                {
+                    var tankStation = plane.weaponStations.Single(s => s.Weapons.Contains(rightRack.GetComponentInChildren<Weapon>(true)));
+                    if (plane.GetFuelTanks().Count(t => IsExternal(t)) != 1) throw new Exception("Wrong cell count after break.");
+                    plane.weaponManager.SetActiveStation(tankStation.Number);
+                    yield return new WaitForSeconds(.4f);
+                    Logger.LogInfo($"Tank altitude={plane.radarAlt} gear={plane.gearState} safety={tankStation.SafetyIsOn(plane)} disabled={plane.disabled} ammo={tankStation.Ammo} index={AccessTools.Field(typeof(WeaponStation), "weaponIndex").GetValue(tankStation)}");
+                    plane.pilots[0].Fire();
+                    yield return new WaitForSeconds(.5f);
+                    if (tankStation.GetAmmoTotal()!=0 || plane.GetFuelTanks().Any(t => IsExternal(t)))
+                        throw new Exception("Tank jettison failure.");
+                }
+                else
+                {
+                    foreach (var partName in new[]{"gearbay_L","wing1_R","fuselage_F"})
+                    {
+                        var points = plane.weaponManager.hardpointSets.SelectMany(s => s.hardpoints)
+                            .Where(h => h.part != null && h.part.name == partName).ToArray();
+                        var racks = points.Select(h => h.GetSpawnedPrefab()).Where(r => r != null && r.activeInHierarchy && r.GetComponentInChildren<MountedMissile>() != null).ToArray();
+                        if (racks.Length == 0) throw new Exception("Missing rack on " + partName);
+                        points.First().part.Break(Vector3.zero,Vector3.zero);
+                        yield return new WaitForSeconds(.3f);
+                        if (racks.Any(r => r != null && r.activeInHierarchy)) throw new Exception("Floating rack on " + partName + string.Join(",", racks.Where(r => r != null && r.activeInHierarchy).Select(r => r.name)));
+                        Logger.LogInfo("Removed racks on " + partName);
+                    }
+                }
+                Logger.LogInfo("Stores verified: " + storeTest);
+                yield break;
+            }
             var breakup = Environment.GetEnvironmentVariable("X02S_PROBE_COCKPIT_LOSS");
             if (!string.IsNullOrEmpty(breakup))
             {
@@ -690,6 +801,18 @@ namespace Wyvern
             if (damageZones)
             {
                 foreach (var step in CheckDamageZones(plane))
+                    yield return step;
+                yield break;
+            }
+            if (tailstrikeOnly)
+            {
+                foreach (var step in CheckTailstrikeClearance(plane, initialHealth))
+                    yield return step;
+                yield break;
+            }
+            if (gearDoorsOnly)
+            {
+                foreach (var step in CheckGearDoorAnimation(plane))
                     yield return step;
                 yield break;
             }
@@ -1082,7 +1205,13 @@ namespace Wyvern
             return loadout;
         }
 
-        private static Loadout BuildWeaponsLoadout(AircraftDefinition definition, bool stockBays = false, bool externalPylons = false)
+        private static bool IsExternal(FuelTank t) => t.GetType().Name == "AryxDropTankFuelTank" && t.GetCapacity() > 0f;
+
+        private static bool IsTank(WeaponMount mount) =>
+            mount.prefab != null && mount.prefab.GetComponentsInChildren<MountedMissile>(true)
+                .Any(w => w != null && w.GetType().FullName == "AryxWeaponryExpansion.AryxDropTank");
+
+        private static Loadout BuildWeaponsLoadout(AircraftDefinition definition, bool stockBays = false, bool externalPylons = false, bool tanks = false)
         {
             var manager = definition.unitPrefab.GetComponentInChildren<WeaponManager>(true);
             var loadout = new Loadout();
@@ -1099,7 +1228,7 @@ namespace Wyvern
                 else if (externalPylons && set.name == "Inner Wing Pylons")
                     chosen = set.weaponOptions.Single(option => option != null && option.jsonKey == "bomb_250_glide_double");
                 else if (externalPylons && set.name == "Outer Wing Pylons")
-                    chosen = set.weaponOptions.Single(option => option != null && option.jsonKey == "AAM1_single");
+                    chosen = set.weaponOptions.Single(option => option != null && (tanks ? IsTank(option) : option.jsonKey == "AAM1_single"));
                 else if (set.name == "Tail Hook")
                     chosen = set.weaponOptions.FirstOrDefault(option => option != null && option.tailHook);
                 loadout.mounts.Add(Loadout.Mount.FromWeaponMountSafe(chosen));
@@ -2541,6 +2670,56 @@ namespace Wyvern
             if (spreadBounds.size.x < 17.5f || spreadBounds.size.z < 21.5f)
                 throw new InvalidOperationException($"Spread airframe hitbox envelope too small: {spreadBounds.size:F2}.");
 
+            var worldToPlaneCols = plane.transform.worldToLocalMatrix;
+            Bounds ExactPartColliderBounds(string partName)
+            {
+                var part = parts.Single(p => p.name == partName);
+                var col = part.GetComponent<MeshCollider>()
+                    ?? throw new InvalidOperationException($"Missing MeshCollider on {partName}.");
+                if (!col.enabled || !col.convex || col.sharedMesh == null)
+                    throw new InvalidOperationException($"MeshCollider on {partName} invalid: enabled={col.enabled}, convex={col.convex}, mesh={col.sharedMesh}.");
+                var toPlane = worldToPlaneCols * col.transform.localToWorldMatrix;
+                var verts = col.sharedMesh.vertices;
+                var b = new Bounds(toPlane.MultiplyPoint3x4(verts[0]), Vector3.zero);
+                for (var vi = 1; vi < verts.Length; vi++)
+                    b.Encapsulate(toPlane.MultiplyPoint3x4(verts[vi]));
+                return b;
+            }
+            Bounds nozzleLBounds = default;
+            Bounds engineLBounds = default;
+            foreach (var sfx in new[] { "L", "R" })
+            {
+                var nb = ExactPartColliderBounds($"nozzle_{sfx}");
+                if (nb.min.y < 0.08f || nb.min.z < -9.38f || nb.max.z > -8.28f || Mathf.Abs(nb.min.x) > 1.48f || Mathf.Abs(nb.max.x) > 1.48f)
+                    throw new InvalidOperationException($"nozzle_{sfx} collider out of tight bounds: min={nb.min:F3}, max={nb.max:F3}.");
+                var eb = ExactPartColliderBounds($"engine_{sfx}");
+                if (eb.min.y < -0.36f || eb.min.z < -8.28f || eb.max.z > -4.88f)
+                    throw new InvalidOperationException($"engine_{sfx} collider out of tight bounds: min={eb.min:F3}, max={eb.max:F3}.");
+                var gb = ExactPartColliderBounds($"gearbay_{sfx}");
+                if (gb.min.y < -0.66f || gb.min.z < -4.86f || Mathf.Abs(gb.min.x) > 1.72f || Mathf.Abs(gb.max.x) > 1.72f)
+                    throw new InvalidOperationException($"gearbay_{sfx} collider out of tight bounds: min={gb.min:F3}, max={gb.max:F3}.");
+                var ib = ExactPartColliderBounds($"intake_{sfx}");
+                if (Mathf.Abs(ib.min.x) > 1.72f || Mathf.Abs(ib.max.x) > 1.72f)
+                    throw new InvalidOperationException($"intake_{sfx} collider out of tight bounds: min={ib.min:F3}, max={ib.max:F3}.");
+                var tb = ExactPartColliderBounds($"tail_{sfx}");
+                if (tb.min.y < -0.02f)
+                    throw new InvalidOperationException($"tail_{sfx} collider hangs low: min={tb.min:F3}, max={tb.max:F3}.");
+                var elvb = ExactPartColliderBounds($"elevator_{sfx}");
+                if (elvb.min.y < 0.38f || Mathf.Abs(elvb.min.x) > 4.00f || Mathf.Abs(elvb.max.x) > 4.00f)
+                    throw new InvalidOperationException($"elevator_{sfx} collider out of tight bounds: min={elvb.min:F3}, max={elvb.max:F3}.");
+                var fb = ExactPartColliderBounds($"flap_{sfx}");
+                if (fb.min.y < 0.18f)
+                    throw new InvalidOperationException($"flap_{sfx} collider hangs low: min={fb.min:F3}, max={fb.max:F3}.");
+                var ab = ExactPartColliderBounds($"aileron_{sfx}");
+                if (ab.min.y < 0.18f)
+                    throw new InvalidOperationException($"aileron_{sfx} collider hangs low: min={ab.min:F3}, max={ab.max:F3}.");
+                if (sfx == "L")
+                {
+                    nozzleLBounds = nb;
+                    engineLBounds = eb;
+                }
+            }
+
             var wingtipCols = parts.Where(p => p.name == "wingtip_L" || p.name == "wingtip_R")
                 .Select(p => p.GetComponent<Collider>()).Where(c => c != null).ToArray();
             if (wingtipCols.Length != 2 || wingtipCols.Any(c => !c.enabled))
@@ -2567,7 +2746,9 @@ namespace Wyvern
             if (wingtipCols.Any(c => !c.enabled))
                 throw new InvalidOperationException("Outer wingtip hitboxes did not re-enable after wings spread.");
 
-            Logger.LogInfo($"Hitboxes verified: spread={spreadBounds.size.x:F2}m x {spreadBounds.size.z:F2}m, folded span={foldedBounds.size.x:F2}m, armor pierceTol wing1_L={wing1Tol:F1}/cockpit={cockpitTol:F1}.");
+            Logger.LogInfo($"Hitboxes verified: spread={spreadBounds.size.x:F2}m x {spreadBounds.size.z:F2}m, folded span={foldedBounds.size.x:F2}m, " +
+                $"nozzle_L minY={nozzleLBounds.min.y:F3} minZ={nozzleLBounds.min.z:F3}, engine_L minY={engineLBounds.min.y:F3} minZ={engineLBounds.min.z:F3}, " +
+                $"armor pierceTol wing1_L={wing1Tol:F1}/cockpit={cockpitTol:F1}.");
 
             var tailHook = plane.GetComponentInChildren<TailHook>(true) ??
                 parts.Select(p => p.GetComponentInChildren<TailHook>(true)).FirstOrDefault(h => h != null);
@@ -2777,6 +2958,273 @@ namespace Wyvern
                 .FirstOrDefault(node => node.name == "muzzleFlash")
             ?? throw new InvalidOperationException($"Missing muzzleFlash transform on {station.WeaponInfo?.shortName}.");
 
+        private IEnumerable<object> CheckTailstrikeClearance(Aircraft plane, Dictionary<UnitPart, float> initialHealth)
+        {
+            var pilot = plane.pilots[0];
+            var allParts = initialHealth.Keys.ToArray();
+            var maxRunwayPitch = 0f;
+            var maxLowAglBank = 0f;
+            var minAglDuringBank = float.PositiveInfinity;
+
+            void AssertIntact(string stage)
+            {
+                var damaged = allParts.Where(p => p == null || p.IsDetached() || p.hitPoints < initialHealth[p] - 0.001f)
+                    .Select(p => p == null ? "missing" : $"{p.name}(hp={p.hitPoints:F1},detached={p.IsDetached()})").ToArray();
+                var badEngines = engines.Where(e => e == null || e.engineFire || e.damageFactor < 0.99f)
+                    .Select(e => e == null ? "missing" : $"{e.name}(fire={e.engineFire},dmg={e.damageFactor:F2})").ToArray();
+                if (damaged.Length > 0 || badEngines.Length > 0)
+                    throw new InvalidOperationException($"Tailstrike clearance failed during {stage}: damaged=[{string.Join(", ", damaged)}], engines=[{string.Join(", ", badEngines)}].");
+            }
+
+            // Let stock AI taxi out of the hangar and begin its aligned takeoff roll on the runway.
+            driven = null;
+            pitch = 0f;
+            roll = 0f;
+            brake = 0f;
+            throttle = 0f;
+            AccessTools.DeclaredMethod(typeof(Pilot), "SetStartingAiState").Invoke(pilot, null);
+            CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+            var currentStateField = AccessTools.Field(typeof(Pilot), "currentState");
+            var startedField = AccessTools.Field(typeof(AIPilotTakeoffState), "startedTakeoffRun");
+            var alignDeadline = Time.realtimeSinceStartup + 120f;
+            while (true)
+            {
+                var stateObj = currentStateField.GetValue(pilot);
+                var onRunwayRoll = stateObj is AIPilotTakeoffState && (bool)startedField.GetValue(stateObj);
+                if (onRunwayRoll && plane.speed >= 55f && OnWheels(wheels))
+                    break;
+                CheckDeadline(alignDeadline, $"Tailstrike setup runway roll timed out: state={pilot.GetCurrentState()} ({stateObj?.GetType().Name}), speed={plane.speed:F1} m/s, agl={plane.radarAlt:F1} m.");
+                DismissPause();
+                yield return null;
+            }
+            var initPitch = Mathf.Asin(Mathf.Clamp(plane.transform.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
+            Logger.LogInfo($"Tailstrike takeover: state={pilot.GetCurrentState()}, pos={plane.transform.GlobalPosition()}, fwd={plane.transform.forward:F2}, speed={plane.speed:F1} m/s, pitch={initPitch:F1} deg, agl={plane.radarAlt:F1} m.");
+
+            // Take manual player control at full afterburner for aggressive rotation and banked pull-up.
+            pilot.SwitchState(pilot.playerState);
+            driven = plane;
+            brake = 0f;
+            throttle = 1.0f;
+            pitch = 0f;
+            roll = 0f;
+            chaseTarget = new Vector3(0f, 0.2f, -6.5f);
+            chaseCapture = new Vector3(6.8f, 0.6f, -12.5f);
+            var accelDeadline = Time.realtimeSinceStartup + 30f;
+            while (plane.speed < 65f)
+            {
+                CheckDeadline(accelDeadline, $"Tailstrike full-AB acceleration timed out at speed={plane.speed:F1} m/s.");
+                AssertIntact("acceleration");
+                DismissPause();
+                yield return null;
+            }
+
+            // Aggressive max pitch-up (input.pitch = -1.0f) on the runway until liftoff.
+            pitch = -1.0f;
+            roll = 0f;
+            var capturedRotation = false;
+            var nextLog = Time.time;
+            var rotDeadline = Time.realtimeSinceStartup + 20f;
+            while (OnWheels(wheels) || plane.radarAlt < 2.5f)
+            {
+                var pDeg = Mathf.Asin(Mathf.Clamp(plane.transform.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
+                maxRunwayPitch = Mathf.Max(maxRunwayPitch, pDeg);
+                if (Time.time >= nextLog)
+                {
+                    Logger.LogInfo($"Tailstrike rot: speed={plane.speed:F1} m/s, pitch={pDeg:F1} deg, agl={plane.radarAlt:F1} m, pos={plane.transform.GlobalPosition()}.");
+                    nextLog = Time.time + 0.25f;
+                }
+                if (!capturedRotation && pDeg >= 10f)
+                {
+                    capturedRotation = true;
+                    Capture("tailstrike-rotation");
+                    yield return new WaitForEndOfFrame();
+                }
+                CheckDeadline(rotDeadline, $"Tailstrike runway rotation timed out: speed={plane.speed:F1}, pitch={pDeg:F1}, agl={plane.radarAlt:F1}.");
+                AssertIntact("rotation");
+                DismissPause();
+                yield return null;
+            }
+            if (!capturedRotation)
+            {
+                Capture("tailstrike-rotation");
+                yield return new WaitForEndOfFrame();
+            }
+            Logger.LogInfo($"Tailstrike liftoff: speed={plane.speed:F1} m/s, maxRunwayPitch={maxRunwayPitch:F1} deg, agl={plane.radarAlt:F1} m.");
+
+            // Low-altitude full-AB banked max-pitch-up left (-35 deg) for 2.0s, then right (+35 deg) for 2.0s.
+            var capturedBank = false;
+            chaseTarget = new Vector3(0f, 0.0f, -4.5f);
+            chaseCapture = new Vector3(-8.5f, 1.5f, -12.0f);
+            for (var leg = 0; leg < 2; leg++)
+            {
+                var targetBank = leg == 0 ? -35f : 35f;
+                var legEnd = Time.time + 2.0f;
+                nextLog = Time.time;
+                while (Time.time < legEnd)
+                {
+                    var pDeg = Mathf.Asin(Mathf.Clamp(plane.transform.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
+                    var bankRightDeg = Mathf.Atan2(-Vector3.Dot(plane.transform.right, Vector3.up),
+                        Vector3.Dot(plane.transform.up, Vector3.up)) * Mathf.Rad2Deg;
+                    var absBank = Mathf.Abs(bankRightDeg);
+                    throttle = 1.0f;
+                    pitch = -1.0f;
+                    roll = Mathf.Clamp((targetBank - bankRightDeg) / 25f, -0.75f, 0.75f);
+                    if (plane.radarAlt < 60f)
+                        maxLowAglBank = Mathf.Max(maxLowAglBank, absBank);
+                    minAglDuringBank = Mathf.Min(minAglDuringBank, plane.radarAlt);
+                    if (Time.time >= nextLog)
+                    {
+                        Logger.LogInfo($"Tailstrike bank[{leg}]: speed={plane.speed:F1} m/s, pitch={pDeg:F1} deg, bank={bankRightDeg:F1} deg, agl={plane.radarAlt:F1} m.");
+                        nextLog = Time.time + 0.5f;
+                    }
+                    if (!capturedBank && leg == 0 && absBank >= 22f)
+                    {
+                        capturedBank = true;
+                        Capture("tailstrike-banked-pullup");
+                        yield return new WaitForEndOfFrame();
+                    }
+                    AssertIntact(leg == 0 ? "left banked pull-up" : "right banked pull-up");
+                    DismissPause();
+                    yield return null;
+                }
+            }
+            if (!capturedBank)
+            {
+                Capture("tailstrike-banked-pullup");
+                yield return new WaitForEndOfFrame();
+            }
+
+            pitch = 0f;
+            roll = 0f;
+            chaseCapture = Vector3.zero;
+            chaseTarget = Vector3.zero;
+            AssertIntact("final");
+            if (maxRunwayPitch < 8f)
+                throw new InvalidOperationException($"Tailstrike test did not achieve aggressive nose-up pitch (maxRunwayPitch={maxRunwayPitch:F1} deg).");
+            if (maxLowAglBank < 20f)
+                throw new InvalidOperationException($"Tailstrike test did not achieve banked low-AGL pull-up (maxLowAglBank={maxLowAglBank:F1} deg).");
+            var minHp = allParts.Min(p => p.hitPoints);
+            Logger.LogInfo($"Tailstrike clearance verified: maxRunwayPitch={maxRunwayPitch:F1} deg, maxLowAglBank={maxLowAglBank:F1} deg, minAglDuringBank={minAglDuringBank:F1} m, allPartsHP={minHp:F0}, engineFires=0.");
+        }
+
+        private IEnumerable<object> CheckGearDoorAnimation(Aircraft plane)
+        {
+            var pilot = plane.pilots[0];
+            pilot.SwitchState(pilot.playerState);
+            driven = plane;
+            throttle = 0.85f;
+            brake = 0f;
+            pitch = 0f;
+            roll = 0f;
+            foreach (var step in ResetRollPose(plane, 180f))
+                yield return step;
+
+            var rearDoor = FindNode(plane, "RearGearPortDoorMain_mat_Wyvern_ext2_0");
+            var noseDoor = FindNode(plane, "PortNoseGearDoor_mat_Wyvern_ext2_0");
+            Quaternion LocalRot(Transform t) => Quaternion.Inverse(plane.transform.rotation) * t.rotation;
+
+            var openRear = LocalRot(rearDoor);
+            var openNose = LocalRot(noseDoor);
+            CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+            chaseTarget = new Vector3(0f, -0.4f, -3.5f);
+            chaseCapture = new Vector3(-4.2f, -2.4f, -7.2f);
+            yield return null;
+
+            plane.SetGear(false);
+            var prevRear = openRear;
+            var prevNose = openNose;
+            var maxRetractStepDeg = 0f;
+            var midCloseFrames = 0;
+            var firstMidClose = -1f;
+            var lastMidClose = -1f;
+            var capturedMid = false;
+            var settledSince = -1f;
+            var retractDeadline = Time.realtimeSinceStartup + 8f;
+            var retractStart = Time.time;
+
+            while (true)
+            {
+                var curRear = LocalRot(rearDoor);
+                var curNose = LocalRot(noseDoor);
+                var stepRear = Quaternion.Angle(prevRear, curRear);
+                var stepNose = Quaternion.Angle(prevNose, curNose);
+                maxRetractStepDeg = Mathf.Max(maxRetractStepDeg, Mathf.Max(stepRear, stepNose));
+                var angleFromOpenRear = Quaternion.Angle(openRear, curRear);
+                if (angleFromOpenRear >= 15f && angleFromOpenRear <= 85f)
+                {
+                    midCloseFrames++;
+                    if (firstMidClose < 0f) firstMidClose = Time.time;
+                    lastMidClose = Time.time;
+                }
+                if (!capturedMid && angleFromOpenRear >= 45f)
+                {
+                    capturedMid = true;
+                    Capture("gear-doors-closing-mid");
+                    Logger.LogInfo($"Gear doors mid-close captured at t={Time.time - retractStart:F2}s, state={plane.gearState}, rearClosed={angleFromOpenRear:F1} deg, noseClosed={Quaternion.Angle(openNose, curNose):F1} deg.");
+                    yield return new WaitForEndOfFrame();
+                }
+                if (plane.gearState == LandingGear.GearState.LockedRetracted && stepRear < 0.1f && stepNose < 0.1f)
+                {
+                    if (settledSince < 0f) settledSince = Time.time;
+                    if (Time.time - settledSince >= 0.25f)
+                        break;
+                }
+                else
+                {
+                    settledSince = -1f;
+                }
+                prevRear = curRear;
+                prevNose = curNose;
+                CheckDeadline(retractDeadline, $"Gear retract timed out: state={plane.gearState}, rearClosed={angleFromOpenRear:F1} deg.");
+                DismissPause();
+                yield return null;
+            }
+
+            Capture("gear-doors-closed");
+            yield return new WaitForEndOfFrame();
+            var totalRetractAngleRear = Quaternion.Angle(openRear, LocalRot(rearDoor));
+            var totalRetractAngleNose = Quaternion.Angle(openNose, LocalRot(noseDoor));
+            var closeBandDuration = firstMidClose >= 0f ? (lastMidClose - firstMidClose) : 0f;
+            if (totalRetractAngleRear < 85f || totalRetractAngleNose < 70f)
+                throw new InvalidOperationException($"Gear doors did not close fully: rear={totalRetractAngleRear:F1} deg, nose={totalRetractAngleNose:F1} deg.");
+            if (maxRetractStepDeg >= 15f)
+                throw new InvalidOperationException($"Gear door retract snapped: maxRetractStep={maxRetractStepDeg:F1} deg.");
+            if (midCloseFrames < 10 || closeBandDuration < 0.35f)
+                throw new InvalidOperationException($"Gear door close animation too brief: frames={midCloseFrames}, duration={closeBandDuration:F2}s.");
+
+            plane.SetGear(true);
+            prevRear = LocalRot(rearDoor);
+            prevNose = LocalRot(noseDoor);
+            var maxExtendStepDeg = 0f;
+            var midOpenFrames = 0;
+            var extendDeadline = Time.realtimeSinceStartup + 8f;
+            while (true)
+            {
+                var curRear = LocalRot(rearDoor);
+                var curNose = LocalRot(noseDoor);
+                var stepRear = Quaternion.Angle(prevRear, curRear);
+                var stepNose = Quaternion.Angle(prevNose, curNose);
+                maxExtendStepDeg = Mathf.Max(maxExtendStepDeg, Mathf.Max(stepRear, stepNose));
+                var angleFromOpenRear = Quaternion.Angle(openRear, curRear);
+                var angleFromOpenNose = Quaternion.Angle(openNose, curNose);
+                if (angleFromOpenRear >= 15f && angleFromOpenRear <= 85f)
+                    midOpenFrames++;
+                if (plane.gearState == LandingGear.GearState.LockedExtended && angleFromOpenRear <= 2f && angleFromOpenNose <= 2f)
+                    break;
+                prevRear = curRear;
+                prevNose = curNose;
+                CheckDeadline(extendDeadline, $"Gear extend timed out: state={plane.gearState}, rearErr={angleFromOpenRear:F1} deg, noseErr={angleFromOpenNose:F1} deg.");
+                DismissPause();
+                yield return null;
+            }
+            if (maxExtendStepDeg >= 15f || midOpenFrames < 10)
+                throw new InvalidOperationException($"Gear door extend failed smoothness check: maxExtendStep={maxExtendStepDeg:F1} deg, openFrames={midOpenFrames}.");
+
+            chaseCapture = Vector3.zero;
+            chaseTarget = Vector3.zero;
+            Logger.LogInfo($"Gear doors verified: retractRear={totalRetractAngleRear:F1} deg, retractNose={totalRetractAngleNose:F1} deg, maxRetractStep={maxRetractStepDeg:F1} deg, closeFrames={midCloseFrames}, closeDuration={closeBandDuration:F2}s, maxExtendStep={maxExtendStepDeg:F1} deg, openFrames={midOpenFrames}.");
+        }
+
         private static Bounds LocalColliderEnvelope(Aircraft plane, UnitPart[] parts)
         {
             var inv = plane.transform.worldToLocalMatrix;
@@ -2875,8 +3323,8 @@ namespace Wyvern
             inputFrames++;
             var input = __instance.GetInputs();
             input.throttle = throttle;
-            input.pitch = 0f;
-            input.roll = 0f;
+            input.pitch = pitch;
+            input.roll = roll;
             input.yaw = 0f;
             input.brake = brake;
         }

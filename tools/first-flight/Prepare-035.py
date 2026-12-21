@@ -48,7 +48,7 @@ for obj in env.objects:
         asset = obj.read()
         manifest = json.loads(asset.m_Script)
         assert manifest['gameVersion'] == '0.34.6' and manifest['schemaVersion'] == 3
-        manifest.update(gameVersion='0.35', modVersion='0.9.42')
+        manifest.update(gameVersion='0.35.3', modVersion='0.9.43')
         # Older C11 exports predate the Annex deck tests.
         op, = [op for op in manifest['Ops'] if op['opId'] == 'OpAddAircraftToHangars']
         payload = json.loads(op['payloadJson'])
@@ -209,7 +209,7 @@ for o in check.objects:
         bays = json.loads(saved['payloadJson'])['hangars']
         assert [h for h in bays if h['hangarUnitJsonKey'] == 'AssaultCarrier1'] == [annex]
         assert not any(p['GameAsset']['asset']['locator'] == 'LOD' for p in parsed['Patches'])
-        assert parsed['gameVersion']=='0.35' and len(parsed['Patches'])==len(manifest['Patches'])
+        assert parsed['gameVersion']=='0.35.3' and len(parsed['Patches'])==len(manifest['Patches'])
     else:
         assert o.get_raw_data()==original[o.path_id].get_raw_data()
 (output/source.name).write_bytes(data)

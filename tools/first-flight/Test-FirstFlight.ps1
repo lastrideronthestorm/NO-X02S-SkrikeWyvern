@@ -23,7 +23,7 @@ $loaderLog = Join-Path $Output "bepinex-$runName.log"
 if ($StartupOnly -and ($AutomatedFlight -or $Cosmetics)) { throw 'Choose either -StartupOnly or a flight probe.' }
 if ($Cosmetics) {
     $AutomatedFlight = $true
-    foreach ($override in @('X02S_PROBE_AIRCRAFT', 'X02S_PROBE_SPAWN_ONLY', 'X02S_PROBE_RESPAWN_ONLY', 'X02S_PROBE_MENU_ONLY', 'X02S_PROBE_WEAPONS', 'X02S_PROBE_AIRBORNE_LOADOUT', 'X02S_PROBE_PRESENTATION', 'X02S_PROBE_DAMAGE_AND_LIVERY', 'X02S_PROBE_DAMAGE_ZONES')) {
+    foreach ($override in @('X02S_PROBE_AIRCRAFT', 'X02S_PROBE_SPAWN_ONLY', 'X02S_PROBE_RESPAWN_ONLY', 'X02S_PROBE_MENU_ONLY', 'X02S_PROBE_WEAPONS', 'X02S_PROBE_AIRBORNE_LOADOUT', 'X02S_PROBE_PRESENTATION', 'X02S_PROBE_DAMAGE_AND_LIVERY', 'X02S_PROBE_DAMAGE_ZONES', 'X02S_PROBE_TAILSTRIKE', 'X02S_PROBE_GEAR_DOORS')) {
         if ([Environment]::GetEnvironmentVariable($override)) {
             throw "Clear $override before using -Cosmetics."
         }
@@ -78,10 +78,10 @@ try {
   "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, tandem pilot and WSO cockpit visuals, deployable ventral EML railgun with custom HUD icon, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, recessed panoramic four-zone cockpit MFD, carrier compatibility, drop-in custom PNG liveries, and drop-in WyvernMusic custom soundtrack support.",
   "artifact": {
     "fileName": "WyvernFlight.dll",
-    "version": "0.9.42",
+    "version": "0.9.43",
     "category": "release",
     "type": "plugin",
-    "gameVersion": "0.35",
+    "gameVersion": "0.35.3",
     "downloadUrl": null,
     "downloadURL": null,
     "hash": "sha256:$companionHash",
@@ -142,10 +142,13 @@ try {
             if ((Get-Date) -ge $probeDeadline) { throw "The single-player probe timed out. See $clientLog" }
         }
         Select-String -LiteralPath $clientLog -Pattern 'X-02S single-player test|X-02S Wyvern flight visuals' | ForEach-Object Line
-        $result = if ($env:X02S_PROBE_COCKPIT_LOSS) { 'Cockpit breakup verified:' }
+        $result = if ($env:X02S_PROBE_STORES) { 'Stores verified:' }
+            elseif ($env:X02S_PROBE_COCKPIT_LOSS) { 'Cockpit breakup verified:' }
             elseif ($env:X02S_PROBE_CARRIER -eq '1') { 'Deck launch verified:' }
             elseif ($env:X02S_PROBE_MENU_ONLY) { 'Stock aircraft selection verified:' }
             elseif ($env:X02S_PROBE_WEAPONS) { 'Weapons verified:' }
+            elseif ($env:X02S_PROBE_TAILSTRIKE) { 'Tailstrike clearance verified:' }
+            elseif ($env:X02S_PROBE_GEAR_DOORS) { 'Gear doors verified:' }
             elseif ($env:X02S_PROBE_DAMAGE_AND_LIVERY) { 'Damage and livery verified:' }
             elseif ($env:X02S_PROBE_DAMAGE_ZONES) { 'Damage zones audit complete:' }
             elseif ($env:X02S_PROBE_AIRBORNE_LOADOUT) { 'Airborne loadout verified:' }

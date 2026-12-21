@@ -14,7 +14,7 @@ using UnityEngine;
 namespace Wyvern
 {
     [BepInDependency("com.nikkorap.blueprinter", "2.2.1")]
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.42")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.43")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -34,6 +34,7 @@ namespace Wyvern
             if (!WyvernProtectedBundle.Install(harmony)) return;
 #endif
             WyvernAudio035.Install(harmony);
+            WyvernStores.Install(harmony);
             harmony.Patch(AccessTools.Method(typeof(NuclearOption.PhysicalHUD.PhysicalHUDRoot),"LateUpdate"),
                 postfix: new HarmonyMethod(typeof(WyvernFlightPlugin),nameof(FinishHudStartup)));
             WyvernLiveryLoader.Initialize();
@@ -470,7 +471,9 @@ namespace Wyvern
 
     internal sealed class WyvernMotion : MonoBehaviour
     {
-        private const float GearTravelTime = 4.5f;
+        private const float FallbackGearTravelTime = 3.0f;
+        private const float GearDoorClipEnd = 0.12f;
+        private const float GearDoorTimeShare = 0.28f;
         private const float StationarySpeed = 0.5f;
         private const float WingFoldSpeed = 220f;
         private const float WingUnfoldSpeed = 185f;
@@ -479,6 +482,8 @@ namespace Wyvern
         private const float OpenWingDragBonus = 0.10f;
         private const float FoldedWingAreaReduction = 0.05f;
         private const float FoldedWingDragReduction = 0.15f;
+        private static readonly AccessTools.FieldRef<Aircraft, float> GearTransitionDuration =
+            AccessTools.FieldRefAccess<Aircraft, float>("gearTransitionDuration");
         private static readonly AccessTools.FieldRef<LandingGear, float> GearCompression =
             AccessTools.FieldRefAccess<LandingGear, float>("compressionDistance");
         private static readonly AccessTools.FieldRef<LandingGear, float> GearSteering =
@@ -732,6 +737,10 @@ namespace Wyvern
             };
             noseSteering = Find(model, "NoseGearSteering_211");
             steeringRest = noseSteering.localRotation;
+            extension = owner.gearState == LandingGear.GearState.LockedRetracted ? 0f : 1f;
+            lastState = owner.gearState;
+            if (gearTrack != null)
+                gearTrack.SampleAnimation(visual, MapGearClipFraction(extension) * gearTrack.length);
             ready = true;
             WyvernFlightPlugin.FlightLog.LogInfo("Bound X-02S gear and " + surfaces.Length + " flight hinges.");
         }
@@ -810,16 +819,13 @@ namespace Wyvern
                 WyvernMusicController.ReportLocalWyvern(aircraft);
 
             var state = aircraft.gearState;
-            if (state == LandingGear.GearState.LockedExtended)
-                extension = 1f;
-            else if (state == LandingGear.GearState.LockedRetracted)
-                extension = 0f;
-            else if (state == LandingGear.GearState.Extending || state == LandingGear.GearState.Retracting)
-                extension = Mathf.MoveTowards(extension, state == LandingGear.GearState.Extending ? 1f : 0f,
-                    Time.deltaTime / GearTravelTime);
+            var duration = GearTransitionDuration(aircraft);
+            var travelTime = duration > 0.5f ? duration : FallbackGearTravelTime;
+            var target = (state == LandingGear.GearState.LockedRetracted || state == LandingGear.GearState.Retracting) ? 0f : 1f;
+            extension = Mathf.MoveTowards(extension, target, Time.deltaTime / travelTime);
 
-            gearTrack.SampleAnimation(visual, extension * gearTrack.length);
-            var compressionEnabled = state == LandingGear.GearState.LockedExtended;
+            gearTrack.SampleAnimation(visual, MapGearClipFraction(extension) * gearTrack.length);
+            var compressionEnabled = state == LandingGear.GearState.LockedExtended && extension >= 0.99f;
             noseSteering.localRotation = steeringRest * Quaternion.Euler(0,
                 compressionEnabled ? GearSteering(wheels[0].Gear) : 0f, 0);
             var speed = aircraft.rb == null ? 0f : Vector3.Dot(aircraft.rb.linearVelocity, aircraft.transform.forward);
@@ -1752,6 +1758,14 @@ namespace Wyvern
             }
 
             private string TargetPose => target == defaultEndpoint ? defaultPose : alternatePose;
+        }
+
+        private static float MapGearClipFraction(float progress)
+        {
+            var p = Mathf.Clamp01(progress);
+            if (p <= GearDoorTimeShare)
+                return (p / GearDoorTimeShare) * GearDoorClipEnd;
+            return GearDoorClipEnd + ((p - GearDoorTimeShare) / (1f - GearDoorTimeShare)) * (1f - GearDoorClipEnd);
         }
 
         private void RecordFlight(LandingGear.GearState state, float speed, float deflection)

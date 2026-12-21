@@ -701,6 +701,7 @@ namespace Wyvern
             if (spawnDebris)
                 SpawnPartDebris(binding);
             binding.Hidden = true;
+            WyvernStores.LoseMounts(aircraft, binding.Part);
             if (binding.SupportsCrew) SetCockpitLost(true);
             for (var i = 0; i < binding.Renderers.Length; i++)
             {

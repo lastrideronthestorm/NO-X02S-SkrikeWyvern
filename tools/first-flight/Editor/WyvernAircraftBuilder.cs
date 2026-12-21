@@ -1112,8 +1112,9 @@ public static partial class WyvernFirstFlight
     private static void FitAirframeColliders(GameObject root)
     {
         // Fit the jointed stock airframe colliders to the X-02S silhouette (forward-swept wings,
-        // canards, canted V-tail, extended nose, and aft twin nozzles) while keeping every part
-        // clear of its neighbors so physics joints do not self-collide.
+        // canards, canted V-tail, extended nose, intakes, gearbays, nacelles, and aft twin nozzles)
+        // using strictly convex hulls while keeping every part clear of its neighbors so physics
+        // joints do not self-collide.
         var fits = new (string Name, Vector3 Center, Vector3 Size)[]
         {
             ("nose", new Vector3(0f, -0.16f, 10.05f), new Vector3(0.65f, 0.70f, 2.75f)),
@@ -1125,21 +1126,89 @@ public static partial class WyvernFirstFlight
             ("wing2_R", new Vector3(5.55f, 0.32f, -2.85f), new Vector3(1.85f, 0.30f, 3.20f)),
             ("wingtip_L", new Vector3(-7.82f, 0.34f, -3.05f), new Vector3(2.55f, 0.24f, 3.20f)),
             ("wingtip_R", new Vector3(7.82f, 0.34f, -3.05f), new Vector3(2.55f, 0.24f, 3.20f)),
-            ("elevator_L", new Vector3(-3.55f, 1.15f, -7.45f), new Vector3(2.10f, 1.85f, 4.10f)),
-            ("elevator_R", new Vector3(3.55f, 1.15f, -7.45f), new Vector3(2.10f, 1.85f, 4.10f)),
-            ("nozzle_L", new Vector3(-1.18f, 0.12f, -8.85f), new Vector3(0.95f, 1.18f, 3.45f)),
-            ("nozzle_R", new Vector3(1.18f, 0.12f, -8.85f), new Vector3(0.95f, 1.18f, 3.45f)),
-            ("tail", new Vector3(0f, 0.34f, -7.20f), new Vector3(1.28f, 0.80f, 5.40f)),
+            ("intake_L", new Vector3(-1.38f, -0.43f, 0.84f), new Vector3(0.60f, 1.08f, 4.52f)),
+            ("intake_R", new Vector3(1.38f, -0.43f, 0.84f), new Vector3(0.60f, 1.08f, 4.52f)),
+            ("flap_L", new Vector3(-3.30f, 0.34f, -4.78f), new Vector3(1.55f, 0.24f, 0.72f)),
+            ("flap_R", new Vector3(3.30f, 0.34f, -4.78f), new Vector3(1.55f, 0.24f, 0.72f)),
+            ("aileron_L", new Vector3(-5.45f, 0.34f, -4.96f), new Vector3(1.55f, 0.20f, 0.84f)),
+            ("aileron_R", new Vector3(5.45f, 0.34f, -4.96f), new Vector3(1.55f, 0.20f, 0.84f)),
+            ("wing1_FL", new Vector3(-3.55f, 0.32f, -0.45f), new Vector3(1.85f, 0.22f, 0.48f)),
+            ("wing1_FR", new Vector3(3.55f, 0.32f, -0.45f), new Vector3(1.85f, 0.22f, 0.48f)),
+            ("wing2_FL", new Vector3(-5.55f, 0.32f, -0.95f), new Vector3(1.75f, 0.20f, 0.48f)),
+            ("wing2_FR", new Vector3(5.55f, 0.32f, -0.95f), new Vector3(1.75f, 0.20f, 0.48f)),
         };
 
         var colliders = root.GetComponentsInChildren<MeshCollider>(true);
-        foreach (var fit in fits)
+        var fittedCount = 0;
+
+        void AssignColliderMesh(string name, Func<Transform, Mesh> buildMesh)
         {
-            var collider = colliders.Single(part => part.name == fit.Name);
-            var mesh = BoxMesh(fit.Name, fit.Center, fit.Size, collider.transform);
-            collider.sharedMesh = StoreAsset(mesh, $"{Generated}/Collider_{fit.Name}.asset");
+            var collider = colliders.Single(part => part.name == name);
+            var mesh = buildMesh(collider.transform);
+            collider.sharedMesh = StoreAsset(mesh, $"{Generated}/Collider_{name}.asset");
             collider.convex = true;
+            fittedCount++;
         }
+
+        foreach (var fit in fits)
+            AssignColliderMesh(fit.Name, space => BoxMesh(fit.Name, fit.Center, fit.Size, space));
+
+        foreach (var (sign, suffix) in new[] { (-1, "L"), (1, "R") })
+        {
+            var xTailMin = Mathf.Min(sign * 1.62f, sign * 2.18f);
+            var xTailMax = Mathf.Max(sign * 1.62f, sign * 2.18f);
+            var xTipMin = Mathf.Min(sign * 1.64f, sign * 1.84f);
+            var xTipMax = Mathf.Max(sign * 1.64f, sign * 1.84f);
+
+            var nozzleName = $"nozzle_{suffix}";
+            AssignColliderMesh(nozzleName, space =>
+                OctagonFrustumMesh(nozzleName, sign * 0.971f, 0.576f, -8.32f, 0.47f, -9.34f, 0.38f, space));
+
+            var engineName = $"engine_{suffix}";
+            AssignColliderMesh(engineName, space => ConvexLoftMesh(engineName, new[]
+            {
+                SideChamferedRing(sign, -4.92f, 0.46f, 1.56f, -0.34f, 1.32f, 0.16f, 0.30f, 0.34f, 0.20f),
+                SideChamferedRing(sign, -8.24f, 0.46f, 1.50f, 0.06f, 1.12f, 0.24f, 0.32f, 0.28f, 0.24f),
+            }, space));
+
+            var gearbayName = $"gearbay_{suffix}";
+            AssignColliderMesh(gearbayName, space => ConvexLoftMesh(gearbayName, new[]
+            {
+                SideChamferedRing(sign, -1.52f, 0.50f, 1.68f, -0.64f, 0.65f, 0.12f, 0.24f, 0.24f, 0.12f),
+                SideChamferedRing(sign, -4.82f, 0.50f, 1.66f, -0.34f, 0.95f, 0.14f, 0.28f, 0.30f, 0.14f),
+            }, space));
+
+            var tailSideName = $"tail_{suffix}";
+            AssignColliderMesh(tailSideName, space => ConvexLoftMesh(tailSideName, new[]
+            {
+                RectRing(-4.95f, xTailMin, xTailMax, 0.00f, 0.68f),
+                RectRing(-8.35f, xTailMin, xTailMax, 0.14f, 0.68f),
+                RectRing(-10.05f, xTipMin, xTipMax, 0.38f, 0.55f),
+            }, space));
+
+            var elevatorName = $"elevator_{suffix}";
+            AssignColliderMesh(elevatorName, space => CantedSlabMesh(
+                elevatorName,
+                new Vector3(sign * 2.34f, 0.50f, -5.25f),
+                new Vector3(sign * 2.34f, 0.50f, -9.55f),
+                new Vector3(sign * 3.88f, 2.10f, -6.60f),
+                new Vector3(sign * 3.88f, 2.10f, -8.30f),
+                0.10f,
+                space));
+        }
+
+        AssignColliderMesh("tail", space => ConvexLoftMesh("tail", new[]
+        {
+            RectRing(-7.80f, -0.38f, 0.38f, -0.06f, 0.74f),
+            RectRing(-10.50f, -0.22f, 0.22f, 0.24f, 0.44f),
+        }, space));
+
+        AssignColliderMesh("fuselage_R", space => ConvexLoftMesh("fuselage_R", new[]
+        {
+            RectRing(-1.55f, -0.40f, 0.40f, -0.40f, 0.80f),
+            RectRing(-4.85f, -0.40f, 0.40f, -0.40f, 0.80f),
+            RectRing(-7.72f, -0.40f, 0.40f, -0.12f, 0.80f),
+        }, space));
 
         // Reflect the X-02S's scaled-back armor for mobility (85% of stock damage tolerances on
         // non-cockpit airframe parts, keeping cockpit protection intact for landings and carrier traps).
@@ -1168,7 +1237,142 @@ public static partial class WyvernFirstFlight
                 tunedParts++;
             }
         }
-        Debug.Log($"[Wyvern fit] Fitted {fits.Length} airframe hitboxes and tuned armor on {tunedParts} parts.");
+        Debug.Log($"[Wyvern fit] Fitted {fittedCount} airframe hitboxes and tuned armor on {tunedParts} parts.");
+    }
+
+    private static Vector3[] RectRing(float z, float xMin, float xMax, float yMin, float yMax) => new[]
+    {
+        new Vector3(xMin, yMin, z),
+        new Vector3(xMax, yMin, z),
+        new Vector3(xMax, yMax, z),
+        new Vector3(xMin, yMax, z),
+    };
+
+    private static Vector3[] ChamferedRing(
+        float z, float xMin, float xMax, float yMin, float yMax,
+        float cLeft, float cRight, float cBot, float cTop) => new[]
+    {
+        new Vector3(xMin + cLeft, yMin, z),
+        new Vector3(xMax - cRight, yMin, z),
+        new Vector3(xMax, yMin + cBot, z),
+        new Vector3(xMax, yMax - cTop, z),
+        new Vector3(xMax - cRight, yMax, z),
+        new Vector3(xMin + cLeft, yMax, z),
+        new Vector3(xMin, yMax - cTop, z),
+        new Vector3(xMin, yMin + cBot, z),
+    };
+
+    private static Vector3[] SideChamferedRing(
+        int sign, float z, float xIn, float xOut, float yMin, float yMax,
+        float cIn, float cOut, float cBot, float cTop) => sign < 0
+        ? ChamferedRing(z, -xOut, -xIn, yMin, yMax, cOut, cIn, cBot, cTop)
+        : ChamferedRing(z, xIn, xOut, yMin, yMax, cIn, cOut, cBot, cTop);
+
+    private static Mesh OctagonFrustumMesh(
+        string name, float cx, float cy, float zFront, float rFront, float zBack, float rBack, Transform space)
+    {
+        var front = new Vector3[8];
+        var back = new Vector3[8];
+        for (var i = 0; i < 8; i++)
+        {
+            var angle = (i + 0.5f) * 2f * Mathf.PI / 8f;
+            var cos = Mathf.Cos(angle);
+            var sin = Mathf.Sin(angle);
+            front[i] = new Vector3(cx + rFront * cos, cy + rFront * sin, zFront);
+            back[i] = new Vector3(cx + rBack * cos, cy + rBack * sin, zBack);
+        }
+        return ConvexLoftMesh(name, new[] { front, back }, space);
+    }
+
+    private static Mesh CantedSlabMesh(
+        string name, Vector3 rootFwd, Vector3 rootAft, Vector3 tipFwd, Vector3 tipAft,
+        float halfThickness, Transform space)
+    {
+        var dx = tipFwd.x - rootFwd.x;
+        var dy = tipFwd.y - rootFwd.y;
+        var len = Mathf.Sqrt(dx * dx + dy * dy);
+        var normal = new Vector3(-dy / len, dx / len, 0f) * halfThickness;
+        var front = new[] { rootFwd - normal, rootFwd + normal, tipFwd + normal, tipFwd - normal };
+        var aft = new[] { rootAft - normal, rootAft + normal, tipAft + normal, tipAft - normal };
+        return ConvexLoftMesh(name, new[] { front, aft }, space);
+    }
+
+    private static Mesh ConvexLoftMesh(string name, Vector3[][] rings, Transform space)
+    {
+        if (rings == null || rings.Length < 2)
+            throw new ArgumentException($"Convex loft {name} requires at least 2 rings.");
+        var count = rings[0].Length;
+        if (count < 3 || rings.Any(ring => ring.Length != count))
+            throw new ArgumentException($"Convex loft {name} requires uniform rings with at least 3 vertices.");
+
+        var area2 = 0f;
+        for (var i = 0; i < count; i++)
+        {
+            var a = rings[0][i];
+            var b = rings[0][(i + 1) % count];
+            area2 += a.x * b.y - b.x * a.y;
+        }
+        var reverseRings = area2 < 0f;
+
+        var vertices = new Vector3[rings.Length * count];
+        for (var r = 0; r < rings.Length; r++)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                var src = reverseRings ? rings[r][count - 1 - i] : rings[r][i];
+                vertices[r * count + i] = space != null ? space.InverseTransformPoint(src) : src;
+            }
+        }
+
+        var tris = new List<int>();
+        // Front cap (+Z outward)
+        for (var i = 1; i < count - 1; i++)
+        {
+            tris.Add(0);
+            tris.Add(i);
+            tris.Add(i + 1);
+        }
+        // Back cap (-Z outward)
+        var backBase = (rings.Length - 1) * count;
+        for (var i = 1; i < count - 1; i++)
+        {
+            tris.Add(backBase);
+            tris.Add(backBase + i + 1);
+            tris.Add(backBase + i);
+        }
+        // Side quads between adjacent rings
+        for (var r = 0; r < rings.Length - 1; r++)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                var j = (i + 1) % count;
+                var a = r * count + i;
+                var b = r * count + j;
+                var c = (r + 1) * count + j;
+                var d = (r + 1) * count + i;
+                tris.Add(a);
+                tris.Add(d);
+                tris.Add(c);
+                tris.Add(a);
+                tris.Add(c);
+                tris.Add(b);
+            }
+        }
+
+        if (space != null && space.lossyScale.x * space.lossyScale.y * space.lossyScale.z < 0f)
+        {
+            for (var t = 0; t < tris.Count; t += 3)
+            {
+                var tmp = tris[t + 1];
+                tris[t + 1] = tris[t + 2];
+                tris[t + 2] = tmp;
+            }
+        }
+
+        var mesh = new Mesh { name = name + " contact hull", vertices = vertices, triangles = tris.ToArray() };
+        mesh.RecalculateBounds();
+        mesh.RecalculateNormals();
+        return mesh;
     }
 
     private static Mesh BoxMesh(string name, Vector3 center, Vector3 size, Transform space = null)
