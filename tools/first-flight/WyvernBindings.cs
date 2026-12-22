@@ -25,6 +25,10 @@ namespace Wyvern
         internal const string MainBayRackBar = "WyvernMainBayRackBar";
         internal const float MainBayReleaseNormalized = 20f / 35f;
         internal const string MainBayMountPrefix = "X02S_MainBay_";
+        internal const string SideBayMountPrefix = "X02S_SideBay_";
+        internal const string LeftSideBaySet = "Left Side Weapon Bay";
+        internal const string RightSideBaySet = "Right Side Weapon Bay";
+        internal const string SideBaysSymmetryName = "Side Weapon Bays";
         internal const string StatusDisplayTemplate = "WyvernStatusDisplayTemplate";
         internal const string StatusSpriteBank = "SpriteBank";
         internal const string MfdBody = "WyvernMfdBody";
@@ -38,8 +42,6 @@ namespace Wyvern
         internal static readonly string[] RailgunWeaponNodes =
         {
             "Railgun_mat_Wyvern_ext3_0",
-            "RailgunArm1_mat_Wyvern_ext3_0",
-            "RailgunArm2_4",
             "RailgunROT_7",
             "RailgunPowerCable_3",
             "Railgunsight_8",

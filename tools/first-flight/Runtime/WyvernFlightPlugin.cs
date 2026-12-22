@@ -14,7 +14,7 @@ using UnityEngine;
 namespace Wyvern
 {
     [BepInDependency("com.nikkorap.blueprinter", "2.2.1")]
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.43")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.44")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -47,6 +47,7 @@ namespace Wyvern
             MusicLoop = Config.Bind("Music", "Loop", true,
                 "Loop the custom soundtrack or repeat the WyvernMusic playlist.");
             WyvernMusicController.Initialize(gameObject, harmony);
+            WyvernEmlHud.Initialize(gameObject);
 
             harmony.Patch(AccessTools.DeclaredMethod(typeof(AeroPart), "OnCollisionStay", new[] { typeof(Collision) }),
                 prefix: new HarmonyMethod(typeof(WyvernMotion), nameof(WyvernMotion.AllowContactEffects)));
@@ -59,6 +60,12 @@ namespace Wyvern
             harmony.Patch(AccessTools.DeclaredMethod(typeof(LoadoutSelector), "GetLiveryOptions"),
                 prefix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(PrepareLiveryOptions)),
                 postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(FilterLiveryOptions)));
+            var loadDefaults = AccessTools.DeclaredMethod(typeof(LoadoutSelector), "LoadDefaults");
+            if (loadDefaults != null)
+            {
+                harmony.Patch(loadDefaults,
+                    prefix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(MigrateSavedLoadout)));
+            }
             harmony.Patch(AccessTools.DeclaredMethod(typeof(Gun), "SpawnBullet"),
                 postfix: new HarmonyMethod(typeof(WyvernRailgunEffects), nameof(WyvernRailgunEffects.OnShot)));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(WeaponStation), "Fire"),
@@ -71,6 +78,15 @@ namespace Wyvern
             {
                 harmony.Patch(boresightUpdate,
                     postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnBoresightUpdated)));
+            }
+            var physicalBoresightUpdate = AccessTools.DeclaredMethod(
+                typeof(NuclearOption.PhysicalHUD.PhysicalHUDBoresightState), "UpdateWeaponDisplay",
+                new[] { typeof(Aircraft), typeof(List<Unit>) });
+            if (physicalBoresightUpdate != null)
+            {
+                harmony.Patch(physicalBoresightUpdate,
+                    prefix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnPhysicalBoresightPrefix)),
+                    postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnPhysicalBoresightUpdated)));
             }
             var openCanopies = AccessTools.DeclaredMethod(typeof(Aircraft), "OpenCanopies");
             if (openCanopies != null)
@@ -170,11 +186,96 @@ namespace Wyvern
             AccessTools.FieldRefAccess<Gun, Transform[]>("muzzles");
         private static readonly Action<HUDBoresightState> UpdateBoresightDisplayState = CreateBoresightDisplayUpdater();
         private static HUDBoresightState overriddenBoresightState;
+        private static readonly AccessTools.FieldRef<NuclearOption.PhysicalHUD.PhysicalHUDBoresightState, TextMeshPro> PhysicalBoresightHint =
+            AccessTools.FieldRefAccess<NuclearOption.PhysicalHUD.PhysicalHUDBoresightState, TextMeshPro>("fireHintText");
+        private static readonly AccessTools.FieldRef<NuclearOption.PhysicalHUD.PhysicalHUDBoresightState, WeaponStation> PhysicalBoresightStation =
+            AccessTools.FieldRefAccess<NuclearOption.PhysicalHUD.PhysicalHUDBoresightState, WeaponStation>("weaponStation");
+        private static readonly AccessTools.FieldRef<NuclearOption.PhysicalHUD.PhysicalHUDBoresightState, Vector3> PhysicalBoresightGunDir =
+            AccessTools.FieldRefAccess<NuclearOption.PhysicalHUD.PhysicalHUDBoresightState, Vector3>("gunDirectionRelative");
+        private static readonly Action<NuclearOption.PhysicalHUD.PhysicalHUDBoresightState> UpdatePhysicalBoresightDisplayState =
+            CreatePhysicalBoresightDisplayUpdater();
+        private static NuclearOption.PhysicalHUD.PhysicalHUDBoresightState overriddenPhysicalBoresightState;
 
         private static Action<HUDBoresightState> CreateBoresightDisplayUpdater()
         {
             var method = AccessTools.DeclaredMethod(typeof(HUDBoresightState), "UpdateDisplayState");
             return method == null ? null : AccessTools.MethodDelegate<Action<HUDBoresightState>>(method);
+        }
+
+        private static Action<NuclearOption.PhysicalHUD.PhysicalHUDBoresightState> CreatePhysicalBoresightDisplayUpdater()
+        {
+            var method = AccessTools.DeclaredMethod(typeof(NuclearOption.PhysicalHUD.PhysicalHUDBoresightState), "UpdateDisplayState");
+            return method == null ? null : AccessTools.MethodDelegate<Action<NuclearOption.PhysicalHUD.PhysicalHUDBoresightState>>(method);
+        }
+
+        private static Vector3 GetRailgunBoresightDirection(Aircraft aircraft, WeaponStation station, WyvernMotion motion)
+        {
+            if (motion != null && motion.IsRailgunDeployed &&
+                station.Weapons != null && station.Weapons.Count > 0 && station.Weapons[0] is Gun railGun)
+            {
+                var muzzles = GunMuzzles(railGun);
+                if (muzzles != null && muzzles.Length > 0 && muzzles[0] != null)
+                    return aircraft.transform.InverseTransformDirection(muzzles[0].forward).normalized;
+            }
+            return Vector3.forward;
+        }
+
+        private static void OnPhysicalBoresightPrefix(NuclearOption.PhysicalHUD.PhysicalHUDBoresightState __instance, Aircraft __0, List<Unit> __1)
+        {
+            if (__instance == null || __0 == null || __0.definition?.jsonKey != Bindings.AircraftId)
+                return;
+            var station = PhysicalBoresightStation(__instance);
+            if (station == null || station.WeaponInfo == null || station.WeaponInfo.shortName != Bindings.RailgunShortName)
+                return;
+            PhysicalBoresightGunDir(__instance) = GetRailgunBoresightDirection(__0, station, __0.GetComponent<WyvernMotion>());
+        }
+
+        private static void OnPhysicalBoresightUpdated(NuclearOption.PhysicalHUD.PhysicalHUDBoresightState __instance, Aircraft __0, List<Unit> __1)
+        {
+            if (__instance == null || __0 == null || __0.definition?.jsonKey != Bindings.AircraftId)
+                return;
+            var station = PhysicalBoresightStation(__instance);
+            if (station == null || station.WeaponInfo == null || station.WeaponInfo.shortName != Bindings.RailgunShortName)
+                return;
+
+            var hint = PhysicalBoresightHint(__instance);
+            if (__0.gearDeployed)
+            {
+                if (overriddenPhysicalBoresightState == __instance)
+                {
+                    overriddenPhysicalBoresightState = null;
+                    if (hint != null)
+                        hint.text = string.Empty;
+                }
+                return;
+            }
+            if (station.Ammo <= 0)
+            {
+                if (overriddenPhysicalBoresightState == __instance)
+                {
+                    overriddenPhysicalBoresightState = null;
+                    UpdatePhysicalBoresightDisplayState?.Invoke(__instance);
+                }
+                return;
+            }
+
+            var motion = __0.GetComponent<WyvernMotion>();
+            var deployed = motion == null || motion.IsRailgunDeployed;
+            var cooldown = Mathf.Max(0f, station.WeaponInfo.fireInterval - (Time.timeSinceLevelLoad - station.LastFiredTime));
+            var recharging = !station.Ready() && cooldown > 0.05f;
+            if (!deployed || recharging)
+            {
+                if (hint != null)
+                    hint.text = !deployed ? "DEPLOYING" : "CHARGE " + cooldown.ToString("F1") + "s";
+                overriddenPhysicalBoresightState = __instance;
+                return;
+            }
+
+            if (overriddenPhysicalBoresightState == __instance)
+            {
+                overriddenPhysicalBoresightState = null;
+                UpdatePhysicalBoresightDisplayState?.Invoke(__instance);
+            }
         }
 
         private static bool WaitForWeaponDeployment(WeaponStation __instance, Unit __0, Unit __1) =>
@@ -381,6 +482,82 @@ namespace Wyvern
             }
         }
 
+        private static readonly System.Reflection.FieldInfo LoadoutSelectorAircraftField =
+            AccessTools.Field(typeof(LoadoutSelector), "aircraft");
+
+        private static void MigrateSavedLoadout(LoadoutSelector __instance)
+        {
+            if (__instance == null || LoadoutSelectorAircraftField == null)
+                return;
+            var owner = LoadoutSelectorAircraftField.GetValue(__instance) as Aircraft;
+            if (owner == null || owner.definition == null || owner.definition.jsonKey != Bindings.AircraftId ||
+                owner.weaponManager?.hardpointSets == null)
+                return;
+            if (GameManager.aircraftCustomization == null ||
+                !GameManager.aircraftCustomization.TryGetValue(owner.definition, out var saved) ||
+                saved?.loadout?.mounts == null)
+                return;
+            var setCount = owner.weaponManager.hardpointSets.Length;
+            if (saved.loadout.mounts.Count == setCount)
+                return;
+            var expanded = MigrateSavedWyvernMounts(saved.loadout.mounts, setCount);
+            if (expanded.Count == setCount)
+            {
+                saved.loadout = new Loadout(expanded);
+                FlightLog.LogInfo($"Migrated saved X-02S loadout to {setCount} hardpoint sets.");
+            }
+        }
+
+        private static List<Loadout.Mount> RemapStockIfritMounts(IList<Loadout.Mount> source, int targetSetCount)
+        {
+            var mounts = new List<Loadout.Mount>(source);
+            if (mounts.Count == 7 && targetSetCount == 7)
+            {
+                mounts = new List<Loadout.Mount>
+                {
+                    mounts[0], mounts[1],
+                    mounts[3], mounts[3],
+                    mounts[4], mounts[5],
+                    mounts[6],
+                };
+            }
+            else if (mounts.Count == 7 && targetSetCount == 6)
+            {
+                mounts.RemoveAt(2);
+            }
+            return mounts;
+        }
+
+        private static Loadout.Mount NonEmpty(Loadout.Mount first, Loadout.Mount second) =>
+            first.WeaponMount != null ? first : second;
+
+        private static List<Loadout.Mount> MigrateSavedWyvernMounts(IList<Loadout.Mount> source, int targetSetCount)
+        {
+            var mounts = new List<Loadout.Mount>(source);
+            if (mounts.Count == 6 && targetSetCount == 7)
+            {
+                mounts = new List<Loadout.Mount>
+                {
+                    mounts[0], mounts[1],
+                    mounts[2], mounts[2],
+                    mounts[3], mounts[4],
+                    mounts[5],
+                };
+            }
+            else if (mounts.Count == 9 && targetSetCount == 7)
+            {
+                mounts = new List<Loadout.Mount>
+                {
+                    mounts[0], mounts[1],
+                    mounts[2], mounts[3],
+                    NonEmpty(mounts[4], mounts[5]),
+                    NonEmpty(mounts[6], mounts[7]),
+                    mounts[8],
+                };
+            }
+            return mounts;
+        }
+
         private static void RemapLoadouts(AircraftParameters tuned, WeaponManager weaponManager)
         {
             if (weaponManager?.hardpointSets == null)
@@ -420,8 +597,7 @@ namespace Wyvern
             Loadout Adapt(Loadout source)
             {
                 if (source == null) return null;
-                var mounts = new List<Loadout.Mount>(source.mounts);
-                if (mounts.Count == sets.Length + 1 && mounts.Count == 7) mounts.RemoveAt(2);
+                var mounts = RemapStockIfritMounts(source.mounts, sets.Length);
                 if (mainBayIndex >= 0 && mainBayIndex < mounts.Count)
                 {
                     var current = mounts[mainBayIndex].WeaponMount;
@@ -564,7 +740,6 @@ namespace Wyvern
         private Transform sideBayHardpointL;
         private Transform sideBayHardpointR;
         private GameObject[] railgunWeaponObjects;
-        private Renderer railgunArmRenderer;
         private Renderer railgunRootRenderer;
         private GameObject railgunBayRearCover;
         private GameObject mainBayRackBar;
@@ -573,6 +748,9 @@ namespace Wyvern
         private Transform flareDoorHingeL;
         private Transform flareDoorHingeR;
         private Transform tailHookAnchor;
+        private Transform hookDoorTransform;
+        private Transform hookArmTransform;
+        private Vector3 hookTipLocal = new Vector3(0f, 0f, -0.85f);
         private TailHook tailHook;
         private float nextHookSearch;
         private float lastHookAmount = -1f;
@@ -585,6 +763,7 @@ namespace Wyvern
         private float gunHatchAmount;
         private float railgunAmount;
         internal bool IsRailgunDeployed => railgunAmount >= 0.999f;
+        internal float RailgunDeployProgress => Mathf.Clamp01(railgunAmount);
         private WingAeroEntry[] wingLiftEntries;
         private WingAeroEntry[] wingDragEntries;
         private UnitPart wingtipPartL;
@@ -655,6 +834,31 @@ namespace Wyvern
             }
 
             var model = visual.GetComponentsInChildren<Transform>(true);
+            hookDoorTransform = Array.Find(model, t => t.name == "LandingHookDoor_83");
+            hookArmTransform = Array.Find(model, t => t.name == "landingHook_81");
+            if (hookArmTransform != null)
+            {
+                var foundTip = false;
+                var bestZ = float.PositiveInfinity;
+                foreach (var mf in hookArmTransform.GetComponentsInChildren<MeshFilter>(true))
+                {
+                    if (mf.sharedMesh == null)
+                        continue;
+                    var verts = mf.sharedMesh.vertices;
+                    for (var vi = 0; vi < verts.Length; vi++)
+                    {
+                        var localPt = hookArmTransform.InverseTransformPoint(mf.transform.TransformPoint(verts[vi]));
+                        if (localPt.z < bestZ)
+                        {
+                            bestZ = localPt.z;
+                            hookTipLocal = localPt;
+                            foundTip = true;
+                        }
+                    }
+                }
+                if (!foundTip)
+                    hookTipLocal = new Vector3(0f, 0f, -0.85f);
+            }
             leftPivot = Array.Find(model, t => t.name == "PortWingtip_41");
             rightPivot = Array.Find(model, t => t.name == "StarWingtip_74");
             surfaces = Bindings.Surfaces.Select(binding => new Surface(Find(allNodes, binding.FlightHinge),
@@ -723,7 +927,6 @@ namespace Wyvern
             railgunWeaponObjects = Bindings.RailgunWeaponNodes
                 .Select(name => Array.Find(model, node => node.name == name)?.gameObject)
                 .Where(go => go != null).ToArray();
-            railgunArmRenderer = Array.Find(model, node => node.name == "RailgunArm1_10")?.GetComponent<Renderer>();
             railgunRootRenderer = Array.Find(model, node => node.name == "Railgun_9")?.GetComponent<Renderer>();
             railgunBayRearCover = Array.Find(model, node => node.name == Bindings.RailgunBayRearCover)?.gameObject;
             mainBayRackBar = Array.Find(allNodes, node => node.name == Bindings.MainBayRackBar)?.gameObject;
@@ -965,7 +1168,7 @@ namespace Wyvern
             if (IsPreviewAircraft())
             {
                 var hasHook = tailHook != null || (aircraft.weaponManager != null && aircraft.weaponManager.HasTailHook());
-                previewHookAmount = Mathf.MoveTowards(previewHookAmount, hasHook ? 1f : 0f,
+                previewHookAmount = Mathf.MoveTowards(previewHookAmount, hasHook ? 0.78f : 0f,
                     Time.deltaTime / hookTrack.length);
                 amount = previewHookAmount;
             }
@@ -973,7 +1176,57 @@ namespace Wyvern
             {
                 amount = tailHook == null ? 0f : Mathf.Clamp01(HookDeployedAmount(tailHook));
             }
-            SampleWeaponTrack(hookTrack, ref lastHookAmount, amount);
+            var probed = false;
+            if (amount > 0.001f && hookDoorTransform != null && hookArmTransform != null)
+            {
+                hookTrack.SampleAnimation(visual, amount * hookTrack.length);
+                probed = true;
+                var pivotWorld = hookDoorTransform.position;
+                var tipWorld = hookArmTransform.TransformPoint(hookTipLocal);
+                var rayMask = ~((1 << 14) | (1 << 2));
+                var hits = Physics.RaycastAll(new Vector3(tipWorld.x, pivotWorld.y + 0.4f, tipWorld.z),
+                    Vector3.down, 4.5f, rayMask, QueryTriggerInteraction.Ignore);
+                var hasSurface = false;
+                var surfaceY = float.NegativeInfinity;
+                for (var i = 0; i < hits.Length; i++)
+                {
+                    var col = hits[i].collider;
+                    if (col == null || col.transform.IsChildOf(aircraft.transform))
+                        continue;
+                    if (hits[i].point.y <= pivotWorld.y + 0.1f && hits[i].point.y > surfaceY)
+                    {
+                        surfaceY = hits[i].point.y;
+                        hasSurface = true;
+                    }
+                }
+                if (hasSurface && tipWorld.y < surfaceY + 0.04f)
+                {
+                    var lo = 0f;
+                    var hi = amount;
+                    for (var iter = 0; iter < 7; iter++)
+                    {
+                        var mid = 0.5f * (lo + hi);
+                        hookTrack.SampleAnimation(visual, mid * hookTrack.length);
+                        if (hookArmTransform.TransformPoint(hookTipLocal).y >= surfaceY + 0.04f)
+                            lo = mid;
+                        else
+                            hi = mid;
+                    }
+                    amount = lo;
+                }
+            }
+            if (probed)
+            {
+                var clamped = Mathf.Clamp01(amount);
+                if (clamped <= 0.001f) clamped = 0f;
+                else if (clamped >= 0.999f) clamped = 1f;
+                lastHookAmount = clamped;
+                hookTrack.SampleAnimation(visual, clamped * hookTrack.length);
+            }
+            else
+            {
+                SampleWeaponTrack(hookTrack, ref lastHookAmount, amount);
+            }
         }
 
         private TailHook FindTailHookFallback()
@@ -1226,8 +1479,6 @@ namespace Wyvern
                             go.SetActive(railgunEquipped);
                     }
                 }
-                if (railgunArmRenderer != null && railgunArmRenderer.enabled != railgunEquipped)
-                    railgunArmRenderer.enabled = railgunEquipped;
                 if (railgunRootRenderer != null && railgunRootRenderer.enabled != railgunEquipped)
                     railgunRootRenderer.enabled = railgunEquipped;
                 if (railgunBayRearCover != null && railgunBayRearCover.activeSelf == railgunEquipped)

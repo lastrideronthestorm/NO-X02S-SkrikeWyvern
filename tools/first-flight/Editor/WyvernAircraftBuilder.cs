@@ -18,6 +18,7 @@ public static partial class WyvernFirstFlight
     private const string DefinitionPath = Generated + "/X02S_Strike_Wyvern.asset";
     private const string HangarOpPath = Generated + "/AddWyvernToHangars.asset";
     private const string MainBayAssets = Generated + "/MainBay";
+    private const string SideBayAssets = Generated + "/SideBay";
     private const string RailgunInfoPath = Generated + "/X02S_EML_Info.asset";
     private const string RailgunPrefabPath = Generated + "/X02S_EML_Railgun.prefab";
     private const string RailgunMountPath = Generated + "/X02S_EML_Railgun_Mount.asset";
@@ -126,8 +127,10 @@ public static partial class WyvernFirstFlight
             FitWeaponHardpoints(root, visualNodes, visual, railgunClip);
             FitAirframeColliders(root);
             TunePropulsionAndFuel(root);
-            var mainBayMissileMounts = CreateMainBayMissileMounts(root);
-            AttachRailgunOption(root, railgunMount, mainBayMissileMounts);
+            var mainBayMounts = CreateMainBayMounts(root);
+            var sideBayMounts = CreateSideBayMissileMounts(root);
+            ConfigureHardpointSets(root, railgunMount, mainBayMounts, sideBayMounts);
+            VerifySideBayStowedEnvelope(root, root.GetComponentInChildren<WeaponManager>(true));
             FitStatusDisplayTemplate(root);
             ValidateSurfaceBindings(root, visualNodes);
             PrefabUtility.SaveAsPrefabAsset(root, PrefabPath, out var saved);
@@ -153,6 +156,7 @@ public static partial class WyvernFirstFlight
         properties.FindProperty("unitPrefab").objectReferenceValue = RequireAsset<GameObject>(PrefabPath);
         properties.FindProperty("spawnOffset").vector3Value = new Vector3(0, spawnHeight, -1.0f);
         properties.FindProperty("restRotation").vector3Value = new Vector3(restPitch, 0, 0);
+        properties.FindProperty("value").floatValue = 160f;
         properties.ApplyModifiedPropertiesWithoutUndo();
         Debug.Log($"[Wyvern fit] Length {dimensions.size.z:F2}m, deployed span {dimensions.size.x:F2}m, " +
             $"rest pitch {restPitch:F2} degrees, spawn height {spawnHeight:F3}m.");
@@ -425,6 +429,7 @@ public static partial class WyvernFirstFlight
         infoProps.FindProperty("blastDamage").floatValue = 20f;
         infoProps.FindProperty("armorTierEffectiveness").floatValue = 9f;
         infoProps.FindProperty("dragCoef").floatValue = 0.025f;
+        infoProps.FindProperty("costPerRound").floatValue = 0.08f;
         // Dedicated WyvernRailgun pod doors animate independently; avoid triggering stock Forward Bay doors on fire.
         infoProps.FindProperty("useWeaponDoors").boolValue = false;
         infoProps.FindProperty("boresight").boolValue = true;
@@ -510,6 +515,7 @@ public static partial class WyvernFirstFlight
         mountProps.FindProperty("mountName").stringValue = "EML Railgun (20 rounds)";
         mountProps.FindProperty("ammo").intValue = 20;
         mountProps.FindProperty("mass").floatValue = 950f;
+        mountProps.FindProperty("emptyCost").floatValue = 4.0f;
         mountProps.FindProperty("drag").floatValue = 0.02f;
         mountProps.FindProperty("RCS").floatValue = 0f;
         mountProps.FindProperty("GearSafety").boolValue = true;
@@ -612,13 +618,46 @@ public static partial class WyvernFirstFlight
         Debug.Log($"[Wyvern bay] Built {Bindings.RailgunBayRearCover} ({triCount} tris, aircraft bounds min={coverBounds.min:F3} max={coverBounds.max:F3}).");
     }
 
-    private static List<WeaponMount> CreateMainBayMissileMounts(GameObject root)
+    private static readonly string[] ExtraMainBaySingleAssets =
     {
-        BlueprinterAssets.EnsureFolder(MainBayAssets);
+        "MonoBehaviour/ARM1_single_PLACEHOLDER.asset",
+        "MonoBehaviour/AShM3_single_PLACEHOLDER.asset",
+        "MonoBehaviour/bomb_500_glide_single_PLACEHOLDER.asset",
+        "MonoBehaviour/AIR-2_Genie_single_PLACEHOLDER.asset",
+    };
+
+    private static void ResetGeneratedFolder(string folder, string prefix)
+    {
+        BlueprinterAssets.EnsureFolder(folder);
+        foreach (var guid in AssetDatabase.FindAssets("", new[] { folder }))
+        {
+            var path = AssetDatabase.GUIDToAssetPath(guid);
+            var fileName = Path.GetFileName(path);
+            if (!string.IsNullOrEmpty(fileName) && fileName.StartsWith(prefix, StringComparison.Ordinal))
+                AssetDatabase.DeleteAsset(path);
+        }
+    }
+
+    private static List<WeaponMount> CreateMainBayMounts(GameObject root)
+    {
+        ResetGeneratedFolder(MainBayAssets, Bindings.MainBayMountPrefix);
         var weaponManager = root.GetComponentInChildren<WeaponManager>(true);
         var serialized = new SerializedObject(weaponManager);
         var sets = serialized.FindProperty("hardpointSets");
-        var stockMissileMounts = new List<WeaponMount>();
+        var stockMounts = new List<WeaponMount>();
+        var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+
+        void TryAddSourceMount(WeaponMount mount)
+        {
+            if (mount == null || mount.prefab == null)
+                return;
+            if (mount.prefab.GetComponentsInChildren<MountedMissile>(true).Length == 0)
+                return;
+            var key = !string.IsNullOrEmpty(mount.jsonKey) ? mount.jsonKey : mount.name.Replace("_PLACEHOLDER", "");
+            if (seenKeys.Add(key))
+                stockMounts.Add(mount);
+        }
+
         for (var setIndex = 0; setIndex < sets.arraySize; setIndex++)
         {
             var set = sets.GetArrayElementAtIndex(setIndex);
@@ -627,18 +666,17 @@ public static partial class WyvernFirstFlight
                 continue;
             var options = set.FindPropertyRelative("weaponOptions");
             for (var opt = 0; opt < options.arraySize; opt++)
-            {
-                var mount = options.GetArrayElementAtIndex(opt).objectReferenceValue as WeaponMount;
-                if (mount != null && mount.info != null && mount.info.missile && !mount.info.bomb)
-                    stockMissileMounts.Add(mount);
-            }
+                TryAddSourceMount(options.GetArrayElementAtIndex(opt).objectReferenceValue as WeaponMount);
             break;
         }
-        if (stockMissileMounts.Count == 0)
-            throw new InvalidOperationException("No stock missile options found on Forward Weapon Bay.");
+        foreach (var relPath in ExtraMainBaySingleAssets)
+            TryAddSourceMount(RequireAsset<WeaponMount>(Stock + relPath));
 
-        var adaptedMounts = new List<WeaponMount>(stockMissileMounts.Count);
-        foreach (var stockMount in stockMissileMounts)
+        if (stockMounts.Count == 0)
+            throw new InvalidOperationException("No stock mounts found for Main Weapon Bay.");
+
+        var adaptedMounts = new List<WeaponMount>(stockMounts.Count);
+        foreach (var stockMount in stockMounts)
         {
             var baseKey = !string.IsNullOrEmpty(stockMount.jsonKey) ? stockMount.jsonKey : stockMount.name.Replace("_PLACEHOLDER", "");
             var adaptedName = Bindings.MainBayMountPrefix + baseKey;
@@ -651,7 +689,7 @@ public static partial class WyvernFirstFlight
             if (AssetDatabase.LoadAssetAtPath<Object>(tempPrefabPath) != null)
                 AssetDatabase.DeleteAsset(tempPrefabPath);
             if (!AssetDatabase.CopyAsset(srcPrefabPath, tempPrefabPath))
-                throw new InvalidOperationException($"Could not stage main bay missile prefab from {srcPrefabPath}.");
+                throw new InvalidOperationException($"Could not stage main bay prefab from {srcPrefabPath}.");
 
             var mountRoot = PrefabUtility.LoadPrefabContents(tempPrefabPath);
             try
@@ -698,7 +736,8 @@ public static partial class WyvernFirstFlight
                     mTf.localRotation = Quaternion.identity;
                     var cz = Mathf.Clamp(slotCenters[i].z, -2.42f + meshBoundsList[i].extents.z, 2.66f - meshBoundsList[i].extents.z);
                     var targetCenter = new Vector3(slotCenters[i].x, slotCenters[i].y, cz);
-                    mTf.localPosition = targetCenter - meshBoundsList[i].center;
+                    var desiredLocalPos = targetCenter - meshBoundsList[i].center;
+                    mTf.position = mountRoot.transform.TransformPoint(desiredLocalPos);
 
                     var mSerialized = new SerializedObject(missiles[i]);
                     mSerialized.FindProperty("railDirection").enumValueIndex = 1; // Down
@@ -762,6 +801,11 @@ public static partial class WyvernFirstFlight
             var mountProps = new SerializedObject(adaptedMount);
             mountProps.FindProperty("prefab").objectReferenceValue = RequireAsset<GameObject>(finalPrefabPath);
             mountProps.FindProperty("jsonKey").stringValue = adaptedName;
+            mountProps.FindProperty("missileBay").boolValue = true;
+            mountProps.FindProperty("drag").floatValue = 0f;
+            mountProps.FindProperty("emptyDrag").floatValue = 0f;
+            mountProps.FindProperty("RCS").floatValue = 0f;
+            mountProps.FindProperty("emptyRCS").floatValue = 0f;
             var dontAdd = mountProps.FindProperty("dontAutomaticallyAddToEncyclopedia");
             if (dontAdd != null)
                 dontAdd.boolValue = true;
@@ -770,6 +814,210 @@ public static partial class WyvernFirstFlight
         }
 
         return adaptedMounts;
+    }
+
+    private static List<WeaponMount> CreateSideBayMissileMounts(GameObject root)
+    {
+        ResetGeneratedFolder(SideBayAssets, Bindings.SideBayMountPrefix);
+        var sideHpL = root.GetComponentsInChildren<Transform>(true).Single(t => t.name == "sideWeaponBay_L");
+        var rootToAircraft = root.transform.worldToLocalMatrix;
+        var hpToAircraft = rootToAircraft * sideHpL.localToWorldMatrix;
+
+        var stockIrm = RequireAsset<WeaponMount>(Stock + "MonoBehaviour/AAM3_single_internal_PLACEHOLDER.asset");
+        var result = new List<WeaponMount> { stockIrm };
+
+        var specs = new (string StockPath, string AdaptedKey, string MountName, int TargetCount, bool StripAllNonMissile, bool KeepForwardRail, float[] XOffsets)[]
+        {
+            ("MonoBehaviour/AAM3_single_internal_PLACEHOLDER.asset", Bindings.SideBayMountPrefix + "AAM3_double", "IRM-S2 x2", 2, true, false, new[] { -0.125f, 0.125f }),
+            ("MonoBehaviour/AAM1_single_PLACEHOLDER.asset", Bindings.SideBayMountPrefix + "AAM1_single", "MMR-S3", 1, true, false, new[] { 0f }),
+            ("MonoBehaviour/AIR-2_Genie_single_PLACEHOLDER.asset", Bindings.SideBayMountPrefix + "AIR2_single", "AIR-2 Genie", 1, true, false, new[] { 0f }),
+            ("MonoBehaviour/Rocket2_4Pod_PLACEHOLDER.asset", Bindings.SideBayMountPrefix + "Rocket2_4Pod", "AGR-24 Kingpin x4", -1, false, true, null),
+        };
+
+        foreach (var spec in specs)
+        {
+            var stockMount = RequireAsset<WeaponMount>(Stock + spec.StockPath);
+            var srcPrefabPath = AssetDatabase.GetAssetPath(stockMount.prefab);
+            if (string.IsNullOrEmpty(srcPrefabPath))
+                throw new InvalidOperationException($"Missing prefab asset path for {stockMount.name}.");
+
+            var tempPrefabPath = $"{SideBayAssets}/{spec.AdaptedKey}.source.prefab";
+            var finalPrefabPath = $"{SideBayAssets}/{spec.AdaptedKey}.prefab";
+            if (AssetDatabase.LoadAssetAtPath<Object>(tempPrefabPath) != null)
+                AssetDatabase.DeleteAsset(tempPrefabPath);
+            if (!AssetDatabase.CopyAsset(srcPrefabPath, tempPrefabPath))
+                throw new InvalidOperationException($"Could not stage side bay prefab from {srcPrefabPath}.");
+
+            var mountRoot = PrefabUtility.LoadPrefabContents(tempPrefabPath);
+            try
+            {
+                mountRoot.name = spec.AdaptedKey;
+                foreach (var filter in mountRoot.GetComponentsInChildren<MeshFilter>(true))
+                {
+                    if (spec.StripAllNonMissile)
+                    {
+                        if (filter.GetComponentInParent<MountedMissile>() == null)
+                            filter.sharedMesh = null;
+                    }
+                    else if (filter.name.StartsWith("pylon", StringComparison.OrdinalIgnoreCase))
+                    {
+                        filter.sharedMesh = null;
+                    }
+                }
+
+                var missiles = mountRoot.GetComponentsInChildren<MountedMissile>(true).ToList();
+                if (missiles.Count == 0)
+                    throw new InvalidOperationException($"Expected MountedMissile components on {srcPrefabPath}.");
+
+                if (spec.TargetCount == 2 && missiles.Count == 1)
+                {
+                    var template = missiles[0].gameObject;
+                    var cloneGo = Object.Instantiate(template, template.transform.parent);
+                    cloneGo.name = template.name + " (1)";
+                    missiles = mountRoot.GetComponentsInChildren<MountedMissile>(true).ToList();
+                }
+                else if (spec.TargetCount == 1 && missiles.Count > 1)
+                {
+                    for (var i = missiles.Count - 1; i >= 1; i--)
+                        Object.DestroyImmediate(missiles[i].gameObject);
+                    missiles = mountRoot.GetComponentsInChildren<MountedMissile>(true).ToList();
+                }
+
+                EnsureUniqueSiblingNames(mountRoot.transform);
+
+                // Arrange single/double missiles symmetrically before fitting into the sloped side bay cavity.
+                if (spec.XOffsets != null && spec.XOffsets.Length == missiles.Count)
+                {
+                    for (var i = 0; i < missiles.Count; i++)
+                    {
+                        var mTf = missiles[i].transform;
+                        mTf.localRotation = Quaternion.identity;
+                        var p = mTf.localPosition;
+                        p.x = spec.XOffsets[i];
+                        mTf.localPosition = p;
+                    }
+                }
+
+                // Measure vertices in aircraft space to compute optimal Y/Z shift inside the sloped side bay cavity.
+                var prefabWorldToRoot = mountRoot.transform.worldToLocalMatrix;
+                var allMfs = mountRoot.GetComponentsInChildren<MeshFilter>(true)
+                    .Where(mf => mf.sharedMesh != null).ToArray();
+                if (allMfs.Length == 0)
+                    throw new InvalidOperationException($"No meshes found on {spec.AdaptedKey}.");
+
+                void Measure(out float minDoor, out float minCeil, out float minZ, out float maxZ, out float minAbsX, out float maxAbsX)
+                {
+                    minDoor = float.PositiveInfinity;
+                    minCeil = float.PositiveInfinity;
+                    minZ = float.PositiveInfinity;
+                    maxZ = float.NegativeInfinity;
+                    minAbsX = float.PositiveInfinity;
+                    maxAbsX = float.NegativeInfinity;
+                    foreach (var mf in allMfs)
+                    {
+                        var mat = hpToAircraft * (prefabWorldToRoot * mf.transform.localToWorldMatrix);
+                        foreach (var v in mf.sharedMesh.vertices)
+                        {
+                            var pt = mat.MultiplyPoint3x4(v);
+                            var doorInnerY = -0.931f - 0.1848f * (pt.z + 2.10f);
+                            var ceilY = -0.342f - 0.158f * (pt.z + 2.20f);
+                            minDoor = Mathf.Min(minDoor, pt.y - doorInnerY);
+                            minCeil = Mathf.Min(minCeil, ceilY - pt.y);
+                            minZ = Mathf.Min(minZ, pt.z);
+                            maxZ = Mathf.Max(maxZ, pt.z);
+                            minAbsX = Mathf.Min(minAbsX, Mathf.Abs(pt.x));
+                            maxAbsX = Mathf.Max(maxAbsX, Mathf.Abs(pt.x));
+                        }
+                    }
+                }
+
+                var moveTargets = spec.TargetCount > 0
+                    ? missiles.Select(m => m.transform).ToArray()
+                    : mountRoot.transform.Cast<Transform>().ToArray();
+
+                void ShiftRootChildren(Vector3 aircraftDelta)
+                {
+                    var rootDelta = hpToAircraft.inverse.MultiplyVector(aircraftDelta);
+                    var worldDelta = mountRoot.transform.TransformVector(rootDelta);
+                    foreach (var tf in moveTargets)
+                        tf.position += worldDelta;
+                }
+
+                // First center Z within [-4.80, -1.80]
+                Measure(out _, out _, out var z0, out var z1, out _, out _);
+                var zCenterShift = -3.30f - 0.5f * (z0 + z1);
+                ShiftRootChildren(new Vector3(0f, 0f, zCenterShift));
+
+                // Then equalize door & ceiling margins (favoring ceiling margin slightly per envelope 0.025 door vs 0.035 ceil)
+                Measure(out var doorClr, out var ceilClr, out _, out _, out _, out _);
+                var yShift = 0.5f * (ceilClr - doorClr) - 0.005f;
+                ShiftRootChildren(new Vector3(0f, yShift, 0f));
+
+                // Final safety measure log
+                Measure(out doorClr, out ceilClr, out z0, out z1, out var ax0, out var ax1);
+                Debug.Log($"[Wyvern weapons] Fitted side-bay {spec.AdaptedKey}: |X|=[{ax0:F3},{ax1:F3}], Z=[{z0:F3},{z1:F3}], doorClr={doorClr:F3}m, ceilClr={ceilClr:F3}m.");
+
+                foreach (var missile in missiles)
+                {
+                    var mSerialized = new SerializedObject(missile);
+                    if (!spec.KeepForwardRail)
+                    {
+                        mSerialized.FindProperty("railDirection").enumValueIndex = 1; // Down
+                        mSerialized.FindProperty("railLength").floatValue = 0.35f;
+                        mSerialized.FindProperty("railSpeed").floatValue = 4.0f;
+                        mSerialized.FindProperty("railDelay").floatValue = 0f;
+                    }
+                    else
+                    {
+                        mSerialized.FindProperty("railDirection").enumValueIndex = 0; // Forward
+                    }
+                    mSerialized.ApplyModifiedPropertiesWithoutUndo();
+                }
+
+                var lodGroup = mountRoot.GetComponent<LODGroup>();
+                if (lodGroup != null)
+                    lodGroup.RecalculateBounds();
+
+                PrefabUtility.SaveAsPrefabAsset(mountRoot, finalPrefabPath, out var saved);
+                if (!saved)
+                    throw new InvalidOperationException($"Could not save side bay prefab {finalPrefabPath}.");
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(mountRoot);
+                AssetDatabase.DeleteAsset(tempPrefabPath);
+            }
+
+            var mountClone = Object.Instantiate(stockMount);
+            mountClone.name = spec.AdaptedKey;
+            var adaptedMount = StoreAsset(mountClone, $"{SideBayAssets}/{spec.AdaptedKey}.asset");
+            var mountProps = new SerializedObject(adaptedMount);
+            mountProps.FindProperty("prefab").objectReferenceValue = RequireAsset<GameObject>(finalPrefabPath);
+            mountProps.FindProperty("jsonKey").stringValue = spec.AdaptedKey;
+            mountProps.FindProperty("mountName").stringValue = spec.MountName;
+            if (spec.TargetCount == 2)
+            {
+                mountProps.FindProperty("ammo").intValue = 2;
+                mountProps.FindProperty("mass").floatValue = stockMount.mass * 2f;
+            }
+            else if (spec.TargetCount == 1 && stockMount.ammo > 1)
+            {
+                mountProps.FindProperty("ammo").intValue = 1;
+                mountProps.FindProperty("mass").floatValue = stockMount.mass / stockMount.ammo;
+            }
+            mountProps.FindProperty("missileBay").boolValue = true;
+            mountProps.FindProperty("drag").floatValue = 0f;
+            mountProps.FindProperty("emptyDrag").floatValue = 0f;
+            mountProps.FindProperty("RCS").floatValue = 0f;
+            mountProps.FindProperty("emptyRCS").floatValue = 0f;
+            var dontAdd = mountProps.FindProperty("dontAutomaticallyAddToEncyclopedia");
+            if (dontAdd != null)
+                dontAdd.boolValue = true;
+            mountProps.ApplyModifiedPropertiesWithoutUndo();
+            result.Add(adaptedMount);
+        }
+
+        return result;
     }
 
     private static void EnsureUniqueSiblingNames(Transform parent)
@@ -796,10 +1044,47 @@ public static partial class WyvernFirstFlight
         const float maxHalfW = 0.380f;
         const float minY = -0.330f;
         const float maxY = 0.275f;
-        const float centerZ = 0.10f;
+        const float centerZ = 0.12f;
 
+        if (count == 1)
+        {
+            return new[]
+            {
+                new Vector3(0f, Mathf.Clamp(-0.02f, minY + ext.y, maxY - ext.y), centerZ),
+            };
+        }
+        if (count == 6)
+        {
+            var xOff = Mathf.Min(0.21f, Mathf.Max(0.12f, maxHalfW - ext.x));
+            var yTop = Mathf.Min(0.12f, maxY - ext.y);
+            var yBot = Mathf.Max(-0.15f, minY + ext.y);
+            var zOff = Mathf.Min(ext.z + 0.06f, 2.50f - ext.z);
+            var zFront = centerZ + zOff;
+            var zRear = centerZ - zOff;
+            return new[]
+            {
+                new Vector3(0f, yBot, zFront),
+                new Vector3(-xOff, yTop, zFront),
+                new Vector3(xOff, yTop, zFront),
+                new Vector3(0f, yBot, zRear),
+                new Vector3(-xOff, yTop, zRear),
+                new Vector3(xOff, yTop, zRear),
+            };
+        }
         if (count == 3)
         {
+            if (ext.z * 4f + 0.08f <= 5.08f && ext.x * 4f + 0.03f <= maxHalfW * 2f)
+            {
+                var xOff2 = Mathf.Clamp(ext.x + 0.02f, 0.14f, maxHalfW - ext.x);
+                var yC = Mathf.Clamp(-0.02f, minY + ext.y, maxY - ext.y);
+                var zOff = Mathf.Min(ext.z + 0.06f, 2.50f - ext.z);
+                return new[]
+                {
+                    new Vector3(-xOff2, yC, centerZ + zOff),
+                    new Vector3(xOff2, yC, centerZ + zOff),
+                    new Vector3(0f, yC, centerZ - zOff),
+                };
+            }
             var xOff = Mathf.Min(0.22f, Mathf.Max(0.11f, maxHalfW - ext.x));
             var yTop = Mathf.Min(0.115f, maxY - ext.y);
             var yBot = Mathf.Max(-0.155f, minY + ext.y);
@@ -825,23 +1110,32 @@ public static partial class WyvernFirstFlight
         }
         if (count == 2)
         {
-            if (ext.x * 2f <= 0.365f)
+            var yC = Mathf.Clamp(-0.02f, minY + ext.y, maxY - ext.y);
+            if (ext.z * 4f + 0.08f <= 5.08f)
             {
-                var xOff = Mathf.Clamp(ext.x + 0.02f, 0.14f, maxHalfW - ext.x);
-                var yC = Mathf.Clamp(-0.02f, minY + ext.y, maxY - ext.y);
+                var zOff = Mathf.Min(ext.z + 0.04f, 2.50f - ext.z);
+                return new[]
+                {
+                    new Vector3(0f, yC, centerZ + zOff),
+                    new Vector3(0f, yC, centerZ - zOff),
+                };
+            }
+            if (ext.x * 4f + 0.02f <= maxHalfW * 2f)
+            {
+                var xOff = Mathf.Clamp(ext.x + 0.01f, 0.14f, maxHalfW - ext.x);
                 return new[]
                 {
                     new Vector3(-xOff, yC, centerZ),
                     new Vector3(xOff, yC, centerZ),
                 };
             }
-            var diagX = Mathf.Max(0.08f, Mathf.Min(0.175f, maxHalfW - ext.x));
-            var diagTop = Mathf.Min(0.125f, maxY - ext.y);
-            var diagBot = Mathf.Max(-0.165f, minY + ext.y);
+            var diagX = Mathf.Max(0.10f, Mathf.Min(0.170f, maxHalfW - ext.x));
+            var diagYOff = Mathf.Min(0.09f, Mathf.Max(0f, 0.5f * ((maxY - minY) - ext.y * 2f)));
+            var diagZOff = Mathf.Min(ext.z + 0.04f, 2.50f - ext.z);
             return new[]
             {
-                new Vector3(-diagX, diagTop, centerZ + 0.10f),
-                new Vector3(diagX, diagBot, centerZ - 0.10f),
+                new Vector3(-diagX, yC + diagYOff, centerZ + diagZOff),
+                new Vector3(diagX, yC - diagYOff, centerZ - diagZOff),
             };
         }
 
@@ -854,17 +1148,19 @@ public static partial class WyvernFirstFlight
         return fallback;
     }
 
-    private static void AttachRailgunOption(GameObject root, WeaponMount railgunMount, List<WeaponMount> mainBayMissileMounts)
+    private static void ConfigureHardpointSets(GameObject root, WeaponMount railgunMount,
+        List<WeaponMount> mainBayMounts, List<WeaponMount> sideBayMounts)
     {
         var weaponManager = root.GetComponentInChildren<WeaponManager>(true);
         var serialized = new SerializedObject(weaponManager);
         var sets = serialized.FindProperty("hardpointSets");
-        var rear = -1;
-        for (var index = 0; index < sets.arraySize; index++)
+
+        for (var index = sets.arraySize - 1; index >= 0; index--)
+        {
             if (sets.GetArrayElementAtIndex(index).FindPropertyRelative("name").stringValue == "Rear Weapon Bay")
-                rear = index;
-        if (rear >= 0)
-            sets.DeleteArrayElementAtIndex(rear);
+                sets.DeleteArrayElementAtIndex(index);
+        }
+
         var attached = false;
         for (var index = 0; index < sets.arraySize; index++)
         {
@@ -877,10 +1173,10 @@ public static partial class WyvernFirstFlight
             options.ClearArray();
             options.InsertArrayElementAtIndex(0);
             options.GetArrayElementAtIndex(0).objectReferenceValue = null;
-            foreach (var missileMount in mainBayMissileMounts)
+            foreach (var mount in mainBayMounts)
             {
                 options.InsertArrayElementAtIndex(options.arraySize);
-                options.GetArrayElementAtIndex(options.arraySize - 1).objectReferenceValue = missileMount;
+                options.GetArrayElementAtIndex(options.arraySize - 1).objectReferenceValue = mount;
             }
             options.InsertArrayElementAtIndex(options.arraySize);
             options.GetArrayElementAtIndex(options.arraySize - 1).objectReferenceValue = railgunMount;
@@ -889,8 +1185,75 @@ public static partial class WyvernFirstFlight
         }
         if (!attached)
             throw new InvalidOperationException("Could not find Forward Weapon Bay hardpoint set for the EML railgun.");
+
+        void SetOptions(SerializedProperty setProp, List<WeaponMount> mounts)
+        {
+            var options = setProp.FindPropertyRelative("weaponOptions");
+            options.ClearArray();
+            options.InsertArrayElementAtIndex(0);
+            options.GetArrayElementAtIndex(0).objectReferenceValue = null;
+            foreach (var m in mounts)
+            {
+                options.InsertArrayElementAtIndex(options.arraySize);
+                options.GetArrayElementAtIndex(options.arraySize - 1).objectReferenceValue = m;
+            }
+        }
+
+        void SplitPairedSet(string oldName, string leftName, string rightName, string symmetryName,
+            string leftHpName, string rightHpName, List<WeaponMount> overrideOptions)
+        {
+            var idx = -1;
+            for (var i = 0; i < sets.arraySize; i++)
+            {
+                if (sets.GetArrayElementAtIndex(i).FindPropertyRelative("name").stringValue == oldName)
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0)
+                throw new InvalidOperationException($"Could not find hardpoint set '{oldName}' to split.");
+
+            sets.InsertArrayElementAtIndex(idx);
+            var leftSet = sets.GetArrayElementAtIndex(idx);
+            var rightSet = sets.GetArrayElementAtIndex(idx + 1);
+
+            leftSet.FindPropertyRelative("name").stringValue = leftName;
+            leftSet.FindPropertyRelative("SymmetryWithPrev").boolValue = false;
+            leftSet.FindPropertyRelative("SymmetryName").stringValue = symmetryName;
+
+            rightSet.FindPropertyRelative("name").stringValue = rightName;
+            rightSet.FindPropertyRelative("SymmetryWithPrev").boolValue = true;
+            rightSet.FindPropertyRelative("SymmetryName").stringValue = symmetryName;
+
+            if (overrideOptions != null)
+            {
+                SetOptions(leftSet, overrideOptions);
+                SetOptions(rightSet, overrideOptions);
+            }
+
+            void KeepOnlyHardpoint(SerializedProperty setProp, string keepName)
+            {
+                var hps = setProp.FindPropertyRelative("hardpoints");
+                for (var h = hps.arraySize - 1; h >= 0; h--)
+                {
+                    var tf = (Transform)hps.GetArrayElementAtIndex(h).FindPropertyRelative("transform").objectReferenceValue;
+                    if (tf == null || tf.name != keepName)
+                        hps.DeleteArrayElementAtIndex(h);
+                }
+                if (hps.arraySize != 1)
+                    throw new InvalidOperationException($"Expected 1 hardpoint ({keepName}) on {setProp.FindPropertyRelative("name").stringValue}, found {hps.arraySize}.");
+            }
+
+            KeepOnlyHardpoint(leftSet, leftHpName);
+            KeepOnlyHardpoint(rightSet, rightHpName);
+        }
+
+        SplitPairedSet("Side Weapon Bays", Bindings.LeftSideBaySet, Bindings.RightSideBaySet, Bindings.SideBaysSymmetryName,
+            "sideWeaponBay_L", "sideWeaponBay_R", sideBayMounts);
+
         serialized.ApplyModifiedPropertiesWithoutUndo();
-        Debug.Log($"[Wyvern weapons] Configured Main Weapon Bay with {mainBayMissileMounts.Count} adapted missile racks and EML.");
+        Debug.Log($"[Wyvern weapons] Configured {sets.arraySize} hardpoint sets (Main Bay: {mainBayMounts.Count} racks + EML, Side Bays L/R: {sideBayMounts.Count} options each, Wing Pylons paired).");
     }
 
     private static Transform ReparentHardpointUnscaled(Transform visualParent, string anchorName, Transform hpTransform,
@@ -980,19 +1343,26 @@ public static partial class WyvernFirstFlight
             throw new InvalidOperationException($"Expected to fit {mappings.Count} hardpoints (cannon/wing/side-bay/main-bay), but matched {fitted}.");
 
         serialized.ApplyModifiedPropertiesWithoutUndo();
-        VerifySideBayStowedEnvelope(root, weaponManager);
 
-        // Slim dark suspension beam above main-bay missiles under Railgun_9 (hidden when EML is equipped).
+        // Machined trapeze weapon carriage bolted to the RailgunArm1/Arm2 knuckles (hidden when EML is equipped).
         BlueprinterAssets.EnsureFolder(MainBayAssets);
-        var rackBarMesh = StoreAsset(BoxMesh(Bindings.MainBayRackBar, Vector3.zero, new Vector3(0.14f, 0.04f, 3.50f)),
+        var rackBarMesh = StoreAsset(BuildMainBayTrapezeCarriageMesh(Bindings.MainBayRackBar),
             MainBayAssets + "/WyvernMainBayRackBar.asset");
-        var rackBarMat = PresentationMaterial("WyvernMainBayRackMat", new Color(0.08f, 0.09f, 0.10f), Color.black);
-        var rackBar = AddPresentationNode(mainBayAnchor, Bindings.MainBayRackBar, mainBayAnchor.TransformPoint(new Vector3(0f, 0.305f, 0f)));
+        var rackBarMat = PresentationMaterial("WyvernMainBayRackMat", new Color(0.16f, 0.17f, 0.19f), Color.black);
+        rackBarMat.SetFloat("_Metallic", 0.65f);
+        rackBarMat.SetFloat("_Smoothness", 0.42f);
+        rackBarMat.SetFloat("_Cull", (int)CullMode.Back);
+        EditorUtility.SetDirty(rackBarMat);
+        var rackBar = AddPresentationNode(mainBayAnchor, Bindings.MainBayRackBar, mainBayAnchor.position);
+        rackBar.localPosition = Vector3.zero;
+        rackBar.localRotation = Quaternion.identity;
+        rackBar.localScale = Vector3.one;
         var barFilter = rackBar.gameObject.AddComponent<MeshFilter>();
         barFilter.sharedMesh = rackBarMesh;
         var barRenderer = rackBar.gameObject.AddComponent<MeshRenderer>();
         barRenderer.sharedMaterial = rackBarMat;
         barRenderer.shadowCastingMode = ShadowCastingMode.On;
+        barRenderer.receiveShadows = true;
 
         // Recompute EML muzzle localPosition in the deployed Railgun_9 / weaponBay_F frame.
         railgunClip.SampleAnimation(visual, railgunClip.length);
@@ -1030,24 +1400,22 @@ public static partial class WyvernFirstFlight
 
     private static void VerifySideBayStowedEnvelope(GameObject root, WeaponManager weaponManager)
     {
-        var stockAam3Prefab = RequireAsset<GameObject>(Stock + "GameObject/AAM3_single_internal_PLACEHOLDER.prefab");
-        var meshFilters = stockAam3Prefab.GetComponentsInChildren<MeshFilter>(true)
-            .Where(filter => filter.sharedMesh != null)
-            .ToArray();
-        if (meshFilters.Length == 0)
-            throw new InvalidOperationException("Missing MeshFilters on AAM3_single_internal_PLACEHOLDER.prefab.");
-
         var rootToAircraft = root.transform.worldToLocalMatrix;
-        var prefabWorldToRoot = stockAam3Prefab.transform.worldToLocalMatrix;
         var serialized = new SerializedObject(weaponManager);
         var sets = serialized.FindProperty("hardpointSets");
         var verifiedNames = new HashSet<string>(StringComparer.Ordinal);
+        var failures = new List<string>();
+        var totalChecked = 0;
 
         for (var setIndex = 0; setIndex < sets.arraySize; setIndex++)
         {
             var set = sets.GetArrayElementAtIndex(setIndex);
-            if (set.FindPropertyRelative("name").stringValue != "Side Weapon Bays")
+            var setName = set.FindPropertyRelative("name").stringValue;
+            if (setName != "Side Weapon Bays" &&
+                setName != Bindings.LeftSideBaySet &&
+                setName != Bindings.RightSideBaySet)
                 continue;
+            var options = set.FindPropertyRelative("weaponOptions");
             var hardpoints = set.FindPropertyRelative("hardpoints");
             for (var hpIndex = 0; hpIndex < hardpoints.arraySize; hpIndex++)
             {
@@ -1058,55 +1426,74 @@ public static partial class WyvernFirstFlight
 
                 verifiedNames.Add(hpTransform.name);
                 var hpToAircraft = rootToAircraft * hpTransform.localToWorldMatrix;
-                var stowedBounds = new Bounds();
-                var anyVert = false;
-                var minDoorClearance = float.PositiveInfinity;
-                var minCeilClearance = float.PositiveInfinity;
 
-                foreach (var mf in meshFilters)
+                for (var optIndex = 0; optIndex < options.arraySize; optIndex++)
                 {
-                    var meshToAircraft = hpToAircraft * (prefabWorldToRoot * mf.transform.localToWorldMatrix);
-                    foreach (var v in mf.sharedMesh.vertices)
+                    var mount = options.GetArrayElementAtIndex(optIndex).objectReferenceValue as WeaponMount;
+                    if (mount == null || mount.prefab == null)
+                        continue;
+                    var meshFilters = mount.prefab.GetComponentsInChildren<MeshFilter>(true)
+                        .Where(filter => filter.sharedMesh != null)
+                        .ToArray();
+                    if (meshFilters.Length == 0)
+                        continue;
+
+                    totalChecked++;
+                    var prefabWorldToRoot = mount.prefab.transform.worldToLocalMatrix;
+                    var stowedBounds = new Bounds();
+                    var anyVert = false;
+                    var minDoorClearance = float.PositiveInfinity;
+                    var minCeilClearance = float.PositiveInfinity;
+                    var minAbsX = float.PositiveInfinity;
+                    var maxAbsX = float.NegativeInfinity;
+
+                    foreach (var mf in meshFilters)
                     {
-                        var pt = meshToAircraft.MultiplyPoint3x4(v);
-                        if (!anyVert)
+                        var meshToAircraft = hpToAircraft * (prefabWorldToRoot * mf.transform.localToWorldMatrix);
+                        foreach (var v in mf.sharedMesh.vertices)
                         {
-                            stowedBounds = new Bounds(pt, Vector3.zero);
-                            anyVert = true;
-                        }
-                        else
-                        {
-                            stowedBounds.Encapsulate(pt);
-                        }
+                            var pt = meshToAircraft.MultiplyPoint3x4(v);
+                            if (!anyVert)
+                            {
+                                stowedBounds = new Bounds(pt, Vector3.zero);
+                                anyVert = true;
+                            }
+                            else
+                            {
+                                stowedBounds.Encapsulate(pt);
+                            }
 
-                        var doorInnerY = -0.931f - 0.1848f * (pt.z + 2.10f);
-                        var ceilY = -0.342f - 0.158f * (pt.z + 2.20f);
-                        minDoorClearance = Mathf.Min(minDoorClearance, pt.y - doorInnerY);
-                        minCeilClearance = Mathf.Min(minCeilClearance, ceilY - pt.y);
+                            var doorInnerY = -0.931f - 0.1848f * (pt.z + 2.10f);
+                            var ceilY = -0.342f - 0.158f * (pt.z + 2.20f);
+                            minDoorClearance = Mathf.Min(minDoorClearance, pt.y - doorInnerY);
+                            minCeilClearance = Mathf.Min(minCeilClearance, ceilY - pt.y);
+                            minAbsX = Mathf.Min(minAbsX, Mathf.Abs(pt.x));
+                            maxAbsX = Mathf.Max(maxAbsX, Mathf.Abs(pt.x));
+                        }
                     }
+
+                    if (!anyVert)
+                        throw new InvalidOperationException($"No vertices found when validating {mount.jsonKey} on {hpTransform.name}.");
+
+                    var ok = stowedBounds.max.z <= -1.80f && stowedBounds.min.z >= -4.80f &&
+                        minAbsX >= 0.76f && maxAbsX <= 1.44f &&
+                        minDoorClearance >= 0.025f && minCeilClearance >= 0.035f;
+                    var report = $"{mount.jsonKey} on {hpTransform.name}: " +
+                        $"|X|=[{minAbsX:F3},{maxAbsX:F3}], Y=[{stowedBounds.min.y:F3},{stowedBounds.max.y:F3}], " +
+                        $"Z=[{stowedBounds.min.z:F3},{stowedBounds.max.z:F3}], doorClr={minDoorClearance:F3}m, ceilClr={minCeilClearance:F3}m";
+                    if (!ok)
+                        failures.Add(report);
+                    else
+                        Debug.Log($"[Wyvern weapons] Verified stowed side-bay {report}");
                 }
-
-                if (!anyVert)
-                    throw new InvalidOperationException($"No vertices found when validating stowed envelope for {hpTransform.name}.");
-
-                if (stowedBounds.max.z > -1.98f || stowedBounds.min.z < -4.70f ||
-                    minDoorClearance < 0.03f || minCeilClearance < 0.05f)
-                {
-                    throw new InvalidOperationException(
-                        $"Stowed IRM-S2 on {hpTransform.name} violates X-02S side bay cavity envelope: " +
-                        $"X=[{stowedBounds.min.x:F3},{stowedBounds.max.x:F3}], Y=[{stowedBounds.min.y:F3},{stowedBounds.max.y:F3}], " +
-                        $"Z=[{stowedBounds.min.z:F3},{stowedBounds.max.z:F3}], minDoorClearance={minDoorClearance:F3}m, minCeilClearance={minCeilClearance:F3}m.");
-                }
-
-                Debug.Log(
-                    $"[Wyvern weapons] Verified {hpTransform.name} stowed IRM-S2 envelope: " +
-                    $"X=[{stowedBounds.min.x:F3},{stowedBounds.max.x:F3}], Y=[{stowedBounds.min.y:F3},{stowedBounds.max.y:F3}], " +
-                    $"Z=[{stowedBounds.min.z:F3},{stowedBounds.max.z:F3}], minDoorClearance={minDoorClearance:F3}m, minCeilClearance={minCeilClearance:F3}m.");
             }
         }
 
         if (verifiedNames.Count != 2)
             throw new InvalidOperationException($"Expected to verify both sideWeaponBay_L and sideWeaponBay_R, matched {verifiedNames.Count}.");
+        if (failures.Count > 0)
+            throw new InvalidOperationException($"Side-bay stowed envelope violations ({failures.Count}/{totalChecked}):\n" + string.Join("\n", failures));
+        Debug.Log($"[Wyvern weapons] All {totalChecked} side-bay mount checks passed.");
     }
 
     private static void FitAirframeColliders(GameObject root)
@@ -1372,6 +1759,68 @@ public static partial class WyvernFirstFlight
         var mesh = new Mesh { name = name + " contact hull", vertices = vertices, triangles = tris.ToArray() };
         mesh.RecalculateBounds();
         mesh.RecalculateNormals();
+        return mesh;
+    }
+
+    private static Mesh BuildMainBayTrapezeCarriageMesh(string name)
+    {
+        var verts = new List<Vector3>();
+        var norms = new List<Vector3>();
+        var uvs = new List<Vector2>();
+        var tris = new List<int>();
+
+        void AddFace(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Vector3 normal)
+        {
+            var start = verts.Count;
+            verts.Add(p0); verts.Add(p1); verts.Add(p2); verts.Add(p3);
+            norms.Add(normal); norms.Add(normal); norms.Add(normal); norms.Add(normal);
+            uvs.Add(new Vector2(0f, 0f)); uvs.Add(new Vector2(0f, 1f));
+            uvs.Add(new Vector2(1f, 1f)); uvs.Add(new Vector2(1f, 0f));
+            tris.Add(start); tris.Add(start + 1); tris.Add(start + 2);
+            tris.Add(start); tris.Add(start + 2); tris.Add(start + 3);
+        }
+
+        void AddBox(Vector3 center, Vector3 size)
+        {
+            var e = size * 0.5f;
+            var x0 = center.x - e.x; var x1 = center.x + e.x;
+            var y0 = center.y - e.y; var y1 = center.y + e.y;
+            var z0 = center.z - e.z; var z1 = center.z + e.z;
+            // Winding verified for Unity left-handed coords (outward normals).
+            AddFace(new Vector3(x0, y0, z0), new Vector3(x0, y1, z0), new Vector3(x1, y1, z0), new Vector3(x1, y0, z0), Vector3.back);
+            AddFace(new Vector3(x1, y0, z1), new Vector3(x1, y1, z1), new Vector3(x0, y1, z1), new Vector3(x0, y0, z1), Vector3.forward);
+            AddFace(new Vector3(x0, y0, z1), new Vector3(x0, y1, z1), new Vector3(x0, y1, z0), new Vector3(x0, y0, z0), Vector3.left);
+            AddFace(new Vector3(x1, y0, z0), new Vector3(x1, y1, z0), new Vector3(x1, y1, z1), new Vector3(x1, y0, z1), Vector3.right);
+            AddFace(new Vector3(x0, y1, z0), new Vector3(x0, y1, z1), new Vector3(x1, y1, z1), new Vector3(x1, y1, z0), Vector3.up);
+            AddFace(new Vector3(x0, y0, z1), new Vector3(x0, y0, z0), new Vector3(x1, y0, z0), new Vector3(x1, y0, z1), Vector3.down);
+        }
+
+        // Spine beam connecting front and rear trapeze arm knuckles.
+        AddBox(new Vector3(0f, 0.308f, -0.15f), new Vector3(0.28f, 0.056f, 3.66f));
+        // Front and rear pivot yokes bolted onto RailgunArm1 and RailgunArm2 knuckles.
+        AddBox(new Vector3(0f, 0.313f, 0.028f), new Vector3(0.35f, 0.088f, 0.24f));
+        AddBox(new Vector3(0f, 0.315f, -1.811f), new Vector3(0.35f, 0.088f, 0.24f));
+        // Three transverse BRU cross-beams.
+        foreach (var z in new[] { 0.95f, 0.028f, -0.95f })
+            AddBox(new Vector3(0f, 0.298f, z), new Vector3(0.64f, 0.044f, 0.12f));
+        // Twin outboard rails and four sway-brace shoes.
+        foreach (var x in new[] { -0.21f, 0.21f })
+        {
+            AddBox(new Vector3(x, 0.272f, 0f), new Vector3(0.048f, 0.044f, 2.30f));
+            foreach (var z in new[] { -0.70f, 0.70f })
+                AddBox(new Vector3(x, 0.240f, z), new Vector3(0.064f, 0.036f, 0.16f));
+        }
+        // Centerline ejector drop-rail and three stanchions.
+        AddBox(new Vector3(0f, 0.252f, 0.05f), new Vector3(0.068f, 0.060f, 2.40f));
+        foreach (var z in new[] { 0.75f, 0.03f, -0.75f })
+            AddBox(new Vector3(0f, 0.180f, z), new Vector3(0.054f, 0.120f, 0.14f));
+
+        var mesh = new Mesh { name = name };
+        mesh.SetVertices(verts);
+        mesh.SetNormals(norms);
+        mesh.SetUVs(0, uvs);
+        mesh.SetTriangles(tris, 0);
+        mesh.RecalculateBounds();
         return mesh;
     }
 

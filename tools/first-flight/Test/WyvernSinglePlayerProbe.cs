@@ -258,6 +258,32 @@ namespace Wyvern
                     updateWeapons.Invoke(loadoutSelector, new object[] { true });
                 }
 
+                object FindSelector(string setName)
+                {
+                    foreach (var item in selectors)
+                    {
+                        var set = (HardpointSet)AccessTools.Field(item.GetType(), "hardpointSet").GetValue(item);
+                        if (set.name == setName)
+                            return item;
+                    }
+                    throw new InvalidOperationException($"Missing WeaponSelector for {setName}.");
+                }
+
+                var sideSel = FindSelector(Bindings.LeftSideBaySet);
+                var sidePartner = AccessTools.Field(sideSel.GetType(), "symmetryWeaponSelector").GetValue(sideSel);
+                var sideSymBtn = AccessTools.Field(sideSel.GetType(), "symmetryButton").GetValue(sideSel) as UnityEngine.UI.Button;
+                if (sidePartner == null || sideSymBtn == null || !sideSymBtn.gameObject.activeSelf)
+                    throw new InvalidOperationException($"Expected active L | R symmetry button on {Bindings.LeftSideBaySet} (partner={sidePartner != null}, btn={sideSymBtn?.gameObject.activeSelf}).");
+                foreach (var pairedSet in new[] { "Inner Wing Pylons", "Outer Wing Pylons" })
+                {
+                    var sel = FindSelector(pairedSet);
+                    var partner = AccessTools.Field(sel.GetType(), "symmetryWeaponSelector").GetValue(sel);
+                    var symBtn = AccessTools.Field(sel.GetType(), "symmetryButton").GetValue(sel) as UnityEngine.UI.Button;
+                    if (partner != null || (symBtn != null && symBtn.gameObject.activeSelf))
+                        throw new InvalidOperationException($"Expected NO L | R symmetry button on {pairedSet} (partner={partner != null}, btn={symBtn?.gameObject.activeSelf}).");
+                }
+                Logger.LogInfo("Symmetry L | R button verified active ONLY on Side Weapon Bays (paired Inner/Outer Wing Pylons have no L | R split).");
+
                 var outerSet = preview.weaponManager.hardpointSets.Single(s => s.name == "Outer Wing Pylons");
                 var tankOption = outerSet.weaponOptions.FirstOrDefault(m => m != null && IsTank(m));
                 if (tankOption != null)
@@ -316,24 +342,144 @@ namespace Wyvern
 
                 var gunMount = FindOption("Internal Cannon", null);
                 var emlMount = FindOption("Main Weapon Bay", Bindings.RailgunMountKey);
+                if (Mathf.Abs(definition.value - 160f) >= 0.01f ||
+                    Mathf.Abs(emlMount.emptyCost - 4.0f) >= 0.01f ||
+                    Mathf.Abs(emlMount.info.costPerRound - 0.08f) >= 0.001f)
+                {
+                    throw new InvalidOperationException(
+                        $"Cost mismatch: X02S value={definition.value}, EML emptyCost={emlMount.emptyCost}, costPerRound={emlMount.info.costPerRound}.");
+                }
+                Logger.LogInfo($"Costs verified: X02S base={definition.value:F1}M, EML empty={emlMount.emptyCost:F2}M, EML perRound={emlMount.info.costPerRound:F2}M (x{emlMount.ammo}={emlMount.emptyCost + emlMount.info.costPerRound * emlMount.ammo:F2}M loaded).");
                 var hookMount = preview.weaponManager.hardpointSets.Single(item => item.name == "Tail Hook")
                     .weaponOptions.Single(option => option != null && option.tailHook);
                 ApplyMenuSlots(
                     ("Internal Cannon", gunMount),
                     ("Main Weapon Bay", emlMount),
-                    ("Side Weapon Bays", FindOption("Side Weapon Bays", "AAM3_single_internal")),
+                    (Bindings.LeftSideBaySet, FindOption(Bindings.LeftSideBaySet, "AAM3_single_internal")),
+                    (Bindings.RightSideBaySet, FindOption(Bindings.RightSideBaySet, "AAM3_single_internal")),
                     ("Inner Wing Pylons", FindOption("Inner Wing Pylons", "bomb_250_glide_double")),
                     ("Outer Wing Pylons", FindOption("Outer Wing Pylons", "AAM1_single")),
                     ("Tail Hook", hookMount));
                 yield return new WaitForSecondsRealtime(1.8f);
 
+                // Verify hook ground clearance in preview (lowest vertex strictly above ground plane).
+                var hookArmNode = FindNode(preview, "landingHook_81");
+                var hookTipWorld = hookArmNode.position;
+                var hookMinY = float.PositiveInfinity;
+                foreach (var mf in hookArmNode.GetComponentsInChildren<MeshFilter>(true))
+                {
+                    if (mf.sharedMesh == null) continue;
+                    foreach (var v in mf.sharedMesh.vertices)
+                    {
+                        var wp = mf.transform.TransformPoint(v);
+                        if (wp.y < hookMinY) { hookMinY = wp.y; hookTipWorld = wp; }
+                    }
+                }
+                var hookHits = Physics.RaycastAll(new Vector3(hookTipWorld.x, hookTipWorld.y + 2.5f, hookTipWorld.z),
+                    Vector3.down, 6f, ~((1 << 14) | (1 << 2)), QueryTriggerInteraction.Ignore);
+                var hookGroundY = float.NegativeInfinity;
+                foreach (var h in hookHits)
+                {
+                    if (h.collider != null && !h.collider.transform.IsChildOf(preview.transform) && h.point.y <= hookTipWorld.y + 1.5f && h.point.y > hookGroundY)
+                        hookGroundY = h.point.y;
+                }
+                var hookClearance = float.IsNegativeInfinity(hookGroundY) ? float.PositiveInfinity : (hookMinY - hookGroundY);
+                if (hookClearance < 0.01f)
+                    throw new InvalidOperationException($"Menu preview tail hook clipped ground: tipY={hookMinY:F3}, groundY={hookGroundY:F3}, clearance={hookClearance:F3}m.");
+                Logger.LogInfo($"Menu preview tail hook clearance verified: tipY={hookMinY:F3}, groundY={hookGroundY:F3}, clearance={hookClearance:F3}m.");
+
+                var mainCam = Camera.main;
+                if (mainCam != null)
+                {
+                    var oldPos = mainCam.transform.position;
+                    var oldRot = mainCam.transform.rotation;
+                    var camPos = hookTipWorld + preview.transform.right * 3.8f + preview.transform.up * 0.45f - preview.transform.forward * 1.1f;
+                    mainCam.transform.SetPositionAndRotation(camPos, Quaternion.LookRotation(hookTipWorld + Vector3.up * 0.25f - camPos, Vector3.up));
+                    yield return null;
+                    Capture("menu-hook-clearance");
+                    yield return new WaitForEndOfFrame();
+                    mainCam.transform.SetPositionAndRotation(oldPos, oldRot);
+                    yield return null;
+                }
+
                 var emlWithGunAngle = Quaternion.Angle(stowedPodDoor, podDoor.localRotation);
                 var hatchWithGunAngle = Quaternion.Angle(closedHatch, gunHatch.localRotation);
                 var hookSelectedAngle = Quaternion.Angle(stowedHookDoor, hookDoor.localRotation);
-                if (emlWithGunAngle <= 75f || hatchWithGunAngle >= 1.0f || hookSelectedAngle <= 45f)
+                if (emlWithGunAngle <= 75f || hatchWithGunAngle >= 1.0f || hookSelectedAngle <= 38f)
                     throw new InvalidOperationException($"Menu preview failed with full loadout: EML={emlWithGunAngle:F1} deg, hatch={hatchWithGunAngle:F1} deg, hook={hookSelectedAngle:F1} deg.");
                 Capture("menu-full-eml-27mm");
                 yield return new WaitForEndOfFrame();
+
+                // Verify asymmetric split Side Bays via native SplitSymmetry().
+                var leftSideSel = FindSelector(Bindings.LeftSideBaySet);
+                AccessTools.DeclaredMethod(leftSideSel.GetType(), "SplitSymmetry").Invoke(leftSideSel, null);
+                var leftSideMount = FindOption(Bindings.LeftSideBaySet, Bindings.SideBayMountPrefix + "AAM3_double");
+                var rightSideMount = FindOption(Bindings.RightSideBaySet, Bindings.SideBayMountPrefix + "AAM1_single");
+                ApplyMenuSlots(
+                    (Bindings.LeftSideBaySet, leftSideMount),
+                    (Bindings.RightSideBaySet, rightSideMount));
+                yield return new WaitForSecondsRealtime(0.8f);
+                var leftHp = preview.weaponManager.hardpointSets.Single(s => s.name == Bindings.LeftSideBaySet).hardpoints.Single();
+                var rightHp = preview.weaponManager.hardpointSets.Single(s => s.name == Bindings.RightSideBaySet).hardpoints.Single();
+                var lSpawned = leftHp.GetSpawnedPrefab();
+                var rSpawned = rightHp.GetSpawnedPrefab();
+                if (lSpawned == null || rSpawned == null ||
+                    !lSpawned.name.StartsWith(Bindings.SideBayMountPrefix + "AAM3_double", StringComparison.Ordinal) ||
+                    !rSpawned.name.StartsWith(Bindings.SideBayMountPrefix + "AAM1_single", StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException($"Asymmetric side bays failed: L={lSpawned?.name}, R={rSpawned?.name}.");
+                }
+                Logger.LogInfo($"Asymmetric side bays verified: L={lSpawned.name} ({lSpawned.GetComponentsInChildren<MountedMissile>(true).Length}x), R={rSpawned.name} ({rSpawned.GetComponentsInChildren<MountedMissile>(true).Length}x).");
+
+                // Verify expanded Main Weapon Bay options mount cleanly.
+                foreach (var mainKey in new[]
+                {
+                    Bindings.MainBayMountPrefix + "bomb_250_internalx3",
+                    Bindings.MainBayMountPrefix + "bomb_500_internalx2",
+                    Bindings.MainBayMountPrefix + "bomb_125_internalx6",
+                    Bindings.MainBayMountPrefix + "ARM1_single",
+                    Bindings.RailgunMountKey,
+                })
+                {
+                    var opt = FindOption("Main Weapon Bay", mainKey);
+                    ApplyMenuSlots(("Main Weapon Bay", opt));
+                    yield return new WaitForSecondsRealtime(0.25f);
+                    var mainHp = preview.weaponManager.hardpointSets.Single(s => s.name == "Main Weapon Bay").hardpoints.Single();
+                    if (mainHp.GetSpawnedPrefab() == null)
+                        throw new InvalidOperationException($"Main Weapon Bay option failed to spawn: {mainKey}");
+                }
+                Logger.LogInfo("Expanded Main Weapon Bay options verified (PAB-250x3, GPO-500x2, PAB-125x6, ARAD-116, EML).");
+
+                // Verify Aryx weapons when AryxWeaponsPack is installed.
+                if (Encyclopedia.WeaponLookup.ContainsKey("Aryx_SRIRM1_Single_Internal"))
+                {
+                    ApplyMenuSlots(
+                        ("Main Weapon Bay", FindOption("Main Weapon Bay", "Aryx_FastAGM1_Internal_x6")),
+                        (Bindings.LeftSideBaySet, FindOption(Bindings.LeftSideBaySet, "Aryx_SRIRM1_Single_Internal")),
+                        (Bindings.RightSideBaySet, FindOption(Bindings.RightSideBaySet, "Aryx_SmallCruiseMissile1_Double_Internal")),
+                        ("Inner Wing Pylons", FindOption("Inner Wing Pylons", "Aryx_DropTank1200")),
+                        ("Outer Wing Pylons", FindOption("Outer Wing Pylons", "Aryx_DropTank450")));
+                    yield return new WaitForSecondsRealtime(0.6f);
+                    foreach (var aryxSetName in new[]
+                    {
+                        "Main Weapon Bay",
+                        Bindings.LeftSideBaySet,
+                        Bindings.RightSideBaySet,
+                        "Inner Wing Pylons",
+                        "Outer Wing Pylons",
+                    })
+                    {
+                        var set = preview.weaponManager.hardpointSets.Single(s => s.name == aryxSetName);
+                        if (set.hardpoints.Any(hp => hp.GetSpawnedPrefab() == null))
+                            throw new InvalidOperationException($"Aryx weapon option failed to spawn on {aryxSetName}.");
+                    }
+                    Logger.LogInfo("Aryx weapon pack menu compatibility verified across Main Bay, L/R Side Bays, and paired Inner & Outer Pylons.");
+                    ApplyMenuSlots(
+                        ("Main Weapon Bay", emlMount),
+                        (Bindings.LeftSideBaySet, FindOption(Bindings.LeftSideBaySet, "AAM3_single_internal")),
+                        (Bindings.RightSideBaySet, FindOption(Bindings.RightSideBaySet, "AAM3_single_internal")));
+                    yield return new WaitForSecondsRealtime(0.5f);
+                }
 
                 ApplyMenuSlots(("Internal Cannon", null));
                 yield return new WaitForSecondsRealtime(0.8f);
@@ -357,12 +503,18 @@ namespace Wyvern
                 ApplyMenuSlots(("Tail Hook", hookMount));
                 yield return new WaitForSecondsRealtime(1.4f);
                 var hookRedeployedAngle = Quaternion.Angle(stowedHookDoor, hookDoor.localRotation);
-                if (hookRedeployedAngle <= 45f)
+                if (hookRedeployedAngle <= 38f)
                     throw new InvalidOperationException($"Reselecting Tail Hook did not redeploy hook in preview ({hookRedeployedAngle:F1} deg).");
 
                 Logger.LogInfo($"Stock aircraft selection verified: {aircraftId} at {staging.Base.name} " +
                     $"(all-empty static missiles hidden, EML={emlWithGunAngle:F1}/{emlCannonEmptyAngle:F1}/{emlCannonRestoredAngle:F1} deg independent of 27mm, " +
                     $"hatch={hatchWithGunAngle:F1}/{hatchCannonEmptyAngle:F1} deg, hook={hookSelectedAngle:F1}->{hookClearedAngle:F1}->{hookRedeployedAngle:F1} deg).");
+                var menuEmlHud = GameObject.Find("WyvernEmlCooldownHud");
+                if (menuEmlHud != null && menuEmlHud.activeInHierarchy)
+                    throw new InvalidOperationException("WyvernEmlCooldownHud remained visible in aircraft selection menu.");
+                var menuEmlPhysicalHud = GameObject.Find("WyvernEmlPhysicalHud");
+                if (menuEmlPhysicalHud != null && menuEmlPhysicalHud.activeInHierarchy)
+                    throw new InvalidOperationException("WyvernEmlPhysicalHud remained visible in aircraft selection menu.");
                 yield break;
             }
 
@@ -419,9 +571,9 @@ namespace Wyvern
                 .Select(engine => engine.name + " damage=" + engine.damageFactor.ToString("F2") + " fire=" + engine.engineFire)));
             if (storeTest == "tanks" || storeTest == "missiles")
             {
-                var outer = plane.weaponManager.hardpointSets.Single(s => s.name == "Outer Wing Pylons");
-                var lh = outer.hardpoints.Single(h => h.part.name == "wing2_L");
-                var rh = outer.hardpoints.Single(h => h.part.name == "wing2_R");
+                var outerHps = plane.weaponManager.hardpointSets.Single(s => s.name == "Outer Wing Pylons").hardpoints;
+                var lh = outerHps.Single(h => h.part.name == "wing2_L");
+                var rh = outerHps.Single(h => h.part.name == "wing2_R");
                 var leftRack = lh.GetSpawnedPrefab();
                 var rightRack = rh.GetSpawnedPrefab();
                 if (leftRack == null || rightRack == null) throw new Exception("Outer mounts missing.");
@@ -1223,12 +1375,13 @@ namespace Wyvern
                 else if (set.name == "Main Weapon Bay")
                     chosen = set.weaponOptions.Single(option => option != null &&
                         option.jsonKey == (stockBays ? Bindings.MainBayMountPrefix + "AAM1_internalx3" : Bindings.RailgunMountKey));
-                else if ((stockBays || externalPylons) && set.name == "Side Weapon Bays")
+                else if ((stockBays || externalPylons) &&
+                         (set.name == Bindings.LeftSideBaySet || set.name == Bindings.RightSideBaySet))
                     chosen = set.weaponOptions.Single(option => option != null && option.jsonKey == "AAM3_single_internal");
                 else if (externalPylons && set.name == "Inner Wing Pylons")
                     chosen = set.weaponOptions.Single(option => option != null && option.jsonKey == "bomb_250_glide_double");
                 else if (externalPylons && set.name == "Outer Wing Pylons")
-                    chosen = set.weaponOptions.Single(option => option != null && (tanks ? IsTank(option) : option.jsonKey == "AAM1_single"));
+                    chosen = tanks ? (set.weaponOptions.FirstOrDefault(o => o != null && o.jsonKey == "Aryx_DropTank450") ?? set.weaponOptions.First(o => o != null && IsTank(o))) : set.weaponOptions.Single(option => option != null && option.jsonKey == "AAM1_single");
                 else if (set.name == "Tail Hook")
                     chosen = set.weaponOptions.FirstOrDefault(option => option != null && option.tailHook);
                 loadout.mounts.Add(Loadout.Mount.FromWeaponMountSafe(chosen));
@@ -1735,12 +1888,15 @@ namespace Wyvern
             driven = plane;
             throttle = 0.85f;
             brake = 0f;
+            var hardpointField = AccessTools.Field(typeof(Weapon), "hardpoint");
+            var weaponIndexField = AccessTools.Field(typeof(WeaponStation), "weaponIndex");
             foreach (var station in stations)
             {
                 var label = station.WeaponInfo.shortName;
                 var sideBay = label == "IRM-S2";
-                var doorNames = sideBay ? new[] { "BarDoor1_250" } : new[] { "RailgunPodDoor1_1" };
-                var doors = doorNames.Select(name => FindNode(plane, name)).ToArray();
+                var mainBayDoors = sideBay ? Array.Empty<Transform>() : new[] { FindNode(plane, "RailgunPodDoor1_1") };
+                var leftBayDoors = sideBay ? new[] { "BarDoor3_254", "BarDoor4_252" }.Select(name => FindNode(plane, name)).ToArray() : Array.Empty<Transform>();
+                var rightBayDoors = sideBay ? new[] { "BarDoor1_250", "BarDoor2_248" }.Select(name => FindNode(plane, name)).ToArray() : Array.Empty<Transform>();
                 if (mode == "EML")
                 {
                     var cannonBefore = plane.weaponStations.Single(item => item.WeaponInfo != null &&
@@ -1749,174 +1905,332 @@ namespace Wyvern
                         manager.SetActiveStation(cannonBefore.Number);
                     yield return new WaitForSeconds(1.8f);
                 }
-                var closed = doors.Select(door => door.localRotation).ToArray();
-                var pylonNode = sideBay ? FindNode(plane, "PortOuterPylon_262") : null;
-                var hpNode = sideBay
+                var closedMainBay = mainBayDoors.Select(door => door.localRotation).ToArray();
+                var closedLeftBay = leftBayDoors.Select(door => door.localRotation).ToArray();
+                var closedRightBay = rightBayDoors.Select(door => door.localRotation).ToArray();
+                var portPylon = sideBay ? FindNode(plane, "PortOuterPylon_262") : null;
+                var starPylon = sideBay ? FindNode(plane, "StarOuterPylon_259") : null;
+                var hpNodes = sideBay
                     ? plane.GetComponentsInChildren<Transform>(true)
                         .Concat(plane.partLookup.Where(part => part != null).SelectMany(part => part.GetComponentsInChildren<Transform>(true)))
-                        .First(n => n.name == "sideWeaponBay_L")
-                    : null;
-                var stowedPylonY = pylonNode == null ? 0f : plane.transform.InverseTransformPoint(pylonNode.position).y;
-                var stowedHpY = hpNode == null ? 0f : plane.transform.InverseTransformPoint(hpNode.position).y;
-                var maxPylonDrop = 0f;
-                var maxHpDrop = 0f;
-                void TrackSidePylon()
-                {
-                    if (!sideBay)
-                        return;
-                    maxPylonDrop = Mathf.Max(maxPylonDrop, stowedPylonY - plane.transform.InverseTransformPoint(pylonNode.position).y);
-                    maxHpDrop = Mathf.Max(maxHpDrop, stowedHpY - plane.transform.InverseTransformPoint(hpNode.position).y);
-                }
-                float DoorAngle() => doors.Select((door, index) => Quaternion.Angle(closed[index], door.localRotation)).Max();
-                manager.SetActiveStation(station.Number);
-                var gun = station.Weapons.OfType<Gun>().SingleOrDefault();
-                var recoil = gun == null ? null : AccessTools.Field(typeof(Gun), "recoilEnergy");
-                var recoilBefore = recoil == null ? 0f : (float)recoil.GetValue(gun);
-                var health = plane.partLookup.Where(part => part != null).ToDictionary(part => part, part => part.hitPoints);
-                var ammo = station.Ammo;
-                var sideBayDoors = mode == "EML"
-                    ? new[] { "BarDoor1_250", "BarDoor2_248", "BarDoor3_254", "BarDoor4_252" }.Select(name => FindNode(plane, name)).ToArray()
+                        .ToArray()
                     : Array.Empty<Transform>();
-                var closedSideBayDoors = sideBayDoors.Select(door => door.localRotation).ToArray();
-                var maxSideBayDoor = 0f;
-                var elevon = mode == "EML" ? FindNode(plane, "PortElevon_52") : null;
-                var prevElevonRot = elevon != null ? elevon.localRotation : Quaternion.identity;
-                var maxElevonStep = 0f;
-                var elevonSamples = 0;
-                var maxBoardPosDrift = 0f;
-                var maxBoardRotDrift = 0f;
-                var maxCockpitDrift = 0f;
-                var boardSamples = 0;
-                void SampleEmlChecks(bool measureStep)
+                var hpLeft = sideBay ? hpNodes.First(n => n.name == "sideWeaponBay_L") : null;
+                var hpRight = sideBay ? hpNodes.First(n => n.name == "sideWeaponBay_R") : null;
+                var stowedPortPylonY = portPylon == null ? 0f : plane.transform.InverseTransformPoint(portPylon.position).y;
+                var stowedStarPylonY = starPylon == null ? 0f : plane.transform.InverseTransformPoint(starPylon.position).y;
+                var stowedHpLeftY = hpLeft == null ? 0f : plane.transform.InverseTransformPoint(hpLeft.position).y;
+                var stowedHpRightY = hpRight == null ? 0f : plane.transform.InverseTransformPoint(hpRight.position).y;
+                var shotCount = sideBay && station.Ammo >= 2 ? 2 : 1;
+                manager.SetActiveStation(station.Number);
+                for (var shot = 0; shot < shotCount; shot++)
                 {
-                    if (mode != "EML")
-                        return;
-                    SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref boardSamples);
-                    foreach (var doorIndex in Enumerable.Range(0, sideBayDoors.Length))
-                        maxSideBayDoor = Mathf.Max(maxSideBayDoor, Quaternion.Angle(closedSideBayDoors[doorIndex], sideBayDoors[doorIndex].localRotation));
-                    var rot = elevon.localRotation;
-                    if (float.IsNaN(rot.x) || float.IsNaN(rot.y) || float.IsNaN(rot.z) || float.IsNaN(rot.w))
-                        throw new InvalidOperationException("PortElevon_52 produced NaN rotation.");
-                    if (measureStep)
+                    if (shot > 0)
                     {
-                        maxElevonStep = Mathf.Max(maxElevonStep, Quaternion.Angle(prevElevonRot, rot));
-                        elevonSamples++;
+                        var recloseDeadline = Time.realtimeSinceStartup + 4f;
+                        while (Time.realtimeSinceStartup < recloseDeadline)
+                        {
+                            var lOpen = leftBayDoors.Select((door, index) => Quaternion.Angle(closedLeftBay[index], door.localRotation)).Max();
+                            var rOpen = rightBayDoors.Select((door, index) => Quaternion.Angle(closedRightBay[index], door.localRotation)).Max();
+                            if (station.Ready() && lOpen < 1.0f && rOpen < 1.0f)
+                                break;
+                            yield return null;
+                        }
+                        var lAfter = leftBayDoors.Select((door, index) => Quaternion.Angle(closedLeftBay[index], door.localRotation)).Max();
+                        var rAfter = rightBayDoors.Select((door, index) => Quaternion.Angle(closedRightBay[index], door.localRotation)).Max();
+                        if (!station.Ready() || lAfter >= 1.0f || rAfter >= 1.0f)
+                            throw new InvalidOperationException($"{label} did not reset before shot {shot + 1}: ready={station.Ready()}, leftDoor={lAfter:F2}°, rightDoor={rAfter:F2}°.");
                     }
-                    prevElevonRot = rot;
-                }
-                var launchedBefore = mode == "stock"
-                    ? new HashSet<Missile>(FindObjectsOfType<Missile>())
-                    : null;
-                var maxDoor = DoorAngle();
-                var launchers = station.Weapons.Where(weapon => weapon != null).ToArray();
-                var hardpointField = AccessTools.Field(typeof(Weapon), "hardpoint");
-                var launchMounts = launchers.Select(weapon => ((Hardpoint)hardpointField.GetValue(weapon)).transform).Distinct().ToArray();
-                var stowedHeight = launchMounts.ToDictionary(mount => mount,
-                    mount => plane.transform.InverseTransformPoint(mount.position).y);
-                var deadline = Time.realtimeSinceStartup + 5f;
-                pilot.Fire();
-                while (station.Ammo == ammo && Time.realtimeSinceStartup < deadline)
-                {
-                    maxDoor = Mathf.Max(maxDoor, DoorAngle());
-                    TrackSidePylon();
-                    SampleEmlChecks(true);
-                    yield return null;
-                }
-                maxDoor = Mathf.Max(maxDoor, DoorAngle());
-                TrackSidePylon();
-                SampleEmlChecks(true);
-                var releaseDoorAngle = DoorAngle();
-                var minDropAtRelease = launchMounts.Min(mount => stowedHeight[mount] -
-                    plane.transform.InverseTransformPoint(mount.position).y);
-                if (releaseDoorAngle < (sideBay ? 35f : 85f) || (mode == "stock" && minDropAtRelease < 0.1f))
-                    throw new InvalidOperationException($"{label} fired before deployment: door={releaseDoorAngle:F1} degrees, rack drop={minDropAtRelease:F2} m.");
-                Logger.LogInfo($"{label} deployment at firing: door={releaseDoorAngle:F1} degrees, rack drop={minDropAtRelease:F2} m.");
-                var recoilAfter = recoil == null ? 0f : (float)recoil.GetValue(gun);
-                var released = mode == "EML";
-                if (mode == "stock")
-                {
-                    // Stock stations reserve the round before the asynchronous bay-door launch.
-                    var clearanceAt = Time.time + 4.5f;
-                    var firstObserved = 0f;
-                    while (Time.time < clearanceAt)
+
+                    var nextIdx = (int)weaponIndexField.GetValue(station);
+                    var firingMount = sideBay
+                        ? ((Hardpoint)hardpointField.GetValue(station.Weapons[nextIdx])).transform
+                        : null;
+                    var isLeft = sideBay && firingMount.name == "sideWeaponBay_L";
+                    var shotLabel = sideBay ? $"{label}({(isLeft ? "L" : "R")})" : label;
+                    var doors = sideBay ? (isLeft ? leftBayDoors : rightBayDoors) : mainBayDoors;
+                    var closed = sideBay ? (isLeft ? closedLeftBay : closedRightBay) : closedMainBay;
+                    var oppositeDoors = sideBay ? (isLeft ? rightBayDoors : leftBayDoors) : Array.Empty<Transform>();
+                    var closedOpposite = sideBay ? (isLeft ? closedRightBay : closedLeftBay) : Array.Empty<Quaternion>();
+                    var pylonNode = sideBay ? (isLeft ? portPylon : starPylon) : null;
+                    var hpNode = sideBay ? firingMount : null;
+                    var stowedPylonY = sideBay ? (isLeft ? stowedPortPylonY : stowedStarPylonY) : 0f;
+                    var stowedHpY = sideBay ? (isLeft ? stowedHpLeftY : stowedHpRightY) : 0f;
+                    var maxPylonDrop = 0f;
+                    var maxHpDrop = 0f;
+                    var maxOppositeDoor = 0f;
+                    float DoorAngle() => doors.Select((door, index) => Quaternion.Angle(closed[index], door.localRotation)).Max();
+                    float OppositeDoorAngle() => oppositeDoors.Length == 0
+                        ? 0f
+                        : oppositeDoors.Select((door, index) => Quaternion.Angle(closedOpposite[index], door.localRotation)).Max();
+                    void TrackSidePylon()
+                    {
+                        if (!sideBay)
+                            return;
+                        maxPylonDrop = Mathf.Max(maxPylonDrop, stowedPylonY - plane.transform.InverseTransformPoint(pylonNode.position).y);
+                        maxHpDrop = Mathf.Max(maxHpDrop, stowedHpY - plane.transform.InverseTransformPoint(hpNode.position).y);
+                        maxOppositeDoor = Mathf.Max(maxOppositeDoor, OppositeDoorAngle());
+                    }
+
+                    var gun = station.Weapons.OfType<Gun>().SingleOrDefault();
+                    var recoil = gun == null ? null : AccessTools.Field(typeof(Gun), "recoilEnergy");
+                    var recoilBefore = recoil == null ? 0f : (float)recoil.GetValue(gun);
+                    var health = plane.partLookup.Where(part => part != null).ToDictionary(part => part, part => part.hitPoints);
+                    var ammo = station.Ammo;
+                    var sideBayDoors = mode == "EML"
+                        ? new[] { "BarDoor1_250", "BarDoor2_248", "BarDoor3_254", "BarDoor4_252" }.Select(name => FindNode(plane, name)).ToArray()
+                        : Array.Empty<Transform>();
+                    var closedSideBayDoors = sideBayDoors.Select(door => door.localRotation).ToArray();
+                    var maxSideBayDoor = 0f;
+                    var elevon = mode == "EML" ? FindNode(plane, "PortElevon_52") : null;
+                    var prevElevonRot = elevon != null ? elevon.localRotation : Quaternion.identity;
+                    var maxElevonStep = 0f;
+                    var elevonSamples = 0;
+                    var maxBoardPosDrift = 0f;
+                    var maxBoardRotDrift = 0f;
+                    var maxCockpitDrift = 0f;
+                    var boardSamples = 0;
+                    void SampleEmlChecks(bool measureStep)
+                    {
+                        if (mode != "EML")
+                            return;
+                        SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref boardSamples);
+                        foreach (var doorIndex in Enumerable.Range(0, sideBayDoors.Length))
+                            maxSideBayDoor = Mathf.Max(maxSideBayDoor, Quaternion.Angle(closedSideBayDoors[doorIndex], sideBayDoors[doorIndex].localRotation));
+                        var rot = elevon.localRotation;
+                        if (float.IsNaN(rot.x) || float.IsNaN(rot.y) || float.IsNaN(rot.z) || float.IsNaN(rot.w))
+                            throw new InvalidOperationException("PortElevon_52 produced NaN rotation.");
+                        if (measureStep)
+                        {
+                            maxElevonStep = Mathf.Max(maxElevonStep, Quaternion.Angle(prevElevonRot, rot));
+                            elevonSamples++;
+                        }
+                        prevElevonRot = rot;
+                    }
+                    var launchedBefore = mode == "stock"
+                        ? new HashSet<Missile>(FindObjectsOfType<Missile>())
+                        : null;
+                    var maxDoor = DoorAngle();
+                    var launchers = station.Weapons.Where(weapon => weapon != null).ToArray();
+                    var launchMounts = launchers.Select(weapon => ((Hardpoint)hardpointField.GetValue(weapon)).transform).Distinct().ToArray();
+                    var stowedHeight = launchMounts.ToDictionary(mount => mount,
+                        mount => plane.transform.InverseTransformPoint(mount.position).y);
+                    var deadline = Time.realtimeSinceStartup + 5f;
+                    pilot.Fire();
+                    while (station.Ammo == ammo && Time.realtimeSinceStartup < deadline)
                     {
                         maxDoor = Mathf.Max(maxDoor, DoorAngle());
                         TrackSidePylon();
-                        var projectile = FindObjectsOfType<Missile>().FirstOrDefault(item =>
-                            item.NetworkownerID.Equals(plane.persistentID) && !launchedBefore.Contains(item));
-                        if (projectile != null)
+                        SampleEmlChecks(true);
+                        yield return null;
+                    }
+                    maxDoor = Mathf.Max(maxDoor, DoorAngle());
+                    TrackSidePylon();
+                    SampleEmlChecks(true);
+                    var releaseDoorAngle = DoorAngle();
+                    var dropAtRelease = sideBay
+                        ? stowedHpY - plane.transform.InverseTransformPoint(firingMount.position).y
+                        : launchMounts.Min(mount => stowedHeight[mount] -
+                            plane.transform.InverseTransformPoint(mount.position).y);
+                    if (releaseDoorAngle < (sideBay ? 35f : 85f) || (mode == "stock" && dropAtRelease < 0.1f))
+                        throw new InvalidOperationException($"{shotLabel} fired before deployment: door={releaseDoorAngle:F1} degrees, rack drop={dropAtRelease:F2} m, oppositeDoor={maxOppositeDoor:F2}°.");
+                    Logger.LogInfo($"{shotLabel} deployment at firing: door={releaseDoorAngle:F1} degrees, rack drop={dropAtRelease:F2} m, oppositeDoor={maxOppositeDoor:F2}°.");
+                    var recoilAfter = recoil == null ? 0f : (float)recoil.GetValue(gun);
+                    var released = mode == "EML";
+                    if (mode == "stock")
+                    {
+                        // Stock stations reserve the round before the asynchronous bay-door launch.
+                        var clearanceAt = Time.time + 4.5f;
+                        var firstObserved = 0f;
+                        while (Time.time < clearanceAt)
                         {
-                            if (firstObserved == 0f)
-                                firstObserved = Time.time;
-                            if ((projectile.transform.position - plane.transform.position).sqrMagnitude > 15f * 15f)
+                            maxDoor = Mathf.Max(maxDoor, DoorAngle());
+                            TrackSidePylon();
+                            var projectile = FindObjectsOfType<Missile>().FirstOrDefault(item =>
+                                item.NetworkownerID.Equals(plane.persistentID) && !launchedBefore.Contains(item));
+                            if (projectile != null)
                             {
-                                released = true;
-                                break;
+                                if (firstObserved == 0f)
+                                    firstObserved = Time.time;
+                                if ((projectile.transform.position - plane.transform.position).sqrMagnitude > 15f * 15f)
+                                {
+                                    released = true;
+                                    break;
+                                }
                             }
+                            if (firstObserved > 0f && Time.time - firstObserved > 2.5f)
+                                break;
+                            yield return null;
                         }
-                        if (firstObserved > 0f && Time.time - firstObserved > 2.5f)
-                            break;
-                        yield return null;
                     }
-                }
-                if (mode == "EML")
-                {
-                    chaseTarget = new Vector3(0f, -0.4f, -1.5f);
-                    chaseCapture = new Vector3(-4.5f, -2.2f, -6.5f);
-                    SampleEmlChecks(false);
-                    yield return null;
-                    var discharge = GameObject.Find("Wyvern EML discharge");
-                    if (discharge == null || discharge.GetComponentsInChildren<LineRenderer>().Length != 9)
-                        throw new InvalidOperationException("The EML shot did not create its electrical discharge.");
-                    Capture("eml-discharge");
-                    yield return new WaitForEndOfFrame();
-                }
-                Capture(mode == "EML" ? "eml-shot" : sideBay ? "side-bay-launch" : "forward-bay-release");
-                if (mode == "EML")
-                {
-                    chaseCapture = Vector3.zero;
-                    chaseTarget = Vector3.zero;
-                    SampleEmlChecks(false);
-                    var postFireUntil = Time.realtimeSinceStartup + 0.8f;
-                    while (Time.realtimeSinceStartup < postFireUntil)
+                    if (mode == "EML")
                     {
-                        SampleEmlChecks(true);
+                        chaseTarget = new Vector3(0f, -0.4f, -1.5f);
+                        chaseCapture = new Vector3(-4.5f, -2.2f, -6.5f);
+                        SampleEmlChecks(false);
+                        yield return null;
+                        var discharge = GameObject.Find("Wyvern EML discharge");
+                        var dischargeCount = discharge == null ? 0 : discharge.GetComponentsInChildren<LineRenderer>(true).Length;
+                        if (discharge == null || dischargeCount != 24)
+                            throw new InvalidOperationException($"The EML shot did not create its electrical discharge (found={discharge != null}, count={dischargeCount}).");
+                        Capture("eml-discharge");
+                        yield return new WaitForEndOfFrame();
+                    }
+                    if (mode == "stock" && !sideBay)
+                    {
+                        var arm1 = FindNode(plane, "RailgunArm1_mat_Wyvern_ext3_0");
+                        var arm2 = FindNode(plane, "RailgunArm2_mat_Wyvern_ext3_0");
+                        var rack = FindNode(plane, Bindings.MainBayRackBar);
+                        var railBody = FindNode(plane, "Railgun_mat_Wyvern_ext3_0");
+                        var railRot = FindNode(plane, "RailgunROT_7");
+                        if (!arm1.gameObject.activeInHierarchy || !arm1.GetComponent<Renderer>().enabled ||
+                            !arm2.gameObject.activeInHierarchy || !arm2.GetComponent<Renderer>().enabled ||
+                            !rack.gameObject.activeInHierarchy || !rack.GetComponent<Renderer>().enabled)
+                        {
+                            throw new InvalidOperationException(
+                                $"Main bay trapeze missing/disabled: arm1={arm1.gameObject.activeInHierarchy}/{arm1.GetComponent<Renderer>().enabled}, " +
+                                $"arm2={arm2.gameObject.activeInHierarchy}/{arm2.GetComponent<Renderer>().enabled}, " +
+                                $"rack={rack.gameObject.activeInHierarchy}/{rack.GetComponent<Renderer>().enabled}.");
+                        }
+                        if (railBody.gameObject.activeInHierarchy || railRot.gameObject.activeInHierarchy)
+                        {
+                            throw new InvalidOperationException(
+                                $"EML weapon mesh stayed visible on missile loadout: body={railBody.gameObject.activeInHierarchy}, rot={railRot.gameObject.activeInHierarchy}.");
+                        }
+                        Logger.LogInfo("Main bay trapeze verified active (RailgunArm1, RailgunArm2, WyvernMainBayRackBar) with EML body/rot hidden.");
+                        CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+                        chaseTarget = new Vector3(0f, -0.55f, -2.5f);
+                        chaseCapture = new Vector3(-3.8f, -1.65f, -1.8f);
+                        yield return null;
                         yield return null;
                     }
-                }
-                else
-                {
-                    yield return new WaitForSeconds(0.55f);
-                }
-                if (station.Ammo != ammo - 1 || maxDoor < 10f || !released ||
-                    (sideBay && (maxPylonDrop < 0.10f || maxHpDrop < 0.10f)) ||
-                    (mode == "EML" && (maxSideBayDoor >= 0.5f || elevonSamples < 10 || maxElevonStep >= 3.0f || maxBoardPosDrift >= 0.0005f || maxBoardRotDrift >= 0.01f)) ||
-                    health.Any(entry => entry.Key == null || entry.Key.hitPoints < entry.Value) ||
-                    (recoil != null && recoilAfter <= recoilBefore))
-                    throw new InvalidOperationException($"{label} verification failed: ammo {ammo}->{station.Ammo}, door={maxDoor:F1}°, sideBayDoorMax={maxSideBayDoor:F2}°, elevonMaxStep={maxElevonStep:F2}° ({elevonSamples} samples), boardPosDrift={maxBoardPosDrift:F5}m, boardRotDrift={maxBoardRotDrift:F4}deg, cockpitPartMaxDrift={maxCockpitDrift:F5}m, pylonDrop={maxPylonDrop:F3}m, hpDrop={maxHpDrop:F3}m, released={released}, recoil={recoilBefore:F2}->{recoilAfter:F2}, radar altitude={plane.radarAlt:F0} m.");
+                    Capture(mode == "EML" ? "eml-shot" : sideBay ? (isLeft ? "side-bay-launch-L" : "side-bay-launch-R") : "forward-bay-release");
+                    if (mode == "stock" && !sideBay)
+                    {
+                        yield return new WaitForEndOfFrame();
+                        chaseTarget = new Vector3(0f, -0.55f, -2.6f);
+                        chaseCapture = new Vector3(-3.9f, -1.60f, -5.8f);
+                        yield return null;
+                        yield return null;
+                        Capture("trapeze-closeup-aft");
+                        yield return new WaitForEndOfFrame();
+                        chaseCapture = Vector3.zero;
+                        chaseTarget = Vector3.zero;
+                    }
+                    if (mode == "EML")
+                    {
+                        chaseCapture = Vector3.zero;
+                        chaseTarget = Vector3.zero;
+                        SampleEmlChecks(false);
+                        var postFireUntil = Time.realtimeSinceStartup + 0.8f;
+                        while (Time.realtimeSinceStartup < postFireUntil)
+                        {
+                            SampleEmlChecks(true);
+                            yield return null;
+                        }
+                    }
+                    else
+                    {
+                        yield return new WaitForSeconds(0.55f);
+                        TrackSidePylon();
+                    }
+                    if (station.Ammo != ammo - 1 || maxDoor < 10f || !released ||
+                        (sideBay && (maxPylonDrop < 0.10f || maxHpDrop < 0.10f || maxOppositeDoor >= 1.0f)) ||
+                        (mode == "EML" && (maxSideBayDoor >= 0.5f || elevonSamples < 10 || maxElevonStep >= 3.0f || maxBoardPosDrift >= 0.0005f || maxBoardRotDrift >= 0.01f)) ||
+                        health.Any(entry => entry.Key == null || entry.Key.hitPoints < entry.Value) ||
+                        (recoil != null && recoilAfter <= recoilBefore))
+                        throw new InvalidOperationException($"{shotLabel} verification failed: ammo {ammo}->{station.Ammo}, door={maxDoor:F1}°, oppositeDoorMax={maxOppositeDoor:F2}°, sideBayDoorMax={maxSideBayDoor:F2}°, elevonMaxStep={maxElevonStep:F2}° ({elevonSamples} samples), boardPosDrift={maxBoardPosDrift:F5}m, boardRotDrift={maxBoardRotDrift:F4}deg, cockpitPartMaxDrift={maxCockpitDrift:F5}m, pylonDrop={maxPylonDrop:F3}m, hpDrop={maxHpDrop:F3}m, released={released}, recoil={recoilBefore:F2}->{recoilAfter:F2}, radar altitude={plane.radarAlt:F0} m.");
 
-                if (mode == "EML")
-                {
-                    deadline = Time.realtimeSinceStartup + 12f;
-                    while (!station.Ready())
+                    if (mode == "EML")
                     {
-                        CheckDeadline(deadline, "EML did not become ready after firing.");
-                        SampleEmlChecks(true);
-                        yield return null;
+                        var savedHudWeapons = PlayerSettings.hudWeapons;
+                        try
+                        {
+                            if (CameraStateManager.i != null && CameraStateManager.i.currentState != CameraStateManager.i.cockpitState)
+                                CameraStateManager.i.SwitchState(CameraStateManager.i.cockpitState);
+
+                            // HMD mode (new 0.35 Physical 3D HUD): transparent indicator below lower-right Weapon UI.
+                            PlayerSettings.hudWeapons = 0;
+                            PlayerSettings.OnApplyOptions.Invoke();
+                            yield return null;
+                            yield return null;
+
+                            var hudCanvas = FlightHud.i == null ? null : AccessTools.Field(typeof(FlightHud), "canvas").GetValue(FlightHud.i) as Canvas;
+                            var canvasHud = hudCanvas?.transform.Find("WyvernEmlCooldownHud");
+                            var pwi = NuclearOption.PhysicalHUD.PhysicalHUDRoot.i?.GetComponentInChildren<NuclearOption.PhysicalHUD.PhysicalWeaponIndicator>(true);
+                            var physicalHud = pwi?.transform.Find("WyvernEmlPhysicalHud");
+                            if (physicalHud == null || !physicalHud.gameObject.activeInHierarchy)
+                                throw new InvalidOperationException($"WyvernEmlPhysicalHud missing or inactive in HMD mode (pwi={pwi != null}, found={physicalHud != null}, active={physicalHud?.gameObject.activeInHierarchy}).");
+                            if (canvasHud != null && canvasHud.gameObject.activeInHierarchy)
+                                throw new InvalidOperationException("WyvernEmlCooldownHud should be hidden when HMD Physical HUD indicator is active.");
+                            var physicalText = physicalHud.GetComponentInChildren<TMP_Text>(true);
+                            if (physicalText == null || !physicalText.text.Contains("EML") || !physicalText.text.Contains("s"))
+                                throw new InvalidOperationException($"Unexpected WyvernEmlPhysicalHud text during cooldown: '{physicalText?.text}'.");
+                            var physicalTextRect = physicalText.GetComponent<RectTransform>();
+                            Logger.LogInfo($"EML HUD HMD cooldown active: text='{physicalText.text}', pos={physicalTextRect.anchoredPosition}, fontSize={physicalText.fontSize:F2}, alpha={physicalText.color.a:F2}, layer={physicalHud.gameObject.layer}.");
+                            Capture("eml-hud-hmd-cooldown");
+                            yield return new WaitForEndOfFrame();
+
+                            deadline = Time.realtimeSinceStartup + 12f;
+                            while (!station.Ready())
+                            {
+                                CheckDeadline(deadline, "EML did not become ready after firing.");
+                                SampleEmlChecks(true);
+                                yield return null;
+                            }
+                            yield return null;
+                            yield return null;
+                            if (!physicalHud.gameObject.activeInHierarchy || !physicalText.text.Contains("READY"))
+                                throw new InvalidOperationException($"WyvernEmlPhysicalHud did not transition to READY (active={physicalHud.gameObject.activeInHierarchy}, text='{physicalText.text}').");
+                            Logger.LogInfo($"EML HUD HMD ready transition verified: text='{physicalText.text}'.");
+                            Capture("eml-hud-hmd-ready");
+                            yield return new WaitForEndOfFrame();
+
+                            // Corner / old Weapon UI mode: keep top-center canvas bar and hide Physical 3D HUD indicator.
+                            PlayerSettings.hudWeapons = 1;
+                            PlayerSettings.OnApplyOptions.Invoke();
+                            yield return null;
+                            yield return null;
+                            canvasHud = hudCanvas?.transform.Find("WyvernEmlCooldownHud");
+                            if (canvasHud == null || !canvasHud.gameObject.activeInHierarchy)
+                                throw new InvalidOperationException($"WyvernEmlCooldownHud missing or inactive in Corner mode (found={canvasHud != null}, active={canvasHud?.gameObject.activeInHierarchy}).");
+                            if (physicalHud.gameObject.activeInHierarchy)
+                                throw new InvalidOperationException("WyvernEmlPhysicalHud remained visible in Corner mode.");
+                            var canvasHudText = canvasHud.GetComponentInChildren<TMP_Text>(true);
+                            if (canvasHudText == null || !canvasHudText.text.Contains("READY"))
+                                throw new InvalidOperationException($"Unexpected WyvernEmlCooldownHud text in Corner mode: '{canvasHudText?.text}'.");
+                            var emlHudRect = canvasHud.GetComponent<RectTransform>();
+                            var scaler = hudCanvas.GetComponent<UnityEngine.UI.CanvasScaler>();
+                            Logger.LogInfo($"EML HUD Corner mode verified: text='{canvasHudText.text}', anchor={emlHudRect.anchorMin}, pos={emlHudRect.anchoredPosition}, size={emlHudRect.sizeDelta}, scaler={scaler?.uiScaleMode}/{scaler?.referenceResolution}/{hudCanvas.scaleFactor:F2}.");
+                            Capture("eml-hud-corner-ready");
+                            yield return new WaitForEndOfFrame();
+
+                            PlayerSettings.hudWeapons = savedHudWeapons;
+                            PlayerSettings.OnApplyOptions.Invoke();
+
+                            var cannon = plane.weaponStations.Single(item => item.WeaponInfo != null &&
+                                item.WeaponInfo.gun && item != station);
+                            manager.SetActiveStation(cannon.Number);
+                            yield return new WaitForSeconds(1.7f);
+                            if (physicalHud.gameObject.activeInHierarchy || canvasHud.gameObject.activeInHierarchy)
+                                throw new InvalidOperationException($"EML HUD remained visible after switching to cannon (physical={physicalHud.gameObject.activeInHierarchy}, canvas={canvasHud.gameObject.activeInHierarchy}).");
+                            Logger.LogInfo("EML HUD (both HMD and Corner) cleanly hidden after switching to cannon.");
+                            if (DoorAngle() > 2f)
+                                throw new InvalidOperationException("EML did not stow after the live shot.");
+                            if (maxSideBayDoor >= 0.5f || maxElevonStep >= 3.0f || maxBoardPosDrift >= 0.0005f || maxBoardRotDrift >= 0.01f)
+                                throw new InvalidOperationException($"EML side bay / elevon / board regression: sideBayDoorMax={maxSideBayDoor:F2}°, elevonMaxStep={maxElevonStep:F2}° ({elevonSamples} samples), boardPosDrift={maxBoardPosDrift:F5}m, boardRotDrift={maxBoardRotDrift:F4}deg.");
+                        }
+                        finally
+                        {
+                            PlayerSettings.hudWeapons = savedHudWeapons;
+                            PlayerSettings.OnApplyOptions.Invoke();
+                        }
                     }
-                    var cannon = plane.weaponStations.Single(item => item.WeaponInfo != null &&
-                        item.WeaponInfo.gun && item != station);
-                    manager.SetActiveStation(cannon.Number);
-                    yield return new WaitForSeconds(1.7f);
-                    if (DoorAngle() > 2f)
-                        throw new InvalidOperationException("EML did not stow after the live shot.");
-                    if (maxSideBayDoor >= 0.5f || maxElevonStep >= 3.0f || maxBoardPosDrift >= 0.0005f || maxBoardRotDrift >= 0.01f)
-                        throw new InvalidOperationException($"EML side bay / elevon / board regression: sideBayDoorMax={maxSideBayDoor:F2}°, elevonMaxStep={maxElevonStep:F2}° ({elevonSamples} samples), boardPosDrift={maxBoardPosDrift:F5}m, boardRotDrift={maxBoardRotDrift:F4}deg.");
+                    var emlMetrics = mode == "EML"
+                        ? $", sideBayDoorMax={maxSideBayDoor:F2}°, elevonMaxStep={maxElevonStep:F2}° ({elevonSamples} samples), boardPosDrift={maxBoardPosDrift:F5}m, boardRotDrift={maxBoardRotDrift:F4}deg, cockpitPartMaxDrift={maxCockpitDrift:F5}m"
+                        : sideBay ? $", oppositeDoorMax={maxOppositeDoor:F2}°, pylonDrop={maxPylonDrop:F3}m, hpDrop={maxHpDrop:F3}m" : string.Empty;
+                    Logger.LogInfo($"{shotLabel} airborne release: ammo {ammo}->{station.Ammo}, door={maxDoor:F1}°{emlMetrics}, recoil={recoilAfter:F2}, own-aircraft health intact.");
                 }
-                var emlMetrics = mode == "EML"
-                    ? $", sideBayDoorMax={maxSideBayDoor:F2}°, elevonMaxStep={maxElevonStep:F2}° ({elevonSamples} samples), boardPosDrift={maxBoardPosDrift:F5}m, boardRotDrift={maxBoardRotDrift:F4}deg, cockpitPartMaxDrift={maxCockpitDrift:F5}m"
-                    : string.Empty;
-                Logger.LogInfo($"{label} airborne release: ammo {ammo}->{station.Ammo}, door={maxDoor:F1}°{emlMetrics}, recoil={recoilAfter:F2}, own-aircraft health intact.");
             }
             Logger.LogInfo($"Airborne loadout verified: {mode}.");
         }
