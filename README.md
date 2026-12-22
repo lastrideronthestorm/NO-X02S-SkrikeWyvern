@@ -17,6 +17,11 @@ This mod adds the X-02S Strike Wyvern from *Ace Combat 7: Skies Unknown* as a pl
 3. Move any earlier Wyvern folder outside BepInEx. Extract the release ZIP into `BepInEx\plugins\` so the `X02S_Strike_Wyvern` folder sits directly inside it. Copy any personal music and liveries from your backup.
 4. Check that `BepInEx\plugins\X02S_Strike_Wyvern\` contains `WyvernFlight.dll` and the `WyvernLiveries` folder. The aircraft bundle is embedded in the DLL. Launch the game through Steam.
 
+## Installation with NOMM
+1. Install NOMM.
+2. Search for X-02S Strike Wyvern.
+3. Click download.
+
 ## Custom music
 
 Custom music is optional and no soundtracks are included. Place local `.mp3`, `.ogg`, or `.wav` files in `BepInEx\plugins\X02S_Strike_Wyvern\WyvernMusic\` before launching the game:
