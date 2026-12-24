@@ -19,7 +19,7 @@ namespace Wyvern
             catch (Exception error)
             {
                 harmony.UnpatchSelf();
-                WyvernFlightPlugin.FlightLog.LogError("Cannot register protected Wyvern. Check Blueprinter 2.2.0 and remove older copies. " + error.Message);
+                WyvernFlightPlugin.FlightLog.LogError("Cannot register protected Wyvern. Check Blueprinter 2.2.2 and remove older copies. " + error.Message);
                 return false;
             }
         }

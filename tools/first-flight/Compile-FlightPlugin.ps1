@@ -5,7 +5,7 @@ param(
     [string]$ProtectedBundle,
     [string]$BuildSeed,
     [string]$WingFrames = (Join-Path $Output "wing.frames"),
-    [string]$Blueprinter = (Join-Path $Game "BepInEx/plugins/Blueprinter_2.2.1.dll"),
+    [string]$Blueprinter = (Join-Path $Game "BepInEx/plugins/Blueprinter_2.2.2.dll"),
     [switch]$Probe
 )
 

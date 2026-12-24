@@ -2114,6 +2114,18 @@ namespace Wyvern
                         yield return null;
                         Capture("trapeze-closeup-aft");
                         yield return new WaitForEndOfFrame();
+                        var audioNozzles = AccessTools.Field(typeof(Aircraft), "nozzles").GetValue(plane) as JetNozzle[];
+                        var exhaustFacing = (float)AccessTools.Field(typeof(Aircraft), "exhaustFacing").GetValue(plane);
+                        var intakeFacing = (float)AccessTools.Field(typeof(Aircraft), "intakeFacing").GetValue(plane);
+                        var turbineAirAudio = AccessTools.Field(typeof(Aircraft), "turbineAirAudio").GetValue(plane) as AudioSource;
+                        var turbinePitch = turbineAirAudio == null ? float.NaN : turbineAirAudio.pitch;
+                        if (audioNozzles == null || audioNozzles.Length != 2 || audioNozzles.Any(n => n == null))
+                            throw new InvalidOperationException($"Exterior audio nozzles invalid: count={(audioNozzles == null ? -1 : audioNozzles.Length)}.");
+                        if (float.IsNaN(exhaustFacing) || float.IsInfinity(exhaustFacing) ||
+                            float.IsNaN(intakeFacing) || float.IsInfinity(intakeFacing) ||
+                            turbineAirAudio == null || float.IsNaN(turbinePitch) || float.IsInfinity(turbinePitch))
+                            throw new InvalidOperationException($"Exterior directional audio invalid: exhaustFacing={exhaustFacing}, intakeFacing={intakeFacing}, turbineAirAudio={(turbineAirAudio != null)}, pitch={turbinePitch}.");
+                        Logger.LogInfo($"Exterior directional audio verified: nozzles={audioNozzles.Length}, exhaustFacing={exhaustFacing:F3}, intakeFacing={intakeFacing:F3}, turbinePitch={turbinePitch:F3}.");
                         chaseCapture = Vector3.zero;
                         chaseTarget = Vector3.zero;
                     }

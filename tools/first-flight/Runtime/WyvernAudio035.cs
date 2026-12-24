@@ -59,7 +59,7 @@ namespace Wyvern
                 }
             }
             else if (__instance is Turbojet jet) BindEngine(jet);
-            else if (__instance is JetNozzle nozzle) BindNozzle(nozzle);
+            else if (__instance is JetNozzle nozzle) BindNozzle(owner, nozzle);
         }
 
         static T Read<T>(object component, string name) where T : UnityEngine.Object =>
@@ -173,8 +173,52 @@ namespace Wyvern
             }
             else Source(aircraft,template,"distantAudio",aircraft,"Jet_Common_Distant_Back",fallback);
             Tune(aircraft,template,"flightSoundVolume",1f);
+            var nozzleCount = BindAircraftNozzles(aircraft);
             WyvernFlightPlugin.FlightLog.LogInfo("0.35 audio bound: directional=" + directional +
-                ", stock profile=" + (template != null) + ", viewpoint=" + (aircraft.cockpitViewPoint != null));
+                ", stock profile=" + (template != null) + ", viewpoint=" + (aircraft.cockpitViewPoint != null) +
+                ", nozzles=" + nozzleCount);
+        }
+
+        static int BindAircraftNozzles(Aircraft aircraft)
+        {
+            var field = AccessTools.Field(typeof(Aircraft), "nozzles");
+            var list = new List<JetNozzle>();
+            var seen = new HashSet<JetNozzle>();
+            void Add(JetNozzle nozzle)
+            {
+                if (nozzle != null && seen.Add(nozzle)) list.Add(nozzle);
+            }
+            if (field?.GetValue(aircraft) is JetNozzle[] existing)
+                foreach (var n in existing) Add(n);
+            foreach (var n in aircraft.GetComponentsInChildren<JetNozzle>(true)) Add(n);
+            var turbojetNozzles = AccessTools.Field(typeof(Turbojet), "nozzles");
+            if (turbojetNozzles != null)
+            {
+                foreach (var jet in aircraft.GetComponentsInChildren<Turbojet>(true))
+                {
+                    if (jet != null && turbojetNozzles.GetValue(jet) is JetNozzle[] attached)
+                        foreach (var n in attached) Add(n);
+                }
+            }
+            var nozzles = list.ToArray();
+            if (field != null) field.SetValue(aircraft, nozzles);
+            return nozzles.Length;
+        }
+
+        static void EnsureNozzleRegistered(Aircraft owner, JetNozzle nozzle)
+        {
+            if (owner == null || nozzle == null) return;
+            var field = AccessTools.Field(typeof(Aircraft), "nozzles");
+            if (field == null) return;
+            var existing = field.GetValue(owner) as JetNozzle[];
+            if (existing != null && Array.IndexOf(existing, nozzle) >= 0) return;
+            var list = new List<JetNozzle>();
+            var seen = new HashSet<JetNozzle>();
+            if (existing != null)
+                foreach (var n in existing)
+                    if (n != null && seen.Add(n)) list.Add(n);
+            if (seen.Add(nozzle)) list.Add(nozzle);
+            field.SetValue(owner, list.ToArray());
         }
 
         static void BindEngine(Turbojet jet)
@@ -193,8 +237,9 @@ namespace Wyvern
             Tune(jet,donor,"turbineAudioVolume",1f);
         }
 
-        static void BindNozzle(JetNozzle nozzle)
+        static void BindNozzle(Aircraft owner, JetNozzle nozzle)
         {
+            EnsureNozzleRegistered(owner, nozzle);
             var donor = template != null ? template.GetComponentInChildren<JetNozzle>(true) : null;
             Tune(nozzle,donor,"thrustAudioVolume",1f);
             var field = AccessTools.Field(typeof(JetNozzle),"afterburners");

@@ -1,4 +1,4 @@
-X-02S Strike Wyvern 0.9.44 - PORTABLE TEST BUILD
+X-02S Strike Wyvern 0.9.45 - PORTABLE TEST BUILD
 
 Exterior model by Boris Chung (BorisBC), used with permission
 https://sketchfab.com/3d-models/x-02s-strike-wyvern-2e0fc9ab03e44b30817d53ff9c3c2d21
@@ -10,9 +10,9 @@ distribution, rehosting and redistribution of the assets or this build are
 prohibited without written permission from the applicable rights holders.
 Keep this attribution with the mod.
 
-Requires Nuclear Option 0.35.3, BepInEx 5.4.23.6 and Blueprinter 2.2.1.
+Requires Nuclear Option 0.35.4, BepInEx 5.4.23.6 and Blueprinter 2.2.2.
 Close the game and move the previous Wyvern folder and older Blueprinter DLLs
-outside BepInEx. Install Blueprinter 2.2.1 in BepInEx\plugins.
+outside BepInEx. Install Blueprinter 2.2.2 in BepInEx\plugins.
 For release ZIPs, extract X02S_Strike_Wyvern directly into BepInEx\plugins.
 For test ZIPs containing a BepInEx folder, extract into the game directory.
 Keep the plugin files together. Restore personal music and liveries separately.

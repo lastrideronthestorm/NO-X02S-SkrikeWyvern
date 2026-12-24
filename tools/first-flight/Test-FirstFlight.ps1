@@ -33,8 +33,8 @@ if ($Cosmetics) {
 if (Get-Process NuclearOption -ErrorAction SilentlyContinue) {
     throw 'Close the existing Nuclear Option client before starting an isolated test.'
 }
-if (!(Test-Path -LiteralPath (Join-Path $pluginPath 'Blueprinter_2.2.1.dll') -PathType Leaf)) {
-    throw 'This test requires the Blueprinter 2.2.1 runtime in BepInEx/plugins.'
+if (!(Test-Path -LiteralPath (Join-Path $pluginPath 'Blueprinter_2.2.2.dll') -PathType Leaf)) {
+    throw 'This test requires the Blueprinter 2.2.2 runtime in BepInEx/plugins.'
 }
 if (Test-Path -LiteralPath $modPluginDir) {
     throw "A test artifact folder is already installed at $modPluginDir"
@@ -78,10 +78,10 @@ try {
   "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, tandem pilot and WSO cockpit visuals, deployable ventral EML railgun with custom HUD icon, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, recessed panoramic four-zone cockpit MFD, carrier compatibility, drop-in custom PNG liveries, and drop-in WyvernMusic custom soundtrack support.",
   "artifact": {
     "fileName": "WyvernFlight.dll",
-    "version": "0.9.44",
+    "version": "0.9.45",
     "category": "release",
     "type": "plugin",
-    "gameVersion": "0.35.3",
+    "gameVersion": "0.35.4",
     "downloadUrl": null,
     "downloadURL": null,
     "hash": "sha256:$companionHash",
