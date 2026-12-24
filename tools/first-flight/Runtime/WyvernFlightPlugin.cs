@@ -14,7 +14,7 @@ using UnityEngine;
 namespace Wyvern
 {
     [BepInDependency("com.nikkorap.blueprinter", "2.2.2")]
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.45")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.46")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -49,6 +49,16 @@ namespace Wyvern
             WyvernMusicController.Initialize(gameObject, harmony);
             WyvernEmlHud.Initialize(gameObject);
 
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(AeroPart), "Awake"),
+                prefix: new HarmonyMethod(typeof(WyvernMotion), nameof(WyvernMotion.ReinforceAeroPartAwake)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(AeroPart), "CreateJoints"),
+                postfix: new HarmonyMethod(typeof(WyvernMotion), nameof(WyvernMotion.ConfigureRigidBodySolver)));
+            var setComplexPhysics = AccessTools.DeclaredMethod(typeof(Aircraft), "SetComplexPhysics");
+            if (setComplexPhysics != null)
+            {
+                harmony.Patch(setComplexPhysics,
+                    postfix: new HarmonyMethod(typeof(WyvernMotion), nameof(WyvernMotion.OnSetComplexPhysics)));
+            }
             harmony.Patch(AccessTools.DeclaredMethod(typeof(AeroPart), "OnCollisionStay", new[] { typeof(Collision) }),
                 prefix: new HarmonyMethod(typeof(WyvernMotion), nameof(WyvernMotion.AllowContactEffects)));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(ControlSurface), "UpdateJobFields"),
@@ -668,6 +678,18 @@ namespace Wyvern
             AccessTools.FieldRefAccess<Turbojet, float>("thrustRatio");
         private static readonly AccessTools.FieldRef<AeroPart, float> PartDragArea =
             AccessTools.FieldRefAccess<AeroPart, float>("dragArea");
+        private static readonly AccessTools.FieldRef<AeroPart, PartJoint[]> AeroPartJoints =
+            AccessTools.FieldRefAccess<AeroPart, PartJoint[]>("joints");
+        private static readonly System.Reflection.FieldInfo PartAttachInfo = AccessTools.Field(typeof(UnitPart), "attachInfo");
+        private static readonly System.Reflection.FieldInfo AttachStrength =
+            PartAttachInfo == null ? null : AccessTools.Field(PartAttachInfo.FieldType, "Strength");
+        private static readonly HashSet<string> ReinforcedAirframeParts = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "wing1_L", "wing1_R", "wing2_L", "wing2_R", "wingtip_L", "wingtip_R",
+            "wing1_FL", "wing1_FR", "wing2_FL", "wing2_FR",
+            "flap_L", "flap_R", "aileron_L", "aileron_R",
+            "wingRoot_L", "wingRoot_R", "tail_L", "tail_R", "elevator_L", "elevator_R", "tail",
+        };
         private static readonly AccessTools.FieldRef<TailHook, float> HookDeployedAmount =
             AccessTools.FieldRefAccess<TailHook, float>("deployedAmount");
         private static readonly AccessTools.FieldRef<BayDoor, float> BayDoorOpenAmount =
@@ -770,6 +792,7 @@ namespace Wyvern
         private UnitPart wingtipPartR;
         private Collider wingtipColliderL;
         private Collider wingtipColliderR;
+        private Collider[] airframeColliders;
         private float baseRcs;
         private float appliedRcsDelta;
         private float nozzleOpen;
@@ -862,12 +885,40 @@ namespace Wyvern
             leftPivot = Array.Find(model, t => t.name == "PortWingtip_41");
             rightPivot = Array.Find(model, t => t.name == "StarWingtip_74");
             surfaces = Bindings.Surfaces.Select(binding => new Surface(Find(allNodes, binding.FlightHinge),
-                Find(model, binding.ModelPivot), binding.ComposesWithWings && wingLeft != null && wingRight != null)).ToArray();
+                Find(model, binding.ModelPivot), binding.ComposesWithWings && wingLeft != null && wingRight != null,
+                binding.AngleSign, binding.WingSide)).ToArray();
             engines = owner.GetComponentsInChildren<Turbojet>(true);
             presentation = WyvernPresentation.Bind(owner, allNodes, engines);
             damageVisuals = WyvernDamageVisuals.Bind(owner, model);
 
             var aeroParts = owner.GetComponentsInChildren<AeroPart>(true);
+            var reinforcedAwake = 0;
+            var reinforcedLate = 0;
+            var collectedColliders = new List<Collider>();
+            foreach (var part in aeroParts)
+            {
+                if (part == null)
+                    continue;
+                if (ReinforcedAirframeParts.Contains(part.name))
+                {
+                    var changed = ReinforcePartJoints(part, true);
+                    reinforcedLate += changed;
+                    var joints = AeroPartJoints(part);
+                    if (joints != null)
+                    {
+                        foreach (var joint in joints)
+                            if (joint != null && joint.solverIterations >= 14)
+                                reinforcedAwake++;
+                    }
+                }
+                foreach (var col in part.GetComponentsInChildren<Collider>(true))
+                {
+                    if (col != null && !col.isTrigger && col.GetComponentInParent<LandingGear>() == null)
+                        collectedColliders.Add(col);
+                }
+            }
+            airframeColliders = collectedColliders.Distinct().ToArray();
+            RefreshInternalColliderIgnores();
             wingLiftEntries = new[]
             {
                 ("wing1_L", true), ("wing2_L", true), ("wingtip_L", true),
@@ -945,7 +996,7 @@ namespace Wyvern
             if (gearTrack != null)
                 gearTrack.SampleAnimation(visual, MapGearClipFraction(extension) * gearTrack.length);
             ready = true;
-            WyvernFlightPlugin.FlightLog.LogInfo("Bound X-02S gear and " + surfaces.Length + " flight hinges.");
+            WyvernFlightPlugin.FlightLog.LogInfo($"Bound X-02S gear, {surfaces.Length} flight hinges, {reinforcedAwake} reinforced joints (late={reinforcedLate}), and {airframeColliders.Length} airframe colliders.");
         }
 
         internal void AttachStatusDisplayController(WyvernStatusDisplayController controller)
@@ -1044,7 +1095,7 @@ namespace Wyvern
             presentation?.Update(wingState, Mathf.Max(0f, lastHookAmount), damageVisuals);
             var largestDeflection = 0f;
             foreach (var surface in surfaces)
-                largestDeflection = Mathf.Max(largestDeflection, surface.Update());
+                largestDeflection = Mathf.Max(largestDeflection, surface.Update(wingState.LeftPos, wingState.RightPos));
             RecordFlight(state, speed, largestDeflection);
         }
 
@@ -1646,6 +1697,101 @@ namespace Wyvern
 
         private float nextContactLog;
 
+        internal static void ReinforceAeroPartAwake(AeroPart __instance)
+        {
+            if (__instance == null)
+                return;
+            ReinforcePartJoints(__instance, false);
+        }
+
+        private static int ReinforcePartJoints(AeroPart part, bool updateAttachStrength)
+        {
+            if (part == null || !ReinforcedAirframeParts.Contains(part.name))
+                return 0;
+            var owner = part.parentUnit as Aircraft ?? part.GetComponentInParent<Aircraft>();
+            if (owner == null || owner.definition == null || owner.definition.jsonKey != Bindings.AircraftId)
+                return 0;
+            var joints = AeroPartJoints(part);
+            if (joints == null || joints.Length == 0)
+                return 0;
+            var updated = 0;
+            for (var i = 0; i < joints.Length; i++)
+            {
+                var joint = joints[i];
+                if (joint == null || joint.solverIterations >= 14)
+                    continue;
+                joint.breakForce = Mathf.Max(joint.breakForce * 3.5f, 250000f);
+                joint.breakTorque = Mathf.Max(joint.breakTorque * 5.0f, 400000f);
+                // Keep strictly < 20 so AeroPart.CreateJoints creates FixedJoint rather than a spring HingeJoint.
+                joint.solverIterations = 14;
+                updated++;
+            }
+            if (updated > 0 && updateAttachStrength && joints[0] != null)
+            {
+                // AttachInfo is private. Write the boxed struct back after changing its field.
+                var info = PartAttachInfo?.GetValue(part);
+                if (info != null && AttachStrength != null)
+                {
+                    AttachStrength.SetValue(info, joints[0].breakForce + joints[0].breakTorque);
+                    PartAttachInfo.SetValue(part, info);
+                }
+            }
+            return updated;
+        }
+
+        internal static void ConfigureRigidBodySolver(AeroPart __instance)
+        {
+            if (__instance == null || __instance.rb == null || !ReinforcedAirframeParts.Contains(__instance.name))
+                return;
+            var owner = __instance.parentUnit as Aircraft;
+            if (owner == null || owner.definition == null || owner.definition.jsonKey != Bindings.AircraftId)
+                return;
+            __instance.rb.solverIterations = Mathf.Max(__instance.rb.solverIterations, 14);
+            __instance.rb.solverVelocityIterations = Mathf.Max(__instance.rb.solverVelocityIterations, 6);
+        }
+
+        internal static void OnSetComplexPhysics(Aircraft __instance)
+        {
+            if (__instance == null)
+                return;
+            var motion = __instance.GetComponent<WyvernMotion>();
+            motion?.RefreshInternalColliderIgnores();
+        }
+
+        internal void RefreshInternalColliderIgnores()
+        {
+            if (airframeColliders == null || airframeColliders.Length < 2)
+                return;
+            for (var i = 0; i < airframeColliders.Length; i++)
+            {
+                var a = airframeColliders[i];
+                if (a == null || !a.enabled || !a.gameObject.activeInHierarchy)
+                    continue;
+                for (var j = i + 1; j < airframeColliders.Length; j++)
+                {
+                    var b = airframeColliders[j];
+                    if (b == null || !b.enabled || !b.gameObject.activeInHierarchy)
+                        continue;
+                    if (a.attachedRigidbody != b.attachedRigidbody)
+                        Physics.IgnoreCollision(a, b, true);
+                }
+            }
+        }
+
+        private void IgnoreInternalCollisionsFor(Collider target)
+        {
+            if (target == null || !target.enabled || !target.gameObject.activeInHierarchy || airframeColliders == null)
+                return;
+            for (var i = 0; i < airframeColliders.Length; i++)
+            {
+                var other = airframeColliders[i];
+                if (other == null || other == target || !other.enabled || !other.gameObject.activeInHierarchy)
+                    continue;
+                if (target.attachedRigidbody != other.attachedRigidbody)
+                    Physics.IgnoreCollision(target, other, true);
+            }
+        }
+
         internal static bool AllowContactEffects(AeroPart __instance, Collision __0)
         {
             if (!(__instance.parentUnit is Aircraft owner) || owner.definition?.jsonKey != Bindings.AircraftId ||
@@ -1661,8 +1807,8 @@ namespace Wyvern
             if (other == null)
                 return true;
             var part = other.GetComponentInParent<UnitPart>();
-            var internalContact = other.GetComponentInParent<Aircraft>() == owner &&
-                (part == null || (part.parentUnit == owner && !PartDetached(part)));
+            var otherOwner = part != null ? part.parentUnit : other.GetComponentInParent<Aircraft>();
+            var internalContact = otherOwner == owner && (part == null || !PartDetached(part));
             if (Time.time >= motion.nextContactLog)
             {
                 motion.nextContactLog = Time.time + 2f;
@@ -1770,13 +1916,21 @@ namespace Wyvern
             {
                 var activeL = leftPos >= 0.35f;
                 if (wingtipColliderL.enabled != activeL)
+                {
                     wingtipColliderL.enabled = activeL;
+                    if (activeL)
+                        IgnoreInternalCollisionsFor(wingtipColliderL);
+                }
             }
             if (wingtipColliderR != null && wingtipPartR != null && !PartDetached(wingtipPartR))
             {
                 var activeR = rightPos >= 0.35f;
                 if (wingtipColliderR.enabled != activeR)
+                {
                     wingtipColliderR.enabled = activeR;
+                    if (activeR)
+                        IgnoreInternalCollisionsFor(wingtipColliderR);
+                }
             }
         }
 
@@ -2082,17 +2236,21 @@ namespace Wyvern
             private readonly Quaternion reverseRest;
             private readonly Quaternion pivotRest;
             private readonly bool composesWithWings;
+            private readonly float angleSign;
+            private readonly int wingSide;
             private readonly float deadbandDeg;
             private readonly float smoothTime;
             private float filteredTarget;
             private float smoothedAngle;
             private float angleVelocity;
 
-            internal Surface(Transform hinge, Transform pivot, bool composesWithWings)
+            internal Surface(Transform hinge, Transform pivot, bool composesWithWings, float angleSign, int wingSide)
             {
                 this.hinge = hinge;
                 this.pivot = pivot;
                 this.composesWithWings = composesWithWings;
+                this.angleSign = angleSign;
+                this.wingSide = wingSide;
                 // Wing-root/aft tailerons compose with wing fold and amplify 50 Hz FBW micro-reversals.
                 deadbandDeg = composesWithWings ? 0.35f : 0.15f;
                 smoothTime = composesWithWings ? 0.08f : 0.045f;
@@ -2100,22 +2258,28 @@ namespace Wyvern
                 pivotRest = pivot.localRotation;
             }
 
-            internal float Update()
+            internal float Update(float leftWingPos, float rightWingPos)
             {
                 if (hinge == null || pivot == null)
                     return 0f;
+                var foldScale = wingSide == 0
+                    ? 1f
+                    : Mathf.InverseLerp(0.45f, 0.85f, wingSide < 0 ? leftWingPos : rightWingPos);
                 var deflection = reverseRest * hinge.localRotation;
                 var sign = deflection.w < 0f ? -1f : 1f;
-                var rawAngle = 2f * Mathf.Atan2(deflection.x * sign, deflection.w * sign) * Mathf.Rad2Deg;
+                var rawAngle = 2f * Mathf.Atan2(deflection.x * sign, deflection.w * sign) * Mathf.Rad2Deg * angleSign * foldScale;
                 var dt = Time.deltaTime;
                 if (dt > 0f)
                 {
+                    if (wingSide != 0 && foldScale < 0.99f)
+                        filteredTarget = Mathf.Clamp(filteredTarget, -35f * foldScale, 35f * foldScale);
                     if (rawAngle > filteredTarget + deadbandDeg)
                         filteredTarget = rawAngle - deadbandDeg;
                     else if (rawAngle < filteredTarget - deadbandDeg)
                         filteredTarget = rawAngle + deadbandDeg;
                     if (Mathf.Abs(rawAngle) <= 0.05f)
-                        filteredTarget = Mathf.MoveTowards(filteredTarget, 0f, dt * 8f);
+                        filteredTarget = Mathf.MoveTowards(filteredTarget, 0f,
+                            dt * (wingSide != 0 && foldScale < 0.99f ? 120f : 8f));
                     smoothedAngle = Mathf.SmoothDamp(smoothedAngle, filteredTarget, ref angleVelocity,
                         smoothTime, Mathf.Infinity, dt);
                     if (Mathf.Abs(smoothedAngle) < 0.005f && Mathf.Abs(filteredTarget) < 0.005f)

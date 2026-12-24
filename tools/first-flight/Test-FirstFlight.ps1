@@ -23,7 +23,7 @@ $loaderLog = Join-Path $Output "bepinex-$runName.log"
 if ($StartupOnly -and ($AutomatedFlight -or $Cosmetics)) { throw 'Choose either -StartupOnly or a flight probe.' }
 if ($Cosmetics) {
     $AutomatedFlight = $true
-    foreach ($override in @('X02S_PROBE_AIRCRAFT', 'X02S_PROBE_SPAWN_ONLY', 'X02S_PROBE_RESPAWN_ONLY', 'X02S_PROBE_MENU_ONLY', 'X02S_PROBE_WEAPONS', 'X02S_PROBE_AIRBORNE_LOADOUT', 'X02S_PROBE_PRESENTATION', 'X02S_PROBE_DAMAGE_AND_LIVERY', 'X02S_PROBE_DAMAGE_ZONES', 'X02S_PROBE_TAILSTRIKE', 'X02S_PROBE_GEAR_DOORS')) {
+    foreach ($override in @('X02S_PROBE_AIRCRAFT', 'X02S_PROBE_SPAWN_ONLY', 'X02S_PROBE_RESPAWN_ONLY', 'X02S_PROBE_MENU_ONLY', 'X02S_PROBE_WEAPONS', 'X02S_PROBE_AIRBORNE_LOADOUT', 'X02S_PROBE_PRESENTATION', 'X02S_PROBE_DAMAGE_AND_LIVERY', 'X02S_PROBE_DAMAGE_ZONES', 'X02S_PROBE_TAILSTRIKE', 'X02S_PROBE_GEAR_DOORS', 'X02S_PROBE_WING_STRESS')) {
         if ([Environment]::GetEnvironmentVariable($override)) {
             throw "Clear $override before using -Cosmetics."
         }
@@ -78,7 +78,7 @@ try {
   "description": "Playable X-02S Strike Wyvern multirole stealth fighter with variable-geometry folding wings and V-tail, tandem pilot and WSO cockpit visuals, deployable ventral EML railgun with custom HUD icon, animated port 27 mm cannon hatch, retractable side weapon bays, animated flare countermeasure doors, fitted hitboxes, recessed panoramic four-zone cockpit MFD, carrier compatibility, drop-in custom PNG liveries, and drop-in WyvernMusic custom soundtrack support.",
   "artifact": {
     "fileName": "WyvernFlight.dll",
-    "version": "0.9.45",
+    "version": "0.9.46",
     "category": "release",
     "type": "plugin",
     "gameVersion": "0.35.4",
@@ -149,6 +149,7 @@ try {
             elseif ($env:X02S_PROBE_WEAPONS) { 'Weapons verified:' }
             elseif ($env:X02S_PROBE_TAILSTRIKE) { 'Tailstrike clearance verified:' }
             elseif ($env:X02S_PROBE_GEAR_DOORS) { 'Gear doors verified:' }
+            elseif ($env:X02S_PROBE_WING_STRESS) { 'Wing stress verified:' }
             elseif ($env:X02S_PROBE_DAMAGE_AND_LIVERY) { 'Damage and livery verified:' }
             elseif ($env:X02S_PROBE_DAMAGE_ZONES) { 'Damage zones audit complete:' }
             elseif ($env:X02S_PROBE_AIRBORNE_LOADOUT) { 'Airborne loadout verified:' }

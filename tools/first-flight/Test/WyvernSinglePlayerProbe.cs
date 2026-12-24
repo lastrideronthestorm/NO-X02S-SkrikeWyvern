@@ -521,6 +521,7 @@ namespace Wyvern
             var weaponsOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_WEAPONS"));
             var tailstrikeOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_TAILSTRIKE"));
             var gearDoorsOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_GEAR_DOORS"));
+            var wingStress = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_WING_STRESS"));
             var damageAndLivery = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_DAMAGE_AND_LIVERY"));
             var damageZones = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_DAMAGE_ZONES"));
             var airborneLoadout = Environment.GetEnvironmentVariable("X02S_PROBE_AIRBORNE_LOADOUT");
@@ -965,6 +966,12 @@ namespace Wyvern
             if (gearDoorsOnly)
             {
                 foreach (var step in CheckGearDoorAnimation(plane))
+                    yield return step;
+                yield break;
+            }
+            if (wingStress)
+            {
+                foreach (var step in CheckWingStressAndFolding(plane))
                     yield return step;
                 yield break;
             }
@@ -3549,6 +3556,277 @@ namespace Wyvern
             chaseCapture = Vector3.zero;
             chaseTarget = Vector3.zero;
             Logger.LogInfo($"Gear doors verified: retractRear={totalRetractAngleRear:F1} deg, retractNose={totalRetractAngleNose:F1} deg, maxRetractStep={maxRetractStepDeg:F1} deg, closeFrames={midCloseFrames}, closeDuration={closeBandDuration:F2}s, maxExtendStep={maxExtendStepDeg:F1} deg, openFrames={midOpenFrames}.");
+        }
+
+        private IEnumerable<object> CheckWingStressAndFolding(Aircraft plane)
+        {
+            var pilot = plane.pilots[0];
+            pilot.SwitchState(pilot.playerState);
+            driven = plane;
+            brake = 0f;
+            throttle = 1.0f;
+            pitch = 0f;
+            roll = 0f;
+
+            var motion = plane.GetComponent("WyvernMotion")
+                ?? throw new InvalidOperationException("Wing stress probe requires WyvernMotion.");
+            var motionType = motion.GetType();
+            var currentWingStateProp = AccessTools.Property(motionType, "CurrentWingState")
+                ?? throw new InvalidOperationException("WyvernMotion.CurrentWingState missing.");
+            var surfacesField = AccessTools.Field(motionType, "surfaces")
+                ?? throw new InvalidOperationException("WyvernMotion.surfaces missing.");
+            var surfaceInstances = (Array)surfacesField.GetValue(motion);
+            var surfaceType = surfaceInstances.GetValue(0).GetType();
+            var pivotField = AccessTools.Field(surfaceType, "pivot");
+            var pivotRestField = AccessTools.Field(surfaceType, "pivotRest");
+            var smoothedAngleField = AccessTools.Field(surfaceType, "smoothedAngle");
+
+            var wingSurfaceNames = new[] { "PortFlapSub_32", "StarFlapSub_60", "PortFlapMain_34", "StarFlapMain_62" };
+            var wingSurfaces = new Dictionary<string, (object Surface, Transform Pivot, Quaternion RestRotation)>(StringComparer.Ordinal);
+            foreach (var item in surfaceInstances)
+            {
+                var pivot = (Transform)pivotField.GetValue(item);
+                if (pivot != null && wingSurfaceNames.Contains(pivot.name))
+                    wingSurfaces[pivot.name] = (item, pivot, (Quaternion)pivotRestField.GetValue(item));
+            }
+            if (wingSurfaces.Count != wingSurfaceNames.Length)
+                throw new InvalidOperationException($"Expected {wingSurfaceNames.Length} wing flap/aileron surfaces, found {wingSurfaces.Count}.");
+
+            float GetWingPos(string fieldName)
+            {
+                var state = currentWingStateProp.GetValue(motion);
+                return (float)AccessTools.Field(state.GetType(), fieldName).GetValue(state);
+            }
+
+            float SurfaceLocalCenterY(Transform pivot)
+            {
+                var sumY = 0f;
+                var count = 0;
+                foreach (var mf in pivot.GetComponentsInChildren<MeshFilter>(true))
+                {
+                    if (mf.sharedMesh == null)
+                        continue;
+                    var worldCenter = mf.transform.TransformPoint(mf.sharedMesh.bounds.center);
+                    sumY += plane.transform.InverseTransformPoint(worldCenter).y;
+                    count++;
+                }
+                return count > 0 ? sumY / count : plane.transform.InverseTransformPoint(pivot.position).y;
+            }
+
+            var allParts = plane.partLookup.Where(p => p != null).Distinct().ToArray();
+            void AssertAllPartsIntact(string stage)
+            {
+                foreach (var p in allParts)
+                {
+                    if (p == null)
+                        throw new InvalidOperationException($"Wing stress failed ({stage}): part reference became null.");
+                    if (p.IsDetached() || p.hitPoints < 99.9f)
+                        throw new InvalidOperationException($"Wing stress failed ({stage}): {p.name} detached={p.IsDetached()}, hp={p.hitPoints:F2}, speed={plane.speed:F1} m/s, alt={plane.radarAlt:F1} m.");
+                }
+            }
+
+            float CheckFoldedFlapDeviation(string stage)
+            {
+                var maxDev = 0f;
+                foreach (var kv in wingSurfaces)
+                {
+                    var deg = Quaternion.Angle(kv.Value.RestRotation, kv.Value.Pivot.localRotation);
+                    maxDev = Mathf.Max(maxDev, deg);
+                    if (deg > 0.5f)
+                        throw new InvalidOperationException($"Folded wing surface clipped ({stage}): {kv.Key} deviated {deg:F2} deg from rest pose while folded.");
+                }
+                return maxDev;
+            }
+
+            foreach (var step in ResetRollPose(plane, 420f))
+                yield return step;
+            plane.SetGear(false);
+            CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+            chaseTarget = new Vector3(0f, 0.3f, -4.0f);
+            chaseCapture = new Vector3(0f, 13.5f, -7.5f);
+
+            var foldDeadline = Time.realtimeSinceStartup + 15f;
+            while (plane.gearState != LandingGear.GearState.LockedRetracted ||
+                GetWingPos("LeftPos") > 0.01f || GetWingPos("RightPos") > 0.01f)
+            {
+                AssertAllPartsIntact("waiting for auto-fold");
+                CheckDeadline(foldDeadline, $"Wing stress fold timeout: gear={plane.gearState}, L={GetWingPos("LeftPos"):F2}, R={GetWingPos("RightPos"):F2}, speed={plane.speed:F1}.");
+                DismissPause();
+                yield return null;
+            }
+
+            // Allow one extra frame after fold completion for flap SmoothDamp to settle below 0.5 deg.
+            yield return null;
+            yield return null;
+
+            if (Environment.GetEnvironmentVariable("X02S_PROBE_WING_STRESS") == "endurance")
+            {
+                var start = Time.time;
+                var report = start;
+                while (Time.time - start < 60f)
+                {
+                    AssertAllPartsIntact("sustained flight");
+                    if (GetWingPos("LeftPos") > .01f || GetWingPos("RightPos") > .01f)
+                        throw new InvalidOperationException("Wings opened during folded endurance run.");
+                    CheckFoldedFlapDeviation("sustained flight");
+                    pitch = Mathf.Clamp(plane.rb.linearVelocity.y * .01f, -.3f, .3f);
+                    if (Time.time >= report)
+                    {
+                        Logger.LogInfo($"Folded endurance t={Time.time-start:F1}s, speed={plane.speed:F1}, alt={plane.radarAlt:F1}");
+                        report += 10f;
+                    }
+                    yield return null;
+                }
+                pitch = 0f;
+                Logger.LogInfo("Folded endurance verified for 60 seconds.");
+            }
+
+            // Gear retraction bleeds speed. Start the measured run with the wings folded.
+            foreach (var step in ResetRollPose(plane, 510f))
+                yield return step;
+            var maxSpeed = plane.speed;
+            var maxFoldedDev = 0f;
+            var segments = new (string Name, float Duration, float Roll, float Pitch, string Shot, Vector3 Cam, bool DoPause)[]
+            {
+                ("folded-roll-L", 4.0f, -1.0f, -0.35f, "wing-stress-folded-roll-L", new Vector3(-5.0f, 7.5f, -8.5f), false),
+                ("folded-roll-R", 4.0f, 1.0f, -0.35f, "wing-stress-folded-roll-R", new Vector3(5.0f, 7.5f, -8.5f), false),
+                ("folded-high-g-pause", 4.0f, 0.0f, -0.85f, null, new Vector3(0f, 13.5f, -7.5f), true),
+                ("folded-dash", 3.0f, 0.0f, 0.0f, "wing-stress-folded-top", new Vector3(0f, 13.5f, -7.5f), false),
+            };
+            foreach (var seg in segments)
+            {
+                roll = seg.Roll;
+                pitch = seg.Pitch;
+                throttle = 1.0f;
+                chaseCapture = seg.Cam;
+                var segStart = Time.time;
+                var segEnd = segStart + seg.Duration;
+                var shotTaken = seg.Shot == null;
+                var pauseDone = !seg.DoPause;
+                var nextLog = segStart;
+                while (Time.time < segEnd)
+                {
+                    if (!pauseDone && Time.time - segStart >= 1.5f)
+                    {
+                        pauseDone = true;
+                        var pauseUntil = Time.realtimeSinceStartup + 0.3f;
+                        Time.timeScale = 0f;
+                        while (Time.realtimeSinceStartup < pauseUntil)
+                            yield return null;
+                        Time.timeScale = 1f;
+                        Logger.LogInfo($"Wing stress pause/unpause cycle completed at speed={plane.speed:F1} m/s.");
+                    }
+                    maxSpeed = Mathf.Max(maxSpeed, plane.speed);
+                    AssertAllPartsIntact(seg.Name);
+                    maxFoldedDev = Mathf.Max(maxFoldedDev, CheckFoldedFlapDeviation(seg.Name));
+                    if (!shotTaken && Time.time - segStart >= seg.Duration * 0.5f)
+                    {
+                        shotTaken = true;
+                        yield return new WaitForEndOfFrame();
+                        Capture(seg.Shot);
+                        yield return new WaitForEndOfFrame();
+                    }
+                    if (Time.time >= nextLog)
+                    {
+                        Logger.LogInfo($"Wing stress {seg.Name}: speed={plane.speed:F1} m/s, alt={plane.radarAlt:F1} m, maxFoldedDev={maxFoldedDev:F2} deg.");
+                        nextLog = Time.time + 1.0f;
+                    }
+                    DismissPause();
+                    yield return null;
+                }
+            }
+
+            if (maxSpeed < 450f)
+                throw new InvalidOperationException($"Wing stress test did not reach >= 450 m/s (maxSpeed={maxSpeed:F1} m/s).");
+
+            // Spread-wing roll symmetry check: verify Port and Starboard flaps/ailerons deflect oppositely.
+            roll = 0f;
+            pitch = 0f;
+            throttle = 0.25f;
+            foreach (var step in ResetRollPose(plane, 155f))
+                yield return step;
+            var spreadDeadline = Time.realtimeSinceStartup + 15f;
+            while (GetWingPos("LeftPos") < 0.99f || GetWingPos("RightPos") < 0.99f)
+            {
+                if (plane.speed > 180f)
+                    throttle = 0.05f;
+                else if (plane.speed < 130f)
+                    throttle = 0.45f;
+                else
+                    throttle = 0.25f;
+                AssertAllPartsIntact("waiting for spread");
+                CheckDeadline(spreadDeadline, $"Wing stress spread timeout: L={GetWingPos("LeftPos"):F2}, R={GetWingPos("RightPos"):F2}, speed={plane.speed:F1}.");
+                DismissPause();
+                yield return null;
+            }
+            yield return new WaitForSeconds(0.5f);
+            var neutralY = wingSurfaces.ToDictionary(kv => kv.Key, kv => SurfaceLocalCenterY(kv.Value.Pivot), StringComparer.Ordinal);
+            var neutralAng = wingSurfaces.ToDictionary(kv => kv.Key, kv => (float)smoothedAngleField.GetValue(kv.Value.Surface), StringComparer.Ordinal);
+
+            chaseTarget = new Vector3(0f, 0.3f, -4.0f);
+            chaseCapture = new Vector3(0f, 9.5f, -12.5f);
+            roll = 1.0f;
+            pitch = 0f;
+            var rollHoldEnd = Time.time + 1.0f;
+            while (Time.time < rollHoldEnd)
+            {
+                throttle = plane.speed > 175f ? 0.05f : 0.30f;
+                if (GetWingPos("LeftPos") < 0.95f || GetWingPos("RightPos") < 0.95f)
+                    throw new InvalidOperationException($"Wings started folding during spread roll check (L={GetWingPos("LeftPos"):F2}, R={GetWingPos("RightPos"):F2}, speed={plane.speed:F1}).");
+                DismissPause();
+                yield return null;
+            }
+            yield return new WaitForEndOfFrame();
+            Capture("wing-stress-spread-roll");
+            yield return new WaitForEndOfFrame();
+
+            var subPortDy = SurfaceLocalCenterY(wingSurfaces["PortFlapSub_32"].Pivot) - neutralY["PortFlapSub_32"];
+            var subStarDy = SurfaceLocalCenterY(wingSurfaces["StarFlapSub_60"].Pivot) - neutralY["StarFlapSub_60"];
+            var mainPortDy = SurfaceLocalCenterY(wingSurfaces["PortFlapMain_34"].Pivot) - neutralY["PortFlapMain_34"];
+            var mainStarDy = SurfaceLocalCenterY(wingSurfaces["StarFlapMain_62"].Pivot) - neutralY["StarFlapMain_62"];
+            var subPortAng = (float)smoothedAngleField.GetValue(wingSurfaces["PortFlapSub_32"].Surface) - neutralAng["PortFlapSub_32"];
+            var subStarAng = (float)smoothedAngleField.GetValue(wingSurfaces["StarFlapSub_60"].Surface) - neutralAng["StarFlapSub_60"];
+            var mainPortAng = (float)smoothedAngleField.GetValue(wingSurfaces["PortFlapMain_34"].Surface) - neutralAng["PortFlapMain_34"];
+            var mainStarAng = (float)smoothedAngleField.GetValue(wingSurfaces["StarFlapMain_62"].Surface) - neutralAng["StarFlapMain_62"];
+            Logger.LogInfo($"Spread roll deflection (roll=+1): Sub dY=(L:{subPortDy:+0.0000;-0.0000;0.0000}, R:{subStarDy:+0.0000;-0.0000;0.0000}) dAng=(L:{subPortAng:+0.0;-0.0;0.0}, R:{subStarAng:+0.0;-0.0;0.0}); Main dY=(L:{mainPortDy:+0.0000;-0.0000;0.0000}, R:{mainStarDy:+0.0000;-0.0000;0.0000}) dAng=(L:{mainPortAng:+0.0;-0.0;0.0}, R:{mainStarAng:+0.0;-0.0;0.0}).");
+            if (Mathf.Abs(subPortDy) < 0.008f || Mathf.Abs(subStarDy) < 0.008f || subPortDy * subStarDy >= 0f)
+                throw new InvalidOperationException($"Spread aileron symmetry check failed: Port dY={subPortDy:+0.0000;-0.0000;0.0000}, Star dY={subStarDy:+0.0000;-0.0000;0.0000}, dAng=({subPortAng:+0.0;-0.0;0.0},{subStarAng:+0.0;-0.0;0.0}).");
+            if (Mathf.Abs(mainPortDy) < 0.008f || Mathf.Abs(mainStarDy) < 0.008f || mainPortDy * mainStarDy >= 0f)
+                throw new InvalidOperationException($"Spread main flap symmetry check failed: Port dY={mainPortDy:+0.0000;-0.0000;0.0000}, Star dY={mainStarDy:+0.0000;-0.0000;0.0000}, dAng=({mainPortAng:+0.0;-0.0;0.0},{mainStarAng:+0.0;-0.0;0.0}).");
+
+            // Damage the outer panel first, then the adjacent surfaces that can still bridge it.
+            roll = 0f;
+            var wing2L = allParts.Single(p => p.name == "wing2_L");
+            var intactJoints = wing2L.GetComponents<Joint>();
+            if (intactJoints.Length == 0 || intactJoints.Any(j => j.breakForce <= 0f))
+                throw new InvalidOperationException("Wing missing live joints before damage.");
+            wing2L.TakeDamage(50000f, 50000f, 1f, 0f, 0f, PersistentID.None);
+            // TakeDamage weakens joints but does not simulate the projectile's impulse.
+            yield return new WaitForFixedUpdate();
+            if (!wing2L.IsDetached())
+            {
+                if (intactJoints.Any(j => j != null && j.breakForce > 0f))
+                    throw new InvalidOperationException("Wing retained joint strength after lethal damage.");
+                Logger.LogInfo($"Lethal damage disabled {intactJoints.Length} wing joints.");
+                foreach (var neighbor in allParts.Where(part => part.name == "wingtip_L" ||
+                    part.name == "wing2_FL" || part.name == "aileron_L"))
+                    neighbor.TakeDamage(50000f, 50000f, 1f, 0f, 0f, PersistentID.None);
+                // Native CheckAttachment requires both positional and angular separation.
+                wing2L.rb.AddForceAtPosition(-plane.transform.up * 12f,
+                    wing2L.rb.worldCenterOfMass + plane.transform.forward, ForceMode.VelocityChange);
+            }
+            var detachDeadline = Time.realtimeSinceStartup + 5f;
+            while (!wing2L.IsDetached() && Time.realtimeSinceStartup < detachDeadline)
+            {
+                DismissPause();
+                yield return null;
+            }
+            if (!wing2L.IsDetached())
+                throw new InvalidOperationException($"Reinforced wing2_L did not detach after lethal combat damage (hp={wing2L.hitPoints:F1}).");
+
+            chaseCapture = Vector3.zero;
+            chaseTarget = Vector3.zero;
+            Logger.LogInfo($"Wing stress verified: maxSpeed={maxSpeed:F1} m/s, parts={allParts.Length} intact during stress+pause, maxFoldedDev={maxFoldedDev:F2} deg, spreadSubDy=({subPortDy:+0.0000;-0.0000;0.0000},{subStarDy:+0.0000;-0.0000;0.0000}), spreadMainDy=({mainPortDy:+0.0000;-0.0000;0.0000},{mainStarDy:+0.0000;-0.0000;0.0000}), outerWingBlastDetach=wing2_L.");
         }
 
         private static Bounds LocalColliderEnvelope(Aircraft plane, UnitPart[] parts)

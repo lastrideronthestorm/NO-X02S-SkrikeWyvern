@@ -83,12 +83,12 @@ namespace Wyvern
 
         internal static readonly SurfaceBinding[] Surfaces =
         {
-            new SurfaceBinding("elevatorHinge_L", "PortElevon_52", true),
-            new SurfaceBinding("elevatorHinge_R", "StarElevon_49", true),
-            new SurfaceBinding("aileron_hinge_L", "PortFlapSub_32"),
-            new SurfaceBinding("aileron_hinge_R", "StarFlapSub_60"),
-            new SurfaceBinding("flap_hinge_L1", "PortFlapMain_34"),
-            new SurfaceBinding("flap_hinge_R1", "StarFlapMain_62"),
+            new SurfaceBinding("elevatorHinge_L", "PortElevon_52", true, 1f, 0),
+            new SurfaceBinding("elevatorHinge_R", "StarElevon_49", true, 1f, 0),
+            new SurfaceBinding("aileron_hinge_L", "PortFlapSub_32", false, 1f, -1),
+            new SurfaceBinding("aileron_hinge_R", "StarFlapSub_60", false, -1f, 1),
+            new SurfaceBinding("flap_hinge_L1", "PortFlapMain_34", false, 1f, -1),
+            new SurfaceBinding("flap_hinge_R1", "StarFlapMain_62", false, -1f, 1),
         };
 
         internal struct SurfaceBinding
@@ -96,12 +96,17 @@ namespace Wyvern
             internal readonly string FlightHinge;
             internal readonly string ModelPivot;
             internal readonly bool ComposesWithWings;
+            internal readonly float AngleSign;
+            internal readonly int WingSide;
 
-            internal SurfaceBinding(string flightHinge, string modelPivot, bool composesWithWings = false)
+            internal SurfaceBinding(string flightHinge, string modelPivot, bool composesWithWings = false,
+                float angleSign = 1f, int wingSide = 0)
             {
                 FlightHinge = flightHinge;
                 ModelPivot = modelPivot;
                 ComposesWithWings = composesWithWings;
+                AngleSign = angleSign;
+                WingSide = wingSide;
             }
         }
     }
