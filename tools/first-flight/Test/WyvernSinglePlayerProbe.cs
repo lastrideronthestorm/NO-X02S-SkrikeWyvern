@@ -23,6 +23,7 @@ namespace Wyvern
         private static float brake;
         private static float pitch;
         private static float roll;
+        private static float yaw;
         private static int inputFrames;
         private static string aircraftId;
         private static string spawnedHangarName;
@@ -35,6 +36,8 @@ namespace Wyvern
         private static Rigidbody[] spawnBodies;
         private static int contactsRemaining;
         private static Vector2 cockpitLook;
+        private static Vector3? cockpitTargetWorld;
+        private static float cockpitFov;
         private static Vector3 chaseCapture;
         private static Vector3 chaseTarget;
         private Harmony harmony;
@@ -522,6 +525,9 @@ namespace Wyvern
             var tailstrikeOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_TAILSTRIKE"));
             var gearDoorsOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_GEAR_DOORS"));
             var wingStress = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_WING_STRESS"));
+            var surfacesOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_SURFACES"));
+            var burnerGlowOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_BURNER_GLOW"));
+            var alarmLightsOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_ALARM_LIGHTS"));
             var damageAndLivery = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_DAMAGE_AND_LIVERY"));
             var damageZones = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_DAMAGE_ZONES"));
             var airborneLoadout = Environment.GetEnvironmentVariable("X02S_PROBE_AIRBORNE_LOADOUT");
@@ -715,6 +721,12 @@ namespace Wyvern
                 yield break;
             }
             var board = plane.GetComponentsInChildren<Transform>(true).FirstOrDefault(node => node.name == Bindings.CockpitBoard);
+            if (alarmLightsOnly)
+            {
+                foreach (var step in CheckAlarmLights(plane, board))
+                    yield return step;
+                yield break;
+            }
             if (checkPresentation && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_SPAWN_ONLY")) &&
                 board?.Find(Bindings.IntegratedMfd) != null)
             {
@@ -972,6 +984,34 @@ namespace Wyvern
             if (wingStress)
             {
                 foreach (var step in CheckWingStressAndFolding(plane))
+                    yield return step;
+                yield break;
+            }
+            if (surfacesOnly)
+            {
+                foreach (var step in CheckControlSurfaceAnimations(plane))
+                    yield return step;
+                yield break;
+            }
+            if (burnerGlowOnly)
+            {
+                var burnerPilot = plane.pilots[0];
+                burnerPilot.SwitchState(burnerPilot.playerState);
+                driven = plane;
+                brake = 0f;
+                throttle = 0.82f;
+                foreach (var step in ResetRollPose(plane, 180f))
+                    yield return step;
+                plane.SetGear(false);
+                CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+                var spoolDeadline = Time.realtimeSinceStartup + 20f;
+                while (engines.Any(e => e == null || e.GetRPMRatio() < 0.72f))
+                {
+                    CheckDeadline(spoolDeadline, $"Engines did not spool up for burner glow check: rpm=({string.Join(",", engines.Select(e => e == null ? "null" : e.GetRPMRatio().ToString("F2")))}).");
+                    DismissPause();
+                    yield return null;
+                }
+                foreach (var step in CheckPresentation(plane, burnerPilot, enginesOnly: true))
                     yield return step;
                 yield break;
             }
@@ -1296,8 +1336,9 @@ namespace Wyvern
 
         private static float CosmeticDelta(Quaternion[] before, Quaternion[] after, int part)
         {
-            if (CosmeticParts[part] == "PortElevon_52" || CosmeticParts[part] == "StarElevon_49")
-                return Vector3.Angle(before[part] * Vector3.right, after[part] * Vector3.right);
+            if (CosmeticParts[part] == "PortElevon_52" || CosmeticParts[part] == "StarElevon_49" ||
+                CosmeticParts[part] == "PortCanardTip_54" || CosmeticParts[part] == "StarCanardTip_57")
+                return Vector3.Angle(Quaternion.Inverse(before[part]) * Vector3.right, Quaternion.Inverse(after[part]) * Vector3.right);
             return Quaternion.Angle(before[part], after[part]);
         }
 
@@ -1396,10 +1437,186 @@ namespace Wyvern
             return loadout;
         }
 
+        private static readonly System.Reflection.FieldInfo CockpitCamRenderField =
+            AccessTools.Field(typeof(CameraStateManager), "cockpitCamRender");
+
         private static void AimCockpitCapture(CameraStateManager __0)
         {
-            if (cockpitLook != Vector2.zero)
+            if (cockpitTargetWorld.HasValue)
+            {
+                var up = observed != null ? observed.transform.up : Vector3.up;
+                __0.transform.rotation = Quaternion.LookRotation(cockpitTargetWorld.Value - __0.transform.position, up);
+            }
+            else if (cockpitLook != Vector2.zero)
+            {
                 __0.transform.localRotation = Quaternion.Euler(cockpitLook.x, cockpitLook.y, 0f);
+            }
+            if (cockpitFov > 0f)
+            {
+                if (Camera.main != null)
+                    Camera.main.fieldOfView = cockpitFov;
+                var cockpitCam = CockpitCamRenderField?.GetValue(__0) as Camera;
+                if (cockpitCam != null)
+                    cockpitCam.fieldOfView = cockpitFov;
+            }
+        }
+
+        private IEnumerable<object> CheckAlarmLights(Aircraft plane, Transform board)
+        {
+            if (board == null)
+                throw new InvalidOperationException("Missing WyvernCockpitBoard.");
+            var leftNode = board.Find(Bindings.AlarmLampsLeft)
+                ?? throw new InvalidOperationException("Missing " + Bindings.AlarmLampsLeft + ".");
+            var rightNode = board.Find(Bindings.AlarmBarRight)
+                ?? throw new InvalidOperationException("Missing " + Bindings.AlarmBarRight + ".");
+            var leftRenderer = leftNode.GetComponent<Renderer>()
+                ?? throw new InvalidOperationException(Bindings.AlarmLampsLeft + " missing Renderer.");
+            var rightRenderer = rightNode.GetComponent<Renderer>()
+                ?? throw new InvalidOperationException(Bindings.AlarmBarRight + " missing Renderer.");
+            var lights = plane.cockpitWarningLights;
+            if (lights == null) lights = plane.GetComponentInChildren<CockpitWarningLights>(true);
+            if (lights == null && plane.cockpit != null) lights = plane.cockpit.GetComponentInChildren<CockpitWarningLights>(true);
+            if (lights == null)
+                throw new InvalidOperationException("Missing CockpitWarningLights on local aircraft.");
+
+            var lightRenderersField = AccessTools.Field(typeof(CockpitWarningLights), "lightRenderers");
+            var knownMissilesField = AccessTools.Field(typeof(CockpitWarningLights), "knownMissiles");
+            var missileWarningField = AccessTools.Field(typeof(CockpitWarningLights), "missileWarning");
+
+            var bound = lightRenderersField.GetValue(lights) as Renderer[];
+            if (bound == null || !bound.Contains(leftRenderer) || !bound.Contains(rightRenderer))
+                throw new InvalidOperationException($"CockpitWarningLights.lightRenderers does not contain both alarm lamp renderers (count={bound?.Length ?? 0}).");
+            if (leftRenderer.enabled || rightRenderer.enabled)
+                throw new InvalidOperationException($"Alarm lamps started enabled without missile warning (left={leftRenderer.enabled}, right={rightRenderer.enabled}).");
+
+            var knownMissiles = knownMissilesField.GetValue(lights) as List<Missile>
+                ?? throw new InvalidOperationException("CockpitWarningLights.knownMissiles was null.");
+            var missileWarning = missileWarningField.GetValue(lights) as MissileWarning;
+            var prevLightsEnabled = lights.enabled;
+            var prevMwEnabled = missileWarning != null && missileWarning.enabled;
+
+            Logger.LogInfo($"Alarm lights initial: lightsEnabled={prevLightsEnabled}, mwEnabled={prevMwEnabled}, knownCount={knownMissiles.Count}, " +
+                $"leftMat={leftRenderer.sharedMaterial?.name ?? "null"}, rightMat={rightRenderer.sharedMaterial?.name ?? "null"}, " +
+                $"leftShader={leftRenderer.sharedMaterial?.shader?.name ?? "null"}.");
+
+            var glowRenderer = board.Find(Bindings.Ac7CockpitRoot)?.Find("WyvernAc7CockpitGlow")?.GetComponent<Renderer>();
+            if (glowRenderer == null || glowRenderer.sharedMaterial?.name != "WyvernAc7CockpitGlowMat" ||
+                glowRenderer.sharedMaterial.GetTexture("_EmissionMap")?.name != "WyvernAc7Cockpit_E_Backlit" ||
+                !glowRenderer.sharedMaterial.IsKeywordEnabled("_EMISSION"))
+                throw new InvalidOperationException($"Expected WyvernAc7CockpitGlowMat / WyvernAc7Cockpit_E_Backlit with _EMISSION, got {glowRenderer?.sharedMaterial?.name ?? "null"} / {glowRenderer?.sharedMaterial?.GetTexture("_EmissionMap")?.name ?? "null"} (em={glowRenderer?.sharedMaterial?.IsKeywordEnabled("_EMISSION")}).");
+
+            var scopeRenderer = board.Find("tacScreen")?.GetComponent<Renderer>();
+            var mfdFaceRenderer = board.Find(Bindings.IntegratedMfd)?.Find("WyvernMfdFace")?.GetComponent<Renderer>();
+            if (scopeRenderer == null || scopeRenderer.sharedMaterial == null ||
+                scopeRenderer.sharedMaterial.name != "WyvernReflectiveTacScreen" ||
+                scopeRenderer.sharedMaterial.GetFloat("_Surface") <= 0.5f ||
+                !Mathf.Approximately(scopeRenderer.sharedMaterial.GetFloat("_DstBlend"), (float)UnityEngine.Rendering.BlendMode.One) ||
+                scopeRenderer.receiveShadows)
+                throw new InvalidOperationException($"Additive tacScreen mismatch: mat={scopeRenderer?.sharedMaterial?.name ?? "null"}, " +
+                    $"surface={scopeRenderer?.sharedMaterial?.GetFloat("_Surface")}, " +
+                    $"dstBlend={scopeRenderer?.sharedMaterial?.GetFloat("_DstBlend")}, " +
+                    $"recvShadows={scopeRenderer?.receiveShadows}.");
+            Logger.LogInfo($"Cockpit backlight & radar verified: glowMat={glowRenderer.sharedMaterial.name}, " +
+                $"tacMat={scopeRenderer.sharedMaterial.name}, tacSurface={scopeRenderer.sharedMaterial.GetFloat("_Surface"):F0}, " +
+                $"tacLayer={scopeRenderer.gameObject.layer}({LayerMask.LayerToName(scopeRenderer.gameObject.layer)}), " +
+                $"mfdFaceLayer={mfdFaceRenderer?.gameObject.layer ?? -1}({(mfdFaceRenderer != null ? LayerMask.LayerToName(mfdFaceRenderer.gameObject.layer) : "null")}).");
+
+            var hud = FindObjectOfType<FlightHud>();
+            var flightCanvas = hud == null ? null : (Canvas)AccessTools.Field(typeof(FlightHud), "canvas").GetValue(hud);
+            var canvases = new[] { flightCanvas, GameplayUI.i?.gameplayCanvas }
+                .Where(c => c != null && c.enabled).Distinct().ToArray();
+            var prevFov = Camera.main != null ? Camera.main.fieldOfView : 60f;
+            var cockpitCam = CameraStateManager.i != null ? CockpitCamRenderField?.GetValue(CameraStateManager.i) as Camera : null;
+            var prevCockpitFov = cockpitCam != null ? cockpitCam.fieldOfView : prevFov;
+            var fullTarget = board.TransformPoint(new Vector3(0.0f, 0.185f, -0.060f));
+            var mfdTarget = board.TransformPoint(new Vector3(0.0f, 0.01f, -0.01f));
+            var leftTarget = board.TransformPoint(new Vector3(-0.1844f, 0.1827f, -0.0607f));
+            var rightTarget = board.TransformPoint(new Vector3(0.18996f, 0.17937f, -0.05817f));
+
+            try
+            {
+                foreach (var c in canvases) c.enabled = false;
+                cockpitLook = Vector2.zero;
+                cockpitTargetWorld = fullTarget;
+                cockpitFov = 38f;
+                yield return null;
+                yield return null;
+                Capture("alarm-off-full");
+                yield return new WaitForEndOfFrame();
+
+                cockpitTargetWorld = mfdTarget;
+                cockpitFov = 38f;
+                yield return null;
+                yield return null;
+                Capture("alarm-off-mfd");
+                yield return new WaitForEndOfFrame();
+
+                if (missileWarning != null) missileWarning.enabled = false;
+                knownMissiles.Add(null);
+                lights.enabled = true;
+
+                var onCount = 0;
+                var offCount = 0;
+                var transitions = 0;
+                bool? prevState = null;
+                var pollEnd = Time.realtimeSinceStartup + 2.0f;
+                while (Time.realtimeSinceStartup < pollEnd)
+                {
+                    if (leftRenderer.enabled != rightRenderer.enabled)
+                        throw new InvalidOperationException($"Alarm lamps desynced: left={leftRenderer.enabled}, right={rightRenderer.enabled}.");
+                    var on = leftRenderer.enabled;
+                    if (on) onCount++; else offCount++;
+                    if (prevState.HasValue && prevState.Value != on) transitions++;
+                    prevState = on;
+                    yield return null;
+                }
+                if (onCount == 0 || offCount == 0 || transitions < 2)
+                    throw new InvalidOperationException($"Alarm lamps did not blink properly (on={onCount}, off={offCount}, transitions={transitions}).");
+
+                IEnumerable<object> CaptureWhenOn(string name, Vector3 target, float fov)
+                {
+                    cockpitTargetWorld = target;
+                    cockpitFov = fov;
+                    yield return null;
+                    var waitEnd = Time.realtimeSinceStartup + 3.0f;
+                    while (Time.realtimeSinceStartup < waitEnd)
+                    {
+                        if (leftRenderer.enabled && rightRenderer.enabled && Mathf.Sin(Time.timeSinceLevelLoad * 20f) > 0.35f)
+                        {
+                            Capture(name);
+                            yield return new WaitForEndOfFrame();
+                            yield break;
+                        }
+                        yield return null;
+                    }
+                    throw new InvalidOperationException($"Timed out waiting for ON pulse to capture {name}.");
+                }
+
+                foreach (var step in CaptureWhenOn("alarm-on-full", fullTarget, 38f)) yield return step;
+                foreach (var step in CaptureWhenOn("alarm-on-left", leftTarget, 14f)) yield return step;
+                foreach (var step in CaptureWhenOn("alarm-on-right", rightTarget, 14f)) yield return step;
+
+                knownMissiles.Clear();
+                if (missileWarning != null) missileWarning.enabled = prevMwEnabled;
+                yield return null;
+                yield return null;
+                if (leftRenderer.enabled || rightRenderer.enabled)
+                    throw new InvalidOperationException($"Alarm lamps did not turn off after clearing knownMissiles (left={leftRenderer.enabled}, right={rightRenderer.enabled}).");
+
+                Logger.LogInfo($"Alarm lights verified: leftMat={leftRenderer.sharedMaterial?.name ?? "null"} transitions={transitions} onFrames={onCount} offFrames={offCount} offVerified=True");
+            }
+            finally
+            {
+                knownMissiles.Clear();
+                if (missileWarning != null) missileWarning.enabled = prevMwEnabled;
+                lights.enabled = prevLightsEnabled;
+                cockpitTargetWorld = null;
+                cockpitFov = 0f;
+                cockpitLook = Vector2.zero;
+                if (Camera.main != null) Camera.main.fieldOfView = prevFov;
+                if (cockpitCam != null) cockpitCam.fieldOfView = prevCockpitFov;
+                foreach (var c in canvases) c.enabled = true;
+            }
         }
 
         private static void AimChaseCapture(CameraStateManager __0)
@@ -1487,6 +1704,8 @@ namespace Wyvern
                 throw new InvalidOperationException($"Heat haze was not shifted aft of the nozzles: L={hazeL?.localPosition}, R={hazeR?.localPosition}.");
             var leftFan = FindNode(plane, "Portfan_mat_Wyvern_Engine_0").GetComponent<Renderer>();
             var rightFan = FindNode(plane, "Starfan_mat_Wyvern_Engine_0").GetComponent<Renderer>();
+            var leftLiner = FindNode(plane, "PortengineInner_mat_Wyvern_Engine_0").GetComponent<Renderer>();
+            var rightLiner = FindNode(plane, "StarengineInner_mat_Wyvern_Engine_0").GetComponent<Renderer>();
             var fanBlock = new MaterialPropertyBlock();
             float FanEmissionR(Renderer r)
             {
@@ -1497,6 +1716,7 @@ namespace Wyvern
             var leftPlume = plane.GetComponentsInChildren<Transform>(true)
                 .FirstOrDefault(node => node.name == Bindings.BurnerPlume + "L")?.GetComponent<Renderer>();
             var leftEngine = engines.Single(engine => engine.name == "engine_L");
+            var rightEngine = engines.Single(engine => engine.name == "engine_R");
             var ejectionAnchor = FindNode(plane, Bindings.EjectionOrigin);
             var maxBoardPosDrift = 0f;
             var maxBoardRotDrift = 0f;
@@ -1508,15 +1728,35 @@ namespace Wyvern
             brake = 0f;
             chaseCapture = new Vector3(0f, 1.1f, -19f);
             var deadline = Time.realtimeSinceStartup + 5f;
-            while (FanEmissionR(leftFan) > 0.3f || FanEmissionR(rightFan) > 0.3f)
+            while (FanEmissionR(leftFan) > 0.60f || FanEmissionR(rightFan) > 0.60f)
             {
                 CheckDeadline(deadline, "Engine heat did not settle to dry power.");
                 SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
                 yield return null;
             }
-            yield return new WaitForSeconds(1.6f);
+            yield return new WaitForSeconds(1.8f);
             CheckGeometry();
+            var dryFanL = FanEmissionR(leftFan);
+            var dryFanR = FanEmissionR(rightFan);
+            var dryLinerL = FanEmissionR(leftLiner);
+            var dryLinerR = FanEmissionR(rightLiner);
+            Logger.LogInfo($"Dry-power glow: rpm=({leftEngine.GetRPMRatio():F2},{rightEngine.GetRPMRatio():F2}), fanR=({dryFanL:F3},{dryFanR:F3}), linerR=({dryLinerL:F3},{dryLinerR:F3}).");
+            if (dryFanL < 0.25f || dryFanL > 0.60f || dryFanR < 0.25f || dryFanR > 0.60f)
+                throw new InvalidOperationException($"Dry-power fan emission out of range [0.25, 0.60]: L={dryFanL:F3}, R={dryFanR:F3}.");
+            if (dryLinerL < 0.08f || dryLinerL > 0.30f || dryLinerR < 0.08f || dryLinerR > 0.30f)
+                throw new InvalidOperationException($"Dry-power liner emission out of range [0.08, 0.30]: L={dryLinerL:F3}, R={dryLinerR:F3}.");
             Capture("dry-power");
+            yield return new WaitForEndOfFrame();
+            chaseTarget = new Vector3(0f, 0.45f, -8.8f);
+            chaseCapture = new Vector3(2.8f, -0.55f, -13.2f);
+            SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
+            yield return null;
+            yield return null;
+            yield return new WaitForEndOfFrame();
+            Capture("dry-power-closeup");
+            yield return new WaitForEndOfFrame();
+            chaseTarget = Vector3.zero;
+            chaseCapture = new Vector3(0f, 1.1f, -19f);
 
             throttle = 1f;
             deadline = Time.realtimeSinceStartup + 7f;
@@ -1534,6 +1774,8 @@ namespace Wyvern
             }
             if (FanEmissionR(leftFan) <= 0.5f || FanEmissionR(rightFan) <= 0.5f)
                 throw new InvalidOperationException($"Engine core emissive did not ignite at full throttle: L={FanEmissionR(leftFan):F3}, R={FanEmissionR(rightFan):F3}.");
+            if (FanEmissionR(leftFan) <= dryFanL * 6.0f || FanEmissionR(rightFan) <= dryFanR * 6.0f)
+                throw new InvalidOperationException($"Afterburner fan emission not sufficiently above dry glow: ab=({FanEmissionR(leftFan):F3},{FanEmissionR(rightFan):F3}), dry=({dryFanL:F3},{dryFanR:F3}).");
             CheckGeometry();
             Logger.LogInfo($"Engine surface: {leftFan.sharedMaterial.name}, shader={leftFan.sharedMaterial.shader.name}, keywords={string.Join(",", leftFan.sharedMaterial.shaderKeywords)}, emission map={leftFan.sharedMaterial.GetTexture("_EmissionMap")?.name}, fan={FanEmissionR(leftFan)}, active={leftFan.enabled && !leftFan.forceRenderingOff}, depth={Vector3.Distance(leftFan.bounds.center, left.position)}.");
             Capture("both-afterburners");
@@ -1570,17 +1812,34 @@ namespace Wyvern
             Capture("right-afterburner");
 
             throttle = 0f;
-            deadline = Time.realtimeSinceStartup + 5f;
-            while (FanEmissionR(leftFan) > 0.3f || FanEmissionR(rightFan) > 0.3f)
+            deadline = Time.realtimeSinceStartup + 6f;
+            while (FanEmissionR(leftFan) > 0.01f || FanEmissionR(rightFan) > 0.35f)
             {
                 CheckDeadline(deadline, "Engine heat did not fade after throttle cut.");
                 SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
                 yield return null;
             }
-            yield return new WaitForSeconds(1.6f);
+            yield return new WaitForSeconds(1.8f);
+            var deadLeftFan = FanEmissionR(leftFan);
+            var idleRightFan = FanEmissionR(rightFan);
+            var idleRightLiner = FanEmissionR(rightLiner);
+            Logger.LogInfo($"Throttle-closed glow: rpm=({leftEngine.GetRPMRatio():F2},{rightEngine.GetRPMRatio():F2}), deadLeftFanR={deadLeftFan:F3}, idleRightFanR={idleRightFan:F3}, idleRightLinerR={idleRightLiner:F3}.");
+            if (deadLeftFan > 0.01f)
+                throw new InvalidOperationException($"Dead left engine still glowing at throttle cut: L={deadLeftFan:F3}.");
+            if (idleRightFan < 0.08f || idleRightFan > 0.35f)
+                throw new InvalidOperationException($"Idling right engine fan emission out of range [0.08, 0.35]: R={idleRightFan:F3}.");
             CheckGeometry();
             Capture("throttle-closed");
             yield return new WaitForEndOfFrame();
+            chaseTarget = new Vector3(0f, 0.45f, -8.8f);
+            chaseCapture = new Vector3(2.8f, -0.55f, -13.2f);
+            SampleAirborneBoardDrift(plane, ref maxBoardPosDrift, ref maxBoardRotDrift, ref maxCockpitDrift, ref driftSamples);
+            yield return null;
+            yield return null;
+            yield return new WaitForEndOfFrame();
+            Capture("throttle-closed-closeup");
+            yield return new WaitForEndOfFrame();
+            chaseTarget = Vector3.zero;
             chaseCapture = Vector3.zero;
             if (enginesOnly)
             {
@@ -3319,11 +3578,23 @@ namespace Wyvern
             CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
             var currentStateField = AccessTools.Field(typeof(Pilot), "currentState");
             var startedField = AccessTools.Field(typeof(AIPilotTakeoffState), "startedTakeoffRun");
+            var nozzleAnglesField = AccessTools.Field(typeof(Turbojet), "nozzleAngles");
+            var nextTaxiLog = Time.realtimeSinceStartup + 5f;
             var alignDeadline = Time.realtimeSinceStartup + 120f;
             while (true)
             {
+                if (plane == null)
+                    throw new InvalidOperationException("Aircraft was destroyed during tailstrike setup before reaching runway roll.");
                 var stateObj = currentStateField.GetValue(pilot);
                 var onRunwayRoll = stateObj is AIPilotTakeoffState && (bool)startedField.GetValue(stateObj);
+                if (Time.realtimeSinceStartup >= nextTaxiLog)
+                {
+                    var inp = plane.GetInputs();
+                    var angL = engines.Length > 0 && engines[0] != null ? (Vector3)nozzleAnglesField.GetValue(engines[0]) : Vector3.zero;
+                    var angR = engines.Length > 1 && engines[1] != null ? (Vector3)nozzleAnglesField.GetValue(engines[1]) : Vector3.zero;
+                    Logger.LogInfo($"Tailstrike setup trace: state={pilot.GetCurrentState()} ({stateObj?.GetType().Name}), started={onRunwayRoll}, speed={plane.speed:F1} m/s, agl={plane.radarAlt:F1} m, pos={plane.transform.GlobalPosition()}, inp=({inp?.pitch:F2},{inp?.roll:F2},{inp?.yaw:F2},thr={inp?.throttle:F2}), tvcL=({angL.x:F1},{angL.y:F1}), tvcR=({angR.x:F1},{angR.y:F1}).");
+                    nextTaxiLog = Time.realtimeSinceStartup + 5f;
+                }
                 if (onRunwayRoll && plane.speed >= 55f && OnWheels(wheels))
                     break;
                 CheckDeadline(alignDeadline, $"Tailstrike setup runway roll timed out: state={pilot.GetCurrentState()} ({stateObj?.GetType().Name}), speed={plane.speed:F1} m/s, agl={plane.radarAlt:F1} m.");
@@ -3582,6 +3853,7 @@ namespace Wyvern
             var smoothedAngleField = AccessTools.Field(surfaceType, "smoothedAngle");
 
             var wingSurfaceNames = new[] { "PortFlapSub_32", "StarFlapSub_60", "PortFlapMain_34", "StarFlapMain_62" };
+            var foldedLockedSurfaceNames = new HashSet<string>(StringComparer.Ordinal) { "PortFlapSub_32", "StarFlapSub_60" };
             var wingSurfaces = new Dictionary<string, (object Surface, Transform Pivot, Quaternion RestRotation)>(StringComparer.Ordinal);
             foreach (var item in surfaceInstances)
             {
@@ -3630,6 +3902,8 @@ namespace Wyvern
                 var maxDev = 0f;
                 foreach (var kv in wingSurfaces)
                 {
+                    if (!foldedLockedSurfaceNames.Contains(kv.Key))
+                        continue;
                     var deg = Quaternion.Angle(kv.Value.RestRotation, kv.Value.Pivot.localRotation);
                     maxDev = Mathf.Max(maxDev, deg);
                     if (deg > 0.5f)
@@ -3739,9 +4013,10 @@ namespace Wyvern
             if (maxSpeed < 450f)
                 throw new InvalidOperationException($"Wing stress test did not reach >= 450 m/s (maxSpeed={maxSpeed:F1} m/s).");
 
-            // Spread-wing roll symmetry check: verify Port and Starboard flaps/ailerons deflect oppositely.
+            // Spread-wing dogfight check: pitch drives wing flaps symmetrically; roll opposes rear elevons.
             roll = 0f;
             pitch = 0f;
+            yaw = 0f;
             throttle = 0.25f;
             foreach (var step in ResetRollPose(plane, 155f))
                 yield return step;
@@ -3763,11 +4038,43 @@ namespace Wyvern
             var neutralY = wingSurfaces.ToDictionary(kv => kv.Key, kv => SurfaceLocalCenterY(kv.Value.Pivot), StringComparer.Ordinal);
             var neutralAng = wingSurfaces.ToDictionary(kv => kv.Key, kv => (float)smoothedAngleField.GetValue(kv.Value.Surface), StringComparer.Ordinal);
 
+            var elevonPort = ((Array)surfacesField.GetValue(motion)).Cast<object>()
+                .Single(s => ((Transform)pivotField.GetValue(s)).name == "PortElevon_52");
+            var elevonStar = ((Array)surfacesField.GetValue(motion)).Cast<object>()
+                .Single(s => ((Transform)pivotField.GetValue(s)).name == "StarElevon_49");
+            var elevonPortNeutral = plane.transform.InverseTransformPoint(((Transform)pivotField.GetValue(elevonPort)).position).y;
+            var elevonStarNeutral = plane.transform.InverseTransformPoint(((Transform)pivotField.GetValue(elevonStar)).position).y;
+
             chaseTarget = new Vector3(0f, 0.3f, -4.0f);
             chaseCapture = new Vector3(0f, 9.5f, -12.5f);
-            roll = 1.0f;
+            pitch = -1.0f;
+            roll = 0f;
+            var pitchHoldEnd = Time.time + 0.8f;
+            while (Time.time < pitchHoldEnd)
+            {
+                throttle = plane.speed > 175f ? 0.05f : 0.30f;
+                if (GetWingPos("LeftPos") < 0.95f || GetWingPos("RightPos") < 0.95f)
+                    throw new InvalidOperationException($"Wings started folding during spread pitch check (L={GetWingPos("LeftPos"):F2}, R={GetWingPos("RightPos"):F2}, speed={plane.speed:F1}).");
+                DismissPause();
+                yield return null;
+            }
+            var subPortDy = SurfaceLocalCenterY(wingSurfaces["PortFlapSub_32"].Pivot) - neutralY["PortFlapSub_32"];
+            var subStarDy = SurfaceLocalCenterY(wingSurfaces["StarFlapSub_60"].Pivot) - neutralY["StarFlapSub_60"];
+            var mainPortDy = SurfaceLocalCenterY(wingSurfaces["PortFlapMain_34"].Pivot) - neutralY["PortFlapMain_34"];
+            var mainStarDy = SurfaceLocalCenterY(wingSurfaces["StarFlapMain_62"].Pivot) - neutralY["StarFlapMain_62"];
+            var subPortAng = (float)smoothedAngleField.GetValue(wingSurfaces["PortFlapSub_32"].Surface) - neutralAng["PortFlapSub_32"];
+            var subStarAng = (float)smoothedAngleField.GetValue(wingSurfaces["StarFlapSub_60"].Surface) - neutralAng["StarFlapSub_60"];
+            var mainPortAng = (float)smoothedAngleField.GetValue(wingSurfaces["PortFlapMain_34"].Surface) - neutralAng["PortFlapMain_34"];
+            var mainStarAng = (float)smoothedAngleField.GetValue(wingSurfaces["StarFlapMain_62"].Surface) - neutralAng["StarFlapMain_62"];
+            Logger.LogInfo($"Spread pitch-up deflection (pitch=-1): Sub dY=(L:{subPortDy:+0.0000;-0.0000;0.0000}, R:{subStarDy:+0.0000;-0.0000;0.0000}) dAng=(L:{subPortAng:+0.0;-0.0;0.0}, R:{subStarAng:+0.0;-0.0;0.0}); Main dY=(L:{mainPortDy:+0.0000;-0.0000;0.0000}, R:{mainStarDy:+0.0000;-0.0000;0.0000}) dAng=(L:{mainPortAng:+0.0;-0.0;0.0}, R:{mainStarAng:+0.0;-0.0;0.0}).");
+            if (subPortDy < 0.02f || subStarDy < 0.02f)
+                throw new InvalidOperationException($"Spread sub-flap pitch-up check failed: Port dY={subPortDy:+0.0000;-0.0000;0.0000}, Star dY={subStarDy:+0.0000;-0.0000;0.0000}.");
+            if (mainPortDy < 0.04f || mainStarDy < 0.04f)
+                throw new InvalidOperationException($"Spread main flap pitch-up check failed: Port dY={mainPortDy:+0.0000;-0.0000;0.0000}, Star dY={mainStarDy:+0.0000;-0.0000;0.0000}.");
+
             pitch = 0f;
-            var rollHoldEnd = Time.time + 1.0f;
+            roll = 1.0f;
+            var rollHoldEnd = Time.time + 0.8f;
             while (Time.time < rollHoldEnd)
             {
                 throttle = plane.speed > 175f ? 0.05f : 0.30f;
@@ -3780,19 +4087,10 @@ namespace Wyvern
             Capture("wing-stress-spread-roll");
             yield return new WaitForEndOfFrame();
 
-            var subPortDy = SurfaceLocalCenterY(wingSurfaces["PortFlapSub_32"].Pivot) - neutralY["PortFlapSub_32"];
-            var subStarDy = SurfaceLocalCenterY(wingSurfaces["StarFlapSub_60"].Pivot) - neutralY["StarFlapSub_60"];
-            var mainPortDy = SurfaceLocalCenterY(wingSurfaces["PortFlapMain_34"].Pivot) - neutralY["PortFlapMain_34"];
-            var mainStarDy = SurfaceLocalCenterY(wingSurfaces["StarFlapMain_62"].Pivot) - neutralY["StarFlapMain_62"];
-            var subPortAng = (float)smoothedAngleField.GetValue(wingSurfaces["PortFlapSub_32"].Surface) - neutralAng["PortFlapSub_32"];
-            var subStarAng = (float)smoothedAngleField.GetValue(wingSurfaces["StarFlapSub_60"].Surface) - neutralAng["StarFlapSub_60"];
-            var mainPortAng = (float)smoothedAngleField.GetValue(wingSurfaces["PortFlapMain_34"].Surface) - neutralAng["PortFlapMain_34"];
-            var mainStarAng = (float)smoothedAngleField.GetValue(wingSurfaces["StarFlapMain_62"].Surface) - neutralAng["StarFlapMain_62"];
-            Logger.LogInfo($"Spread roll deflection (roll=+1): Sub dY=(L:{subPortDy:+0.0000;-0.0000;0.0000}, R:{subStarDy:+0.0000;-0.0000;0.0000}) dAng=(L:{subPortAng:+0.0;-0.0;0.0}, R:{subStarAng:+0.0;-0.0;0.0}); Main dY=(L:{mainPortDy:+0.0000;-0.0000;0.0000}, R:{mainStarDy:+0.0000;-0.0000;0.0000}) dAng=(L:{mainPortAng:+0.0;-0.0;0.0}, R:{mainStarAng:+0.0;-0.0;0.0}).");
-            if (Mathf.Abs(subPortDy) < 0.008f || Mathf.Abs(subStarDy) < 0.008f || subPortDy * subStarDy >= 0f)
-                throw new InvalidOperationException($"Spread aileron symmetry check failed: Port dY={subPortDy:+0.0000;-0.0000;0.0000}, Star dY={subStarDy:+0.0000;-0.0000;0.0000}, dAng=({subPortAng:+0.0;-0.0;0.0},{subStarAng:+0.0;-0.0;0.0}).");
-            if (Mathf.Abs(mainPortDy) < 0.008f || Mathf.Abs(mainStarDy) < 0.008f || mainPortDy * mainStarDy >= 0f)
-                throw new InvalidOperationException($"Spread main flap symmetry check failed: Port dY={mainPortDy:+0.0000;-0.0000;0.0000}, Star dY={mainStarDy:+0.0000;-0.0000;0.0000}, dAng=({mainPortAng:+0.0;-0.0;0.0},{mainStarAng:+0.0;-0.0;0.0}).");
+            var elevonPortDy = plane.transform.InverseTransformPoint(((Transform)pivotField.GetValue(elevonPort)).position).y - elevonPortNeutral;
+            var elevonStarDy = plane.transform.InverseTransformPoint(((Transform)pivotField.GetValue(elevonStar)).position).y - elevonStarNeutral;
+            if (Mathf.Abs(elevonPortDy) < 0.25f || Mathf.Abs(elevonStarDy) < 0.25f || elevonPortDy * elevonStarDy >= 0f)
+                throw new InvalidOperationException($"Spread elevon roll opposition failed: Port TE dY={elevonPortDy:+0.0000;-0.0000;0.0000}, Star TE dY={elevonStarDy:+0.0000;-0.0000;0.0000}.");
 
             // Damage the outer panel first, then the adjacent surfaces that can still bridge it.
             roll = 0f;
@@ -3827,6 +4125,606 @@ namespace Wyvern
             chaseCapture = Vector3.zero;
             chaseTarget = Vector3.zero;
             Logger.LogInfo($"Wing stress verified: maxSpeed={maxSpeed:F1} m/s, parts={allParts.Length} intact during stress+pause, maxFoldedDev={maxFoldedDev:F2} deg, spreadSubDy=({subPortDy:+0.0000;-0.0000;0.0000},{subStarDy:+0.0000;-0.0000;0.0000}), spreadMainDy=({mainPortDy:+0.0000;-0.0000;0.0000},{mainStarDy:+0.0000;-0.0000;0.0000}), outerWingBlastDetach=wing2_L.");
+        }
+
+        private IEnumerable<object> CheckControlSurfaceAnimations(Aircraft plane)
+        {
+            var pilot = plane.pilots[0];
+            pilot.SwitchState(pilot.playerState);
+            driven = plane;
+            brake = 0f;
+            throttle = 0.25f;
+            pitch = 0f;
+            roll = 0f;
+            yaw = 0f;
+
+            var motion = plane.GetComponent("WyvernMotion")
+                ?? throw new InvalidOperationException("Surface probe requires WyvernMotion.");
+            var motionType = motion.GetType();
+            var currentWingStateProp = AccessTools.Property(motionType, "CurrentWingState")
+                ?? throw new InvalidOperationException("WyvernMotion.CurrentWingState missing.");
+            var surfacesField = AccessTools.Field(motionType, "surfaces")
+                ?? throw new InvalidOperationException("WyvernMotion.surfaces missing.");
+            var surfaceInstances = (Array)surfacesField.GetValue(motion);
+            var surfaceType = surfaceInstances.GetValue(0).GetType();
+            var pivotField = AccessTools.Field(surfaceType, "pivot");
+            var pivotRestField = AccessTools.Field(surfaceType, "pivotRest");
+            var smoothedAngleField = AccessTools.Field(surfaceType, "smoothedAngle");
+
+            var allSurfaceNames = new[]
+            {
+                "PortElevon_52", "StarElevon_49",
+                "PortFlapMain_34", "StarFlapMain_62",
+                "PortFlapSub_32", "StarFlapSub_60",
+                "PortCanardTip_54", "StarCanardTip_57",
+            };
+            var byName = new Dictionary<string, (object Surface, Transform Pivot, Quaternion RestRotation)>(StringComparer.Ordinal);
+            foreach (var item in surfaceInstances)
+            {
+                var pivot = (Transform)pivotField.GetValue(item);
+                if (pivot != null)
+                    byName[pivot.name] = (item, pivot, (Quaternion)pivotRestField.GetValue(item));
+            }
+            foreach (var expected in allSurfaceNames)
+            {
+                if (!byName.ContainsKey(expected))
+                    throw new InvalidOperationException($"Missing control surface binding: {expected}.");
+            }
+
+            float GetWingPos(string fieldName)
+            {
+                var state = currentWingStateProp.GetValue(motion);
+                return (float)AccessTools.Field(state.GetType(), fieldName).GetValue(state);
+            }
+
+            Vector3 LocalPoint(Transform pivot, Vector3 surfaceLocal) =>
+                plane.transform.InverseTransformPoint(pivot.TransformPoint(surfaceLocal));
+
+            float SurfaceLocalCenterY(Transform pivot)
+            {
+                var sumY = 0f;
+                var count = 0;
+                foreach (var mf in pivot.GetComponentsInChildren<MeshFilter>(true))
+                {
+                    if (mf.sharedMesh == null)
+                        continue;
+                    var worldCenter = mf.transform.TransformPoint(mf.sharedMesh.bounds.center);
+                    sumY += plane.transform.InverseTransformPoint(worldCenter).y;
+                    count++;
+                }
+                return count > 0 ? sumY / count : plane.transform.InverseTransformPoint(pivot.position).y;
+            }
+
+            float AngleOf(string name) => (float)smoothedAngleField.GetValue(byName[name].Surface);
+
+            IEnumerable<object> HoldInputs(float p, float r, float y, float seconds, bool keepSpread, string stage)
+            {
+                pitch = p;
+                roll = r;
+                yaw = y;
+                var end = Time.time + seconds;
+                while (Time.time < end)
+                {
+                    if (keepSpread)
+                    {
+                        throttle = plane.speed > 180f ? 0.05f : (plane.speed < 130f ? 0.45f : 0.25f);
+                        if (GetWingPos("LeftPos") < 0.95f || GetWingPos("RightPos") < 0.95f)
+                            throw new InvalidOperationException($"Wings started folding during {stage} (L={GetWingPos("LeftPos"):F2}, R={GetWingPos("RightPos"):F2}, speed={plane.speed:F1}).");
+                    }
+                    else
+                    {
+                        throttle = 0.85f;
+                    }
+                    DismissPause();
+                    yield return null;
+                }
+            }
+
+            IEnumerable<object> Shoot(string name, Vector3 target, Vector3 cam)
+            {
+                chaseTarget = target;
+                chaseCapture = cam;
+                yield return null;
+                yield return null;
+                yield return new WaitForEndOfFrame();
+                Capture(name);
+                yield return new WaitForEndOfFrame();
+            }
+
+            var gimbalL = AccessTools.Field(motionType, "nozzleGimbalL")?.GetValue(motion)
+                ?? throw new InvalidOperationException("WyvernMotion.nozzleGimbalL missing.");
+            var gimbalR = AccessTools.Field(motionType, "nozzleGimbalR")?.GetValue(motion)
+                ?? throw new InvalidOperationException("WyvernMotion.nozzleGimbalR missing.");
+            var gimbalPitchProp = AccessTools.Property(gimbalL.GetType(), "CurrentPitchDeg")
+                ?? throw new InvalidOperationException("NozzleGimbal.CurrentPitchDeg missing.");
+            var gimbalYawProp = AccessTools.Property(gimbalL.GetType(), "CurrentYawDeg")
+                ?? throw new InvalidOperationException("NozzleGimbal.CurrentYawDeg missing.");
+            float GimbalPitch(object g) => (float)gimbalPitchProp.GetValue(g);
+            float GimbalYaw(object g) => (float)gimbalYawProp.GetValue(g);
+            var engineNozzleAnglesField = AccessTools.Field(typeof(Turbojet), "nozzleAngles")
+                ?? throw new InvalidOperationException("Turbojet.nozzleAngles missing.");
+            var leftEng = (Turbojet)(AccessTools.Field(motionType, "leftEngine")?.GetValue(motion)
+                ?? throw new InvalidOperationException("WyvernMotion.leftEngine missing."));
+            var rightEng = (Turbojet)(AccessTools.Field(motionType, "rightEngine")?.GetValue(motion)
+                ?? throw new InvalidOperationException("WyvernMotion.rightEngine missing."));
+            var burnerRingL = FindNode(plane, "WyvernBurnerRingL");
+            var burnerRingR = FindNode(plane, "WyvernBurnerRingR");
+            float PhysicsPitchAngle(Turbojet e) => ((Vector3)engineNozzleAnglesField.GetValue(e)).x;
+            float PhysicsYawAngle(Turbojet e) => ((Vector3)engineNozzleAnglesField.GetValue(e)).y;
+            float YawRateDeg() => Vector3.Dot(plane.rb.angularVelocity, plane.transform.up) * Mathf.Rad2Deg;
+
+            // 0. Ground takeoff check (radarAlt < 3 m): pitch TVC active, yaw TVC suppressed.
+            CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+            brake = 1f;
+            throttle = 0.25f;
+            pitch = 0f;
+            roll = 0f;
+            yaw = 0f;
+            var gndSettleEnd = Time.time + 0.15f;
+            while (Time.time < gndSettleEnd)
+            {
+                DismissPause();
+                yield return null;
+            }
+            var gndBurnerL0 = plane.transform.InverseTransformPoint(burnerRingL.position);
+            var gndBurnerR0 = plane.transform.InverseTransformPoint(burnerRingR.position);
+            pitch = -1f;
+            roll = 0f;
+            yaw = 1f;
+            var gndHoldEnd = Time.time + 0.4f;
+            while (Time.time < gndHoldEnd)
+            {
+                DismissPause();
+                yield return null;
+            }
+            var gndRadarAlt = plane.radarAlt;
+            var gndVisPitchL = GimbalPitch(gimbalL);
+            var gndVisPitchR = GimbalPitch(gimbalR);
+            var gndVisYawL = GimbalYaw(gimbalL);
+            var gndVisYawR = GimbalYaw(gimbalR);
+            var gndPhysPitchL = PhysicsPitchAngle(leftEng);
+            var gndPhysPitchR = PhysicsPitchAngle(rightEng);
+            var gndPhysYawL = PhysicsYawAngle(leftEng);
+            var gndPhysYawR = PhysicsYawAngle(rightEng);
+            var gndBurnerLDy = plane.transform.InverseTransformPoint(burnerRingL.position).y - gndBurnerL0.y;
+            var gndBurnerRDy = plane.transform.InverseTransformPoint(burnerRingR.position).y - gndBurnerR0.y;
+            Logger.LogInfo($"Ground pitch-up + yaw-suppressed TVC: radarAlt={gndRadarAlt:F2} m, visPitch=({gndVisPitchL:+0.00;-0.00;0.00},{gndVisPitchR:+0.00;-0.00;0.00}) deg, physPitch=({gndPhysPitchL:+0.00;-0.00;0.00},{gndPhysPitchR:+0.00;-0.00;0.00}) deg, visYaw=({gndVisYawL:+0.00;-0.00;0.00},{gndVisYawR:+0.00;-0.00;0.00}) deg, physYaw=({gndPhysYawL:+0.00;-0.00;0.00},{gndPhysYawR:+0.00;-0.00;0.00}) deg, burnerDy=({gndBurnerLDy:+0.000;-0.000;0.000},{gndBurnerRDy:+0.000;-0.000;0.000}) m.");
+            foreach (var step in Shoot("surfaces-ground-pitch-up-nozzles", new Vector3(0f, 0.65f, -8.5f), new Vector3(0f, 1.45f, -11.4f)))
+                yield return step;
+            if (gndRadarAlt >= 3f)
+                throw new InvalidOperationException($"Ground TVC check did not start below 3 m AGL: radarAlt={gndRadarAlt:F2} m.");
+            if (gndVisPitchL < 5.0f || gndVisPitchR < 5.0f || gndPhysPitchL < 5.0f || gndPhysPitchR < 5.0f)
+                throw new InvalidOperationException($"Ground pitch-up TVC insufficient: vis=({gndVisPitchL:F2},{gndVisPitchR:F2}), phys=({gndPhysPitchL:F2},{gndPhysPitchR:F2}) deg.");
+            if (gndBurnerLDy <= 0.06f || gndBurnerRDy <= 0.06f)
+                throw new InvalidOperationException($"Ground pitch-up burner ring displacement insufficient: ({gndBurnerLDy:F4},{gndBurnerRDy:F4}) m.");
+            if (Mathf.Abs(gndVisYawL) > 0.5f || Mathf.Abs(gndVisYawR) > 0.5f || Mathf.Abs(gndPhysYawL) > 0.5f || Mathf.Abs(gndPhysYawR) > 0.5f)
+                throw new InvalidOperationException($"Ground yaw TVC was not suppressed below 3 m AGL: visYaw=({gndVisYawL:F2},{gndVisYawR:F2}), physYaw=({gndPhysYawL:F2},{gndPhysYawR:F2}) deg.");
+            pitch = 0f;
+            yaw = 0f;
+            brake = 0f;
+
+            foreach (var step in ResetRollPose(plane, 165f))
+                yield return step;
+            plane.SetGear(false);
+            CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+
+            var spreadDeadline = Time.realtimeSinceStartup + 15f;
+            while (plane.gearState != LandingGear.GearState.LockedRetracted ||
+                GetWingPos("LeftPos") < 0.99f || GetWingPos("RightPos") < 0.99f)
+            {
+                throttle = plane.speed > 180f ? 0.05f : (plane.speed < 130f ? 0.45f : 0.25f);
+                CheckDeadline(spreadDeadline, $"Surface probe spread setup timeout: gear={plane.gearState}, L={GetWingPos("LeftPos"):F2}, R={GetWingPos("RightPos"):F2}, speed={plane.speed:F1}.");
+                DismissPause();
+                yield return null;
+            }
+            foreach (var step in HoldInputs(0f, 0f, 0f, 0.5f, true, "neutral settle"))
+                yield return step;
+
+            var flapNeutralY = new[] { "PortFlapMain_34", "StarFlapMain_62", "PortFlapSub_32", "StarFlapSub_60" }
+                .ToDictionary(n => n, n => SurfaceLocalCenterY(byName[n].Pivot), StringComparer.Ordinal);
+            var portElPivot = byName["PortElevon_52"].Pivot;
+            var starElPivot = byName["StarElevon_49"].Pivot;
+            var portCnPivot = byName["PortCanardTip_54"].Pivot;
+            var starCnPivot = byName["StarCanardTip_57"].Pivot;
+
+            var elSpindleLocal = new Vector3(0f, 0f, 2.025f);
+            var elLeLocal = new Vector3(0f, 0f, 4.049f);
+            var elTeLocal = Vector3.zero;
+            var cnSpindleLocal = new Vector3(0f, 0f, -1.112f);
+            var cnLeLocal = Vector3.zero;
+            var cnTeLocal = new Vector3(0f, 0f, -2.223f);
+
+            var portElSpindle0 = LocalPoint(portElPivot, elSpindleLocal);
+            var starElSpindle0 = LocalPoint(starElPivot, elSpindleLocal);
+            var portElLe0 = LocalPoint(portElPivot, elLeLocal);
+            var starElLe0 = LocalPoint(starElPivot, elLeLocal);
+            var portElTe0 = LocalPoint(portElPivot, elTeLocal);
+            var starElTe0 = LocalPoint(starElPivot, elTeLocal);
+            var portCnSpindle0 = LocalPoint(portCnPivot, cnSpindleLocal);
+            var starCnSpindle0 = LocalPoint(starCnPivot, cnSpindleLocal);
+            var portCnLe0 = LocalPoint(portCnPivot, cnLeLocal);
+            var starCnLe0 = LocalPoint(starCnPivot, cnLeLocal);
+            var portCnTe0 = LocalPoint(portCnPivot, cnTeLocal);
+            var starCnTe0 = LocalPoint(starCnPivot, cnTeLocal);
+
+            var maxSpindleDrift = 0f;
+            float TrackDrift(Vector3 current, Vector3 baseline, string label)
+            {
+                var d = Vector3.Distance(current, baseline);
+                maxSpindleDrift = Mathf.Max(maxSpindleDrift, d);
+                if (d > 0.01f)
+                    throw new InvalidOperationException($"Spindle drifted too far ({label}): {d:F4} m.");
+                return d;
+            }
+            var maxRootDx = 0f;
+            void TrackRootDx(Vector3 delta, string label)
+            {
+                var dx = Mathf.Abs(delta.x);
+                maxRootDx = Mathf.Max(maxRootDx, dx);
+                if (dx > 0.005f)
+                    throw new InvalidOperationException($"Root separated laterally ({label}): |dX|={dx:F4} m.");
+            }
+
+            var dfBurnerL0 = plane.transform.InverseTransformPoint(burnerRingL.position);
+            var dfBurnerR0 = plane.transform.InverseTransformPoint(burnerRingR.position);
+
+            // 1. Pitch Up (pitch=-1): MainFlap + SubFlap both UP; elevons & canards stay neutral; both nozzles pitch UP.
+            foreach (var step in HoldInputs(-1f, 0f, 0f, 0.6f, true, "pitch-up"))
+                yield return step;
+            var puMainL = SurfaceLocalCenterY(byName["PortFlapMain_34"].Pivot) - flapNeutralY["PortFlapMain_34"];
+            var puMainR = SurfaceLocalCenterY(byName["StarFlapMain_62"].Pivot) - flapNeutralY["StarFlapMain_62"];
+            var puSubL = SurfaceLocalCenterY(byName["PortFlapSub_32"].Pivot) - flapNeutralY["PortFlapSub_32"];
+            var puSubR = SurfaceLocalCenterY(byName["StarFlapSub_60"].Pivot) - flapNeutralY["StarFlapSub_60"];
+            var puAngMainL = AngleOf("PortFlapMain_34");
+            var puAngMainR = AngleOf("StarFlapMain_62");
+            var puAngElMax = Mathf.Max(Mathf.Abs(AngleOf("PortElevon_52")), Mathf.Abs(AngleOf("StarElevon_49")));
+            var puAngCnMax = Mathf.Max(Mathf.Abs(AngleOf("PortCanardTip_54")), Mathf.Abs(AngleOf("StarCanardTip_57")));
+            var puVisPitchL = GimbalPitch(gimbalL);
+            var puVisPitchR = GimbalPitch(gimbalR);
+            var puPhysPitchL = PhysicsPitchAngle(leftEng);
+            var puPhysPitchR = PhysicsPitchAngle(rightEng);
+            var puBurnerLDy = plane.transform.InverseTransformPoint(burnerRingL.position).y - dfBurnerL0.y;
+            var puBurnerRDy = plane.transform.InverseTransformPoint(burnerRingR.position).y - dfBurnerR0.y;
+            Logger.LogInfo($"Pitch-up: Main dY=({puMainL:+0.0000;-0.0000;0.0000},{puMainR:+0.0000;-0.0000;0.0000}) ang=({puAngMainL:+0.0;-0.0;0.0},{puAngMainR:+0.0;-0.0;0.0}), Sub dY=({puSubL:+0.0000;-0.0000;0.0000},{puSubR:+0.0000;-0.0000;0.0000}), maxEl={puAngElMax:F2}, maxCn={puAngCnMax:F2}, tvcVisPitch=({puVisPitchL:+0.00;-0.00;0.00},{puVisPitchR:+0.00;-0.00;0.00}) deg, tvcPhysPitch=({puPhysPitchL:+0.00;-0.00;0.00},{puPhysPitchR:+0.00;-0.00;0.00}) deg, burnerDy=({puBurnerLDy:+0.000;-0.000;0.000},{puBurnerRDy:+0.000;-0.000;0.000}) m.");
+            if (puMainL <= 0.05f || puMainR <= 0.05f || Mathf.Abs(puAngMainL) <= 20f || Mathf.Abs(puAngMainR) <= 20f)
+                throw new InvalidOperationException($"Pitch-up MainFlap check failed: dY=({puMainL:F4},{puMainR:F4}), ang=({puAngMainL:F1},{puAngMainR:F1}).");
+            if (puSubL <= 0.03f || puSubR <= 0.03f)
+                throw new InvalidOperationException($"Pitch-up SubFlap check failed: dY=({puSubL:F4},{puSubR:F4}).");
+            if (puAngElMax >= 8.0f || puAngCnMax >= 8.0f)
+                throw new InvalidOperationException($"Pitch-up leaked into elevon/canard: maxEl={puAngElMax:F2}, maxCn={puAngCnMax:F2}.");
+            if (puVisPitchL < 3.5f || puVisPitchR < 3.5f || puPhysPitchL < 3.5f || puPhysPitchR < 3.5f || puBurnerLDy <= 0.045f || puBurnerRDy <= 0.045f)
+                throw new InvalidOperationException($"Dogfight pitch-up TVC failed: vis=({puVisPitchL:F2},{puVisPitchR:F2}), phys=({puPhysPitchL:F2},{puPhysPitchR:F2}), burnerDy=({puBurnerLDy:F3},{puBurnerRDy:F3}).");
+            foreach (var step in Shoot("surfaces-dogfight-pitch-up", new Vector3(0f, 0.35f, -5.0f), new Vector3(-6.2f, 2.8f, -11.5f)))
+                yield return step;
+
+            // 2. Pitch Down (pitch=+1): MainFlap + SubFlap both DOWN; both nozzles pitch DOWN.
+            foreach (var step in HoldInputs(1f, 0f, 0f, 0.6f, true, "pitch-down"))
+                yield return step;
+            var pdMainL = SurfaceLocalCenterY(byName["PortFlapMain_34"].Pivot) - flapNeutralY["PortFlapMain_34"];
+            var pdMainR = SurfaceLocalCenterY(byName["StarFlapMain_62"].Pivot) - flapNeutralY["StarFlapMain_62"];
+            var pdSubL = SurfaceLocalCenterY(byName["PortFlapSub_32"].Pivot) - flapNeutralY["PortFlapSub_32"];
+            var pdSubR = SurfaceLocalCenterY(byName["StarFlapSub_60"].Pivot) - flapNeutralY["StarFlapSub_60"];
+            var pdAngMainL = AngleOf("PortFlapMain_34");
+            var pdAngMainR = AngleOf("StarFlapMain_62");
+            var pdVisPitchL = GimbalPitch(gimbalL);
+            var pdVisPitchR = GimbalPitch(gimbalR);
+            var pdPhysPitchL = PhysicsPitchAngle(leftEng);
+            var pdPhysPitchR = PhysicsPitchAngle(rightEng);
+            var pdBurnerLDy = plane.transform.InverseTransformPoint(burnerRingL.position).y - dfBurnerL0.y;
+            var pdBurnerRDy = plane.transform.InverseTransformPoint(burnerRingR.position).y - dfBurnerR0.y;
+            Logger.LogInfo($"Pitch-down: Main dY=({pdMainL:+0.0000;-0.0000;0.0000},{pdMainR:+0.0000;-0.0000;0.0000}) ang=({pdAngMainL:+0.0;-0.0;0.0},{pdAngMainR:+0.0;-0.0;0.0}), Sub dY=({pdSubL:+0.0000;-0.0000;0.0000},{pdSubR:+0.0000;-0.0000;0.0000}), tvcVisPitch=({pdVisPitchL:+0.00;-0.00;0.00},{pdVisPitchR:+0.00;-0.00;0.00}) deg, tvcPhysPitch=({pdPhysPitchL:+0.00;-0.00;0.00},{pdPhysPitchR:+0.00;-0.00;0.00}) deg, burnerDy=({pdBurnerLDy:+0.000;-0.000;0.000},{pdBurnerRDy:+0.000;-0.000;0.000}) m.");
+            if (pdMainL >= -0.05f || pdMainR >= -0.05f || Mathf.Abs(pdAngMainL) <= 18f || Mathf.Abs(pdAngMainR) <= 18f)
+                throw new InvalidOperationException($"Pitch-down MainFlap check failed: dY=({pdMainL:F4},{pdMainR:F4}), ang=({pdAngMainL:F1},{pdAngMainR:F1}).");
+            if (pdSubL >= -0.01f || pdSubR >= -0.01f)
+                throw new InvalidOperationException($"Pitch-down SubFlap check failed: dY=({pdSubL:F4},{pdSubR:F4}).");
+            if (pdVisPitchL > -3.5f || pdVisPitchR > -3.5f || pdPhysPitchL > -3.5f || pdPhysPitchR > -3.5f || pdBurnerLDy >= -0.045f || pdBurnerRDy >= -0.045f)
+                throw new InvalidOperationException($"Dogfight pitch-down TVC failed: vis=({pdVisPitchL:F2},{pdVisPitchR:F2}), phys=({pdPhysPitchL:F2},{pdPhysPitchR:F2}), burnerDy=({pdBurnerLDy:F3},{pdBurnerRDy:F3}).");
+            foreach (var step in Shoot("surfaces-dogfight-pitch-down", new Vector3(0f, 0.35f, -5.0f), new Vector3(-6.2f, 2.8f, -11.5f)))
+                yield return step;
+
+            // 3. Roll Right (roll=+1): Rear elevons & forward canards oppose around horizontal aircraft-X spindles; nozzles differentially pitch L-down/R-up.
+            foreach (var step in HoldInputs(0f, 1f, 0f, 0.6f, true, "roll-right"))
+                yield return step;
+            var rrPortTe = LocalPoint(portElPivot, elTeLocal) - portElTe0;
+            var rrPortLe = LocalPoint(portElPivot, elLeLocal) - portElLe0;
+            var rrStarTe = LocalPoint(starElPivot, elTeLocal) - starElTe0;
+            var rrStarLe = LocalPoint(starElPivot, elLeLocal) - starElLe0;
+            var rrPortCnLe = LocalPoint(portCnPivot, cnLeLocal) - portCnLe0;
+            var rrPortCnTe = LocalPoint(portCnPivot, cnTeLocal) - portCnTe0;
+            var rrStarCnLe = LocalPoint(starCnPivot, cnLeLocal) - starCnLe0;
+            var rrStarCnTe = LocalPoint(starCnPivot, cnTeLocal) - starCnTe0;
+            TrackDrift(LocalPoint(portElPivot, elSpindleLocal), portElSpindle0, "roll-right PortElevon");
+            TrackDrift(LocalPoint(starElPivot, elSpindleLocal), starElSpindle0, "roll-right StarElevon");
+            TrackDrift(LocalPoint(portCnPivot, cnSpindleLocal), portCnSpindle0, "roll-right PortCanard");
+            TrackDrift(LocalPoint(starCnPivot, cnSpindleLocal), starCnSpindle0, "roll-right StarCanard");
+            TrackRootDx(rrPortTe, "roll-right PortElevon TE");
+            TrackRootDx(rrPortLe, "roll-right PortElevon LE");
+            TrackRootDx(rrStarTe, "roll-right StarElevon TE");
+            TrackRootDx(rrStarLe, "roll-right StarElevon LE");
+            TrackRootDx(rrPortCnLe, "roll-right PortCanard LE");
+            TrackRootDx(rrPortCnTe, "roll-right PortCanard TE");
+            TrackRootDx(rrStarCnLe, "roll-right StarCanard LE");
+            TrackRootDx(rrStarCnTe, "roll-right StarCanard TE");
+            var rrFlapMax = new[] { "PortFlapMain_34", "StarFlapMain_62", "PortFlapSub_32", "StarFlapSub_60" }.Max(n => Mathf.Abs(AngleOf(n)));
+            var rrInputs = plane.GetInputs();
+            var rrVisPitchL = GimbalPitch(gimbalL);
+            var rrVisPitchR = GimbalPitch(gimbalR);
+            var rrPhysPitchL = PhysicsPitchAngle(leftEng);
+            var rrPhysPitchR = PhysicsPitchAngle(rightEng);
+            var rrBurnerLDy = plane.transform.InverseTransformPoint(burnerRingL.position).y - dfBurnerL0.y;
+            var rrBurnerRDy = plane.transform.InverseTransformPoint(burnerRingR.position).y - dfBurnerR0.y;
+            Logger.LogInfo($"Roll-right: fbw=({rrInputs.pitch:F2},{rrInputs.yaw:F2},{rrInputs.roll:F2}), PortEl TE dY={rrPortTe.y:+0.000;-0.000;0.000} LE dY={rrPortLe.y:+0.000;-0.000;0.000}, StarEl TE dY={rrStarTe.y:+0.000;-0.000;0.000} LE dY={rrStarLe.y:+0.000;-0.000;0.000}, PortCn TE dY={rrPortCnTe.y:+0.000;-0.000;0.000} LE dY={rrPortCnLe.y:+0.000;-0.000;0.000}, StarCn TE dY={rrStarCnTe.y:+0.000;-0.000;0.000} LE dY={rrStarCnLe.y:+0.000;-0.000;0.000}, tvcVisPitch=({rrVisPitchL:+0.00;-0.00;0.00},{rrVisPitchR:+0.00;-0.00;0.00}) deg, tvcPhysPitch=({rrPhysPitchL:+0.00;-0.00;0.00},{rrPhysPitchR:+0.00;-0.00;0.00}) deg, burnerDy=({rrBurnerLDy:+0.000;-0.000;0.000},{rrBurnerRDy:+0.000;-0.000;0.000}) m, maxFlap={rrFlapMax:F2}, maxDrift={maxSpindleDrift:F4}m, maxRootDx={maxRootDx:F4}m.");
+            foreach (var step in Shoot("surfaces-dogfight-roll-R", new Vector3(0f, 0.8f, -7.2f), new Vector3(0f, 5.8f, -15.5f)))
+                yield return step;
+            foreach (var step in Shoot("surfaces-dogfight-roll-R-nozzles", new Vector3(0f, 0.65f, -9.0f), new Vector3(0f, 2.2f, -13.4f)))
+                yield return step;
+            foreach (var step in Shoot("surfaces-elevon-pivot-closeup", new Vector3(-2.17f, 0.55f, -7.22f), new Vector3(-6.2f, 2.2f, -7.4f)))
+                yield return step;
+            if (rrPortTe.y >= -0.40f || rrPortLe.y <= 0.40f || rrStarTe.y <= 0.40f || rrStarLe.y >= -0.40f)
+                throw new InvalidOperationException($"Roll-right elevon opposition check failed: Port(TE={rrPortTe.y:F3},LE={rrPortLe.y:F3}), Star(TE={rrStarTe.y:F3},LE={rrStarLe.y:F3}).");
+            if (rrPortCnTe.y >= -0.22f || rrPortCnLe.y <= 0.22f || rrStarCnTe.y <= 0.22f || rrStarCnLe.y >= -0.22f)
+                throw new InvalidOperationException($"Roll-right canard opposition check failed: Port(TE={rrPortCnTe.y:F3},LE={rrPortCnLe.y:F3}), Star(TE={rrStarCnTe.y:F3},LE={rrStarCnLe.y:F3}).");
+            if (rrFlapMax >= 8.0f)
+                throw new InvalidOperationException($"Roll-right leaked into wing flaps: maxFlap={rrFlapMax:F2}.");
+            if (rrVisPitchL > -2.5f || rrVisPitchR < 2.5f || rrPhysPitchL > -2.5f || rrPhysPitchR < 2.5f || rrBurnerLDy >= -0.03f || rrBurnerRDy <= 0.03f)
+                throw new InvalidOperationException($"Dogfight roll-right differential TVC failed: vis=({rrVisPitchL:F2},{rrVisPitchR:F2}), phys=({rrPhysPitchL:F2},{rrPhysPitchR:F2}), burnerDy=({rrBurnerLDy:F3},{rrBurnerRDy:F3}).");
+
+            // 4. Yaw Right (yaw=+1): Horizontal-shaft ruddervators, opposing canards & subtle dogfight yaw TVC.
+            pitch = 0f;
+            roll = 0f;
+            yaw = 0f;
+            foreach (var step in ResetRollPose(plane, 165f))
+                yield return step;
+            var dogfightStartFwd = Vector3.ProjectOnPlane(plane.transform.forward, Vector3.up).normalized;
+            var dogfightYawRate = 0f;
+            var dogfightYawEnd = Time.time + 1.0f;
+            pitch = 0f;
+            roll = 0f;
+            yaw = 1f;
+            while (Time.time < dogfightYawEnd)
+            {
+                throttle = plane.speed > 180f ? 0.05f : (plane.speed < 130f ? 0.45f : 0.25f);
+                if (GetWingPos("LeftPos") < 0.95f || GetWingPos("RightPos") < 0.95f)
+                    throw new InvalidOperationException($"Wings started folding during yaw-right (L={GetWingPos("LeftPos"):F2}, R={GetWingPos("RightPos"):F2}, speed={plane.speed:F1}).");
+                dogfightYawRate = Mathf.Max(dogfightYawRate, YawRateDeg());
+                DismissPause();
+                yield return null;
+            }
+            var dogfightYawFinal = YawRateDeg();
+            var dogfightEndFwd = Vector3.ProjectOnPlane(plane.transform.forward, Vector3.up).normalized;
+            var dogfightHeadingDelta = Vector3.SignedAngle(dogfightStartFwd, dogfightEndFwd, Vector3.up);
+            var dfVisYawL = GimbalYaw(gimbalL);
+            var dfVisYawR = GimbalYaw(gimbalR);
+            var dfPhysYawL = PhysicsYawAngle(leftEng);
+            var dfPhysYawR = PhysicsYawAngle(rightEng);
+            var dfBurnerLDx = plane.transform.InverseTransformPoint(burnerRingL.position).x - dfBurnerL0.x;
+            var dfBurnerRDx = plane.transform.InverseTransformPoint(burnerRingR.position).x - dfBurnerR0.x;
+            var yrPortElTe = LocalPoint(portElPivot, elTeLocal) - portElTe0;
+            var yrPortElLe = LocalPoint(portElPivot, elLeLocal) - portElLe0;
+            var yrStarElTe = LocalPoint(starElPivot, elTeLocal) - starElTe0;
+            var yrStarElLe = LocalPoint(starElPivot, elLeLocal) - starElLe0;
+            var yrPortCnLe = LocalPoint(portCnPivot, cnLeLocal) - portCnLe0;
+            var yrPortCnTe = LocalPoint(portCnPivot, cnTeLocal) - portCnTe0;
+            var yrStarCnLe = LocalPoint(starCnPivot, cnLeLocal) - starCnLe0;
+            var yrStarCnTe = LocalPoint(starCnPivot, cnTeLocal) - starCnTe0;
+            TrackDrift(LocalPoint(portElPivot, elSpindleLocal), portElSpindle0, "yaw-right PortElevon");
+            TrackDrift(LocalPoint(starElPivot, elSpindleLocal), starElSpindle0, "yaw-right StarElevon");
+            TrackDrift(LocalPoint(portCnPivot, cnSpindleLocal), portCnSpindle0, "yaw-right PortCanard");
+            TrackDrift(LocalPoint(starCnPivot, cnSpindleLocal), starCnSpindle0, "yaw-right StarCanard");
+            TrackRootDx(yrPortElTe, "yaw-right PortElevon TE");
+            TrackRootDx(yrPortElLe, "yaw-right PortElevon LE");
+            TrackRootDx(yrStarElTe, "yaw-right StarElevon TE");
+            TrackRootDx(yrStarElLe, "yaw-right StarElevon LE");
+            TrackRootDx(yrPortCnLe, "yaw-right PortCanard LE");
+            TrackRootDx(yrPortCnTe, "yaw-right PortCanard TE");
+            TrackRootDx(yrStarCnLe, "yaw-right StarCanard LE");
+            TrackRootDx(yrStarCnTe, "yaw-right StarCanard TE");
+            var yrFlapMax = new[] { "PortFlapMain_34", "StarFlapMain_62", "PortFlapSub_32", "StarFlapSub_60" }.Max(n => Mathf.Abs(AngleOf(n)));
+            var yrInputs = plane.GetInputs();
+            Logger.LogInfo($"Yaw-right (dogfight): fbw=({yrInputs.pitch:F2},{yrInputs.yaw:F2},{yrInputs.roll:F2}), yawRatePeak={dogfightYawRate:F2} deg/s, yawRateFinal={dogfightYawFinal:F2} deg/s, headingDelta={dogfightHeadingDelta:F2} deg, tvcVisYaw=({dfVisYawL:+0.00;-0.00;0.00},{dfVisYawR:+0.00;-0.00;0.00}) deg, tvcPhysYaw=({dfPhysYawL:+0.00;-0.00;0.00},{dfPhysYawR:+0.00;-0.00;0.00}) deg, burnerDx=({dfBurnerLDx:+0.000;-0.000;0.000},{dfBurnerRDx:+0.000;-0.000;0.000}) m, El TE dY=({yrPortElTe.y:+0.000;-0.000;0.000},{yrStarElTe.y:+0.000;-0.000;0.000}) LE dY=({yrPortElLe.y:+0.000;-0.000;0.000},{yrStarElLe.y:+0.000;-0.000;0.000}), Cn TE dY=({yrPortCnTe.y:+0.000;-0.000;0.000},{yrStarCnTe.y:+0.000;-0.000;0.000}) LE dY=({yrPortCnLe.y:+0.000;-0.000;0.000},{yrStarCnLe.y:+0.000;-0.000;0.000}), maxFlap={yrFlapMax:F2}, maxDrift={maxSpindleDrift:F4}m, maxRootDx={maxRootDx:F4}m.");
+            if (yrPortElTe.y <= 0.35f || yrPortElLe.y >= -0.35f || yrStarElTe.y >= -0.35f || yrStarElLe.y <= 0.35f)
+                throw new InvalidOperationException($"Yaw-right elevon vertical check failed: Port(TE={yrPortElTe.y:F3},LE={yrPortElLe.y:F3}), Star(TE={yrStarElTe.y:F3},LE={yrStarElLe.y:F3}).");
+            if (yrPortCnTe.y >= -0.22f || yrPortCnLe.y <= 0.22f || yrStarCnTe.y <= 0.22f || yrStarCnLe.y >= -0.22f)
+                throw new InvalidOperationException($"Yaw-right canard vertical check failed: Port(TE={yrPortCnTe.y:F3},LE={yrPortCnLe.y:F3}), Star(TE={yrStarCnTe.y:F3},LE={yrStarCnLe.y:F3}).");
+            if (yrFlapMax >= 8.0f)
+                throw new InvalidOperationException($"Yaw-right leaked into wing flaps: maxFlap={yrFlapMax:F2}.");
+            if (dfVisYawL > -2.5f || dfVisYawR > -2.5f || dfPhysYawL > -2.5f || dfPhysYawR > -2.5f || dfBurnerLDx <= 0.035f || dfBurnerRDx <= 0.035f)
+                throw new InvalidOperationException($"Dogfight yaw-right TVC failed: vis=({dfVisYawL:F2},{dfVisYawR:F2}), phys=({dfPhysYawL:F2},{dfPhysYawR:F2}), burnerDx=({dfBurnerLDx:F3},{dfBurnerRDx:F3}).");
+            foreach (var step in Shoot("surfaces-dogfight-yaw-R", new Vector3(0f, 0.4f, -2.5f), new Vector3(0f, 16.5f, -5.0f)))
+                yield return step;
+            foreach (var step in Shoot("surfaces-canards-yaw-R", new Vector3(0f, 0.45f, 1.5f), new Vector3(0f, 6.2f, 2.2f)))
+                yield return step;
+            foreach (var step in Shoot("surfaces-canards-yaw-R-quarter", new Vector3(0f, 0.45f, 1.8f), new Vector3(-4.5f, 2.0f, 4.8f)))
+                yield return step;
+
+            // 5. Stealth-mode (folded wings) verification: pitch (MainFlap + Elevon), roll (Canard + Elevon), yaw (TVC nozzles only, reduced yaw rate).
+            pitch = 0f;
+            roll = 0f;
+            yaw = 0f;
+            foreach (var step in ResetRollPose(plane, 300f))
+                yield return step;
+            var foldDeadline = Time.realtimeSinceStartup + 15f;
+            while (GetWingPos("LeftPos") > 0.01f || GetWingPos("RightPos") > 0.01f)
+            {
+                throttle = 0.85f;
+                CheckDeadline(foldDeadline, $"Surface probe fold timeout: L={GetWingPos("LeftPos"):F2}, R={GetWingPos("RightPos"):F2}, speed={plane.speed:F1}.");
+                DismissPause();
+                yield return null;
+            }
+            foreach (var step in HoldInputs(0f, 0f, 0f, 0.4f, false, "stealth neutral settle"))
+                yield return step;
+
+            var stMainNeutralY = new[] { "PortFlapMain_34", "StarFlapMain_62" }
+                .ToDictionary(n => n, n => SurfaceLocalCenterY(byName[n].Pivot), StringComparer.Ordinal);
+            var stPortElSpindle0 = LocalPoint(portElPivot, elSpindleLocal);
+            var stStarElSpindle0 = LocalPoint(starElPivot, elSpindleLocal);
+            var stPortElLe0 = LocalPoint(portElPivot, elLeLocal);
+            var stStarElLe0 = LocalPoint(starElPivot, elLeLocal);
+            var stPortElTe0 = LocalPoint(portElPivot, elTeLocal);
+            var stStarElTe0 = LocalPoint(starElPivot, elTeLocal);
+            var stPortCnSpindle0 = LocalPoint(portCnPivot, cnSpindleLocal);
+            var stStarCnSpindle0 = LocalPoint(starCnPivot, cnSpindleLocal);
+            var stPortCnLe0 = LocalPoint(portCnPivot, cnLeLocal);
+            var stStarCnLe0 = LocalPoint(starCnPivot, cnLeLocal);
+            var stPortCnTe0 = LocalPoint(portCnPivot, cnTeLocal);
+            var stStarCnTe0 = LocalPoint(starCnPivot, cnTeLocal);
+            var stBurnerL0 = plane.transform.InverseTransformPoint(burnerRingL.position);
+            var stBurnerR0 = plane.transform.InverseTransformPoint(burnerRingR.position);
+
+            // 5a. Stealth Pitch Up (pitch=-1): MainFlap + Elevon UP; SubFlap locked, Canard neutral; nozzles pitch UP, yaw subtle.
+            foreach (var step in HoldInputs(-1f, 0f, 0f, 0.6f, false, "stealth pitch-up"))
+                yield return step;
+            var spuMainL = SurfaceLocalCenterY(byName["PortFlapMain_34"].Pivot) - stMainNeutralY["PortFlapMain_34"];
+            var spuMainR = SurfaceLocalCenterY(byName["StarFlapMain_62"].Pivot) - stMainNeutralY["StarFlapMain_62"];
+            var spuAngMainL = AngleOf("PortFlapMain_34");
+            var spuAngMainR = AngleOf("StarFlapMain_62");
+            var spuPortElTe = LocalPoint(portElPivot, elTeLocal) - stPortElTe0;
+            var spuStarElTe = LocalPoint(starElPivot, elTeLocal) - stStarElTe0;
+            TrackDrift(LocalPoint(portElPivot, elSpindleLocal), stPortElSpindle0, "stealth pitch-up PortElevon");
+            TrackDrift(LocalPoint(starElPivot, elSpindleLocal), stStarElSpindle0, "stealth pitch-up StarElevon");
+            TrackRootDx(spuPortElTe, "stealth pitch-up PortElevon TE");
+            TrackRootDx(spuStarElTe, "stealth pitch-up StarElevon TE");
+            var spuSubMax = Mathf.Max(Mathf.Abs(AngleOf("PortFlapSub_32")), Mathf.Abs(AngleOf("StarFlapSub_60")));
+            var spuCanardMax = Mathf.Max(Mathf.Abs(AngleOf("PortCanardTip_54")), Mathf.Abs(AngleOf("StarCanardTip_57")));
+            var spuYawGimbalMax = Mathf.Max(Mathf.Abs(GimbalYaw(gimbalL)), Mathf.Abs(GimbalYaw(gimbalR)));
+            var spuVisPitchL = GimbalPitch(gimbalL);
+            var spuVisPitchR = GimbalPitch(gimbalR);
+            var spuPhysPitchL = PhysicsPitchAngle(leftEng);
+            var spuPhysPitchR = PhysicsPitchAngle(rightEng);
+            var spuBurnerLDy = plane.transform.InverseTransformPoint(burnerRingL.position).y - stBurnerL0.y;
+            var spuBurnerRDy = plane.transform.InverseTransformPoint(burnerRingR.position).y - stBurnerR0.y;
+            Logger.LogInfo($"Stealth pitch-up: Main dY=({spuMainL:+0.000;-0.000;0.000},{spuMainR:+0.000;-0.000;0.000}) ang=({spuAngMainL:+0.0;-0.0;0.0},{spuAngMainR:+0.0;-0.0;0.0}), El TE dY=({spuPortElTe.y:+0.000;-0.000;0.000},{spuStarElTe.y:+0.000;-0.000;0.000}), maxSub={spuSubMax:F2}, maxCn={spuCanardMax:F2}, tvcVisPitch=({spuVisPitchL:+0.00;-0.00;0.00},{spuVisPitchR:+0.00;-0.00;0.00}) deg, tvcPhysPitch=({spuPhysPitchL:+0.00;-0.00;0.00},{spuPhysPitchR:+0.00;-0.00;0.00}) deg, burnerDy=({spuBurnerLDy:+0.000;-0.000;0.000},{spuBurnerRDy:+0.000;-0.000;0.000}) m, maxYawGimbal={spuYawGimbalMax:F2}.");
+            foreach (var step in Shoot("surfaces-stealth-pitch-up", new Vector3(0f, 0.4f, -6.0f), new Vector3(-6.2f, 2.8f, -11.5f)))
+                yield return step;
+            foreach (var step in Shoot("surfaces-stealth-pitch-up-nozzles", new Vector3(0f, 0.65f, -9.0f), new Vector3(-4.2f, 1.4f, -12.6f)))
+                yield return step;
+            if (spuMainL <= 0.035f || spuMainR <= 0.035f || Mathf.Abs(spuAngMainL) <= 14f || Mathf.Abs(spuAngMainR) <= 14f)
+                throw new InvalidOperationException($"Stealth pitch-up MainFlap check failed: dY=({spuMainL:F4},{spuMainR:F4}), ang=({spuAngMainL:F1},{spuAngMainR:F1}).");
+            if (spuPortElTe.y <= 0.35f || spuStarElTe.y <= 0.35f)
+                throw new InvalidOperationException($"Stealth pitch-up Elevon check failed: TE dY=({spuPortElTe.y:F3},{spuStarElTe.y:F3}).");
+            if (spuSubMax > 0.5f)
+                throw new InvalidOperationException($"Stealth pitch-up unlocked SubFlap: {spuSubMax:F2} deg.");
+            if (spuCanardMax >= 6f)
+                throw new InvalidOperationException($"Stealth pitch-up leaked into Canard: {spuCanardMax:F2} deg.");
+            if (spuYawGimbalMax > 1.5f)
+                throw new InvalidOperationException($"Stealth pitch-up activated nozzle yaw gimbal beyond yaw-damper trim: {spuYawGimbalMax:F2} deg.");
+            if (spuVisPitchL < 3.5f || spuVisPitchR < 3.5f || spuPhysPitchL < 3.5f || spuPhysPitchR < 3.5f || spuBurnerLDy <= 0.045f || spuBurnerRDy <= 0.045f)
+                throw new InvalidOperationException($"Stealth pitch-up TVC failed: vis=({spuVisPitchL:F2},{spuVisPitchR:F2}), phys=({spuPhysPitchL:F2},{spuPhysPitchR:F2}), burnerDy=({spuBurnerLDy:F3},{spuBurnerRDy:F3}).");
+
+            // 5b. Stealth Roll Right (roll=+1): Canard + Elevon oppose; SubFlap locked, MainFlap neutral; nozzles differentially pitch L-down/R-up.
+            foreach (var step in HoldInputs(0f, 1f, 0f, 0.6f, false, "stealth roll-right"))
+                yield return step;
+            var srrPortCnTe = LocalPoint(portCnPivot, cnTeLocal) - stPortCnTe0;
+            var srrPortCnLe = LocalPoint(portCnPivot, cnLeLocal) - stPortCnLe0;
+            var srrStarCnTe = LocalPoint(starCnPivot, cnTeLocal) - stStarCnTe0;
+            var srrStarCnLe = LocalPoint(starCnPivot, cnLeLocal) - stStarCnLe0;
+            var srrPortElTe = LocalPoint(portElPivot, elTeLocal) - stPortElTe0;
+            var srrPortElLe = LocalPoint(portElPivot, elLeLocal) - stPortElLe0;
+            var srrStarElTe = LocalPoint(starElPivot, elTeLocal) - stStarElTe0;
+            var srrStarElLe = LocalPoint(starElPivot, elLeLocal) - stStarElLe0;
+            TrackDrift(LocalPoint(portCnPivot, cnSpindleLocal), stPortCnSpindle0, "stealth roll-right PortCanard");
+            TrackDrift(LocalPoint(starCnPivot, cnSpindleLocal), stStarCnSpindle0, "stealth roll-right StarCanard");
+            TrackDrift(LocalPoint(portElPivot, elSpindleLocal), stPortElSpindle0, "stealth roll-right PortElevon");
+            TrackDrift(LocalPoint(starElPivot, elSpindleLocal), stStarElSpindle0, "stealth roll-right StarElevon");
+            TrackRootDx(srrPortCnTe, "stealth roll-right PortCanard TE");
+            TrackRootDx(srrStarCnTe, "stealth roll-right StarCanard TE");
+            TrackRootDx(srrPortCnLe, "stealth roll-right PortCanard LE");
+            TrackRootDx(srrStarCnLe, "stealth roll-right StarCanard LE");
+            TrackRootDx(srrPortElTe, "stealth roll-right PortElevon TE");
+            TrackRootDx(srrStarElTe, "stealth roll-right StarElevon TE");
+            TrackRootDx(srrPortElLe, "stealth roll-right PortElevon LE");
+            TrackRootDx(srrStarElLe, "stealth roll-right StarElevon LE");
+            var srrSubMax = Mathf.Max(Mathf.Abs(AngleOf("PortFlapSub_32")), Mathf.Abs(AngleOf("StarFlapSub_60")));
+            var srrMainMax = Mathf.Max(Mathf.Abs(AngleOf("PortFlapMain_34")), Mathf.Abs(AngleOf("StarFlapMain_62")));
+            var srrYawGimbalMax = Mathf.Max(Mathf.Abs(GimbalYaw(gimbalL)), Mathf.Abs(GimbalYaw(gimbalR)));
+            var srrVisPitchL = GimbalPitch(gimbalL);
+            var srrVisPitchR = GimbalPitch(gimbalR);
+            var srrPhysPitchL = PhysicsPitchAngle(leftEng);
+            var srrPhysPitchR = PhysicsPitchAngle(rightEng);
+            var srrBurnerLDy = plane.transform.InverseTransformPoint(burnerRingL.position).y - stBurnerL0.y;
+            var srrBurnerRDy = plane.transform.InverseTransformPoint(burnerRingR.position).y - stBurnerR0.y;
+            Logger.LogInfo($"Stealth roll-right: Cn TE dY=({srrPortCnTe.y:+0.000;-0.000;0.000},{srrStarCnTe.y:+0.000;-0.000;0.000}), El TE dY=({srrPortElTe.y:+0.000;-0.000;0.000},{srrStarElTe.y:+0.000;-0.000;0.000}), maxSub={srrSubMax:F2}, maxMain={srrMainMax:F2}, tvcVisPitch=({srrVisPitchL:+0.00;-0.00;0.00},{srrVisPitchR:+0.00;-0.00;0.00}) deg, tvcPhysPitch=({srrPhysPitchL:+0.00;-0.00;0.00},{srrPhysPitchR:+0.00;-0.00;0.00}) deg, burnerDy=({srrBurnerLDy:+0.000;-0.000;0.000},{srrBurnerRDy:+0.000;-0.000;0.000}) m, maxYawGimbal={srrYawGimbalMax:F2}.");
+            foreach (var step in Shoot("surfaces-stealth-roll-R", new Vector3(0f, 0.45f, -4.0f), new Vector3(-1.5f, 11.5f, -13.5f)))
+                yield return step;
+            foreach (var step in Shoot("surfaces-stealth-roll-R-nozzles", new Vector3(0f, 0.65f, -9.0f), new Vector3(0f, 1.8f, -13.4f)))
+                yield return step;
+            if (srrPortCnTe.y >= -0.20f || srrStarCnTe.y <= 0.20f)
+                throw new InvalidOperationException($"Stealth roll-right Canard opposition failed: TE dY=({srrPortCnTe.y:F3},{srrStarCnTe.y:F3}).");
+            if (srrPortElTe.y >= -0.28f || srrStarElTe.y <= 0.28f)
+                throw new InvalidOperationException($"Stealth roll-right Elevon opposition failed: TE dY=({srrPortElTe.y:F3},{srrStarElTe.y:F3}).");
+            if (srrSubMax > 0.5f)
+                throw new InvalidOperationException($"Stealth roll-right unlocked SubFlap: {srrSubMax:F2} deg.");
+            if (srrMainMax >= 8f)
+                throw new InvalidOperationException($"Stealth roll-right leaked into MainFlap: {srrMainMax:F2} deg.");
+            if (srrYawGimbalMax > 1.5f)
+                throw new InvalidOperationException($"Stealth roll-right activated nozzle yaw gimbal beyond yaw-damper trim: {srrYawGimbalMax:F2} deg.");
+            if (srrVisPitchL > -2.5f || srrVisPitchR < 2.5f || srrPhysPitchL > -2.5f || srrPhysPitchR < 2.5f || srrBurnerLDy >= -0.03f || srrBurnerRDy <= 0.03f)
+                throw new InvalidOperationException($"Stealth roll-right differential TVC failed: vis=({srrVisPitchL:F2},{srrVisPitchR:F2}), phys=({srrPhysPitchL:F2},{srrPhysPitchR:F2}), burnerDy=({srrBurnerLDy:F3},{srrBurnerRDy:F3}).");
+
+            // 5c. Stealth Yaw Right (yaw=+1): aero surfaces flush, engine yaw TVC active (> 250 m/s), reduced yaw rate vs dogfight.
+            pitch = 0f;
+            roll = 0f;
+            yaw = 0f;
+            foreach (var step in ResetRollPose(plane, 300f))
+                yield return step;
+            var stealthStartFwd = Vector3.ProjectOnPlane(plane.transform.forward, Vector3.up).normalized;
+            var stealthYawRate = 0f;
+            var stealthYawStart = Time.time;
+            var stealthYawEnd = stealthYawStart + 1.0f;
+            var nextSampleTime = stealthYawStart + 0.2f;
+            pitch = 0f;
+            roll = 0f;
+            yaw = 1f;
+            throttle = 0.90f;
+            while (Time.time < stealthYawEnd)
+            {
+                stealthYawRate = Mathf.Max(stealthYawRate, YawRateDeg());
+                if (Time.time >= nextSampleTime)
+                {
+                    Logger.LogInfo($"Stealth yaw sample t={Time.time - stealthYawStart:F2}s: yawRate={YawRateDeg():F2} deg/s, physTvc=({PhysicsYawAngle(leftEng):+0.00;-0.00;0.00},{PhysicsYawAngle(rightEng):+0.00;-0.00;0.00}) deg, visGimbal=({GimbalYaw(gimbalL):+0.00;-0.00;0.00},{GimbalYaw(gimbalR):+0.00;-0.00;0.00}) deg, fbwYaw={plane.GetInputs().yaw:F2}, speed={plane.speed:F1} m/s.");
+                    nextSampleTime += 0.2f;
+                }
+                DismissPause();
+                yield return null;
+            }
+            var stealthYawFinal = YawRateDeg();
+            var stealthEndFwd = Vector3.ProjectOnPlane(plane.transform.forward, Vector3.up).normalized;
+            var stealthHeadingDelta = Vector3.SignedAngle(stealthStartFwd, stealthEndFwd, Vector3.up);
+            var sySubMax = Mathf.Max(Mathf.Abs(AngleOf("PortFlapSub_32")), Mathf.Abs(AngleOf("StarFlapSub_60")));
+            var syMainMax = Mathf.Max(Mathf.Abs(AngleOf("PortFlapMain_34")), Mathf.Abs(AngleOf("StarFlapMain_62")));
+            var syCanardMax = Mathf.Max(Mathf.Abs(AngleOf("PortCanardTip_54")), Mathf.Abs(AngleOf("StarCanardTip_57")));
+            var syElevonMax = Mathf.Max(Mathf.Abs(AngleOf("PortElevon_52")), Mathf.Abs(AngleOf("StarElevon_49")));
+            var syGimbalL = GimbalYaw(gimbalL);
+            var syGimbalR = GimbalYaw(gimbalR);
+            var syPhysL = PhysicsYawAngle(leftEng);
+            var syPhysR = PhysicsYawAngle(rightEng);
+            var syBurnerLDx = plane.transform.InverseTransformPoint(burnerRingL.position).x - stBurnerL0.x;
+            var syBurnerRDx = plane.transform.InverseTransformPoint(burnerRingR.position).x - stBurnerR0.x;
+            var sySpeed = plane.speed;
+            Logger.LogInfo($"Stealth yaw-right: speed={sySpeed:F1} m/s, yawRatePeak={stealthYawRate:F2} deg/s (vs dogfight {dogfightYawRate:F2} deg/s), yawRateFinal={stealthYawFinal:F2} deg/s, headingDelta={stealthHeadingDelta:F2} deg (vs dogfight {dogfightHeadingDelta:F2} deg), visualGimbal=({syGimbalL:+0.00;-0.00;0.00},{syGimbalR:+0.00;-0.00;0.00}) deg, physicsTvc=({syPhysL:+0.00;-0.00;0.00},{syPhysR:+0.00;-0.00;0.00}) deg, burnerDx=({syBurnerLDx:+0.000;-0.000;0.000},{syBurnerRDx:+0.000;-0.000;0.000}) m, maxSub={sySubMax:F2}, maxMain={syMainMax:F2}, maxCn={syCanardMax:F2}, maxEl={syElevonMax:F2}.");
+            foreach (var step in Shoot("surfaces-stealth-yaw-R-top", new Vector3(0f, 0.4f, -3.5f), new Vector3(0f, 15.5f, -5.5f)))
+                yield return step;
+            foreach (var step in Shoot("surfaces-stealth-yaw-R-nozzles", new Vector3(0f, 0.65f, -9.0f), new Vector3(0f, 3.2f, -13.6f)))
+                yield return step;
+            if (sySubMax > 0.5f || syMainMax >= 6f || syCanardMax >= 6f || syElevonMax >= 6f)
+                throw new InvalidOperationException($"Stealth yaw-right aero surface not flush: Sub={sySubMax:F2}, Main={syMainMax:F2}, Cn={syCanardMax:F2}, El={syElevonMax:F2}.");
+            if (syGimbalL > -3.0f || syGimbalR > -3.0f)
+                throw new InvalidOperationException($"Stealth yaw-right visual nozzle gimbal insufficient: L={syGimbalL:F2}, R={syGimbalR:F2} deg.");
+            if (syBurnerLDx <= 0.042f || syBurnerRDx <= 0.042f)
+                throw new InvalidOperationException($"Stealth yaw-right burner ring did not shift right: L={syBurnerLDx:F3}, R={syBurnerRDx:F3} m.");
+            if (syPhysL > -3.0f || syPhysR > -3.0f)
+                throw new InvalidOperationException($"Stealth yaw-right physics TVC insufficient above 250 m/s: L={syPhysL:F2}, R={syPhysR:F2} deg (speed={sySpeed:F1}).");
+            if (stealthYawRate <= 1.5f || stealthYawRate >= dogfightYawRate * 0.65f)
+                throw new InvalidOperationException($"Stealth yaw rate out of expected range: stealth={stealthYawRate:F2} deg/s, dogfight={dogfightYawRate:F2} deg/s.");
+            if (stealthHeadingDelta <= 1.0f || stealthHeadingDelta >= dogfightHeadingDelta * 0.65f)
+                throw new InvalidOperationException($"Stealth heading turn out of expected range: stealth={stealthHeadingDelta:F2} deg, dogfight={dogfightHeadingDelta:F2} deg.");
+
+            pitch = 0f;
+            roll = 0f;
+            yaw = 0f;
+            chaseCapture = Vector3.zero;
+            chaseTarget = Vector3.zero;
+            Logger.LogInfo($"Control surfaces verified: pitchUpMain=({puMainL:+0.000;-0.000;0.000},{puMainR:+0.000;-0.000;0.000}), pitchDownMain=({pdMainL:+0.000;-0.000;0.000},{pdMainR:+0.000;-0.000;0.000}), rollElTeDy=({rrPortTe.y:+0.000;-0.000;0.000},{rrStarTe.y:+0.000;-0.000;0.000}), yawElTeDy=({yrPortElTe.y:+0.000;-0.000;0.000},{yrStarElTe.y:+0.000;-0.000;0.000}), yawCnLeDy=({yrPortCnLe.y:+0.000;-0.000;0.000},{yrStarCnLe.y:+0.000;-0.000;0.000}), dogfightYawRate={dogfightYawRate:F2}, dogfightHeading={dogfightHeadingDelta:F2}, stealthYawRate={stealthYawRate:F2}, stealthHeading={stealthHeadingDelta:F2}, stealthGimbal=({syGimbalL:+0.00;-0.00;0.00},{syGimbalR:+0.00;-0.00;0.00}), stealthBurnerDx=({syBurnerLDx:+0.000;-0.000;0.000},{syBurnerRDx:+0.000;-0.000;0.000}), maxRootDx={maxRootDx:F4}m, maxSpindleDrift={maxSpindleDrift:F4}m, maxFoldedLockedDev={Mathf.Max(Mathf.Max(spuSubMax, srrSubMax), sySubMax):F2} deg.");
         }
 
         private static Bounds LocalColliderEnvelope(Aircraft plane, UnitPart[] parts)
@@ -3929,7 +4827,7 @@ namespace Wyvern
             input.throttle = throttle;
             input.pitch = pitch;
             input.roll = roll;
-            input.yaw = 0f;
+            input.yaw = yaw;
             input.brake = brake;
         }
 

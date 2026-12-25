@@ -360,7 +360,8 @@ public static partial class WyvernFirstFlight
             (GameObject)new SerializedObject(surface).FindProperty("visibleMesh").objectReferenceValue).ToArray();
         foreach (var binding in Bindings.Surfaces)
         {
-            if (stock.Count(hinge => hinge != null && hinge.name == binding.FlightHinge) != 1)
+            if (!string.IsNullOrEmpty(binding.FlightHinge) &&
+                stock.Count(hinge => hinge != null && hinge.name == binding.FlightHinge) != 1)
                 throw new InvalidOperationException($"Missing or duplicate stock hinge {binding.FlightHinge}.");
             FindNode(visualNodes, binding.ModelPivot);
         }

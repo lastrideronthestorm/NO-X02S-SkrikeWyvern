@@ -1,4 +1,4 @@
-X-02S Strike Wyvern 0.9.46 - PORTABLE TEST BUILD
+X-02S Strike Wyvern 0.9.47 - PORTABLE TEST BUILD
 
 Exterior model by Boris Chung (BorisBC), used with permission
 https://sketchfab.com/3d-models/x-02s-strike-wyvern-2e0fc9ab03e44b30817d53ff9c3c2d21

@@ -65,15 +65,58 @@ namespace Wyvern
         static T Read<T>(object component, string name) where T : UnityEngine.Object =>
             component == null ? null : AccessTools.Field(component.GetType(), name).GetValue(component) as T;
 
+        static CockpitWarningLights FindWarningLights(Aircraft aircraft)
+        {
+            if (aircraft == null) return null;
+            if (aircraft.cockpitWarningLights != null) return aircraft.cockpitWarningLights;
+            var local = aircraft.GetComponentInChildren<CockpitWarningLights>(true);
+            if (local != null) return local;
+            return aircraft.cockpit != null ? aircraft.cockpit.GetComponentInChildren<CockpitWarningLights>(true) : null;
+        }
+
         internal static void BindTerrainLamp(Aircraft aircraft, Renderer lamp)
         {
-            var lights = aircraft.GetComponentInChildren<CockpitWarningLights>(true);
+            var lights = FindWarningLights(aircraft);
             var prior = lights == null ? null : Read<Renderer>(lights,"terrainWarningRenderer");
             lamp.enabled = prior != null && prior.enabled;
             if (lights == null) return;
             Write(lights,"terrainWarningRenderer",lamp);
             if (prior != null && prior.name == "Terrain warning anchor")
                 UnityEngine.Object.Destroy(prior.gameObject);
+        }
+
+        internal static Material GetMissileWarningMaterial(Aircraft aircraft)
+        {
+            var lights = FindWarningLights(aircraft);
+            if (lights == null) return null;
+            var existing = AccessTools.Field(typeof(CockpitWarningLights), "lightRenderers")?.GetValue(lights) as Renderer[];
+            if (existing == null) return null;
+            for (var i = 0; i < existing.Length; i++)
+                if (existing[i] != null && existing[i].sharedMaterial != null)
+                    return existing[i].sharedMaterial;
+            return null;
+        }
+
+        internal static void BindMissileWarningLamps(Aircraft aircraft, params Renderer[] lamps)
+        {
+            var valid = lamps == null ? Array.Empty<Renderer>() : lamps.Where(r => r != null).ToArray();
+            if (valid.Length == 0) return;
+            var lights = FindWarningLights(aircraft);
+            if (lights == null)
+            {
+                for (var i = 0; i < valid.Length; i++) valid[i].enabled = false;
+                return;
+            }
+            var prior = AccessTools.Field(typeof(CockpitWarningLights), "lightRenderers")?.GetValue(lights) as Renderer[];
+            if (prior != null)
+            {
+                for (var i = 0; i < prior.Length; i++)
+                    if (prior[i] != null && Array.IndexOf(valid, prior[i]) < 0)
+                        prior[i].enabled = false;
+            }
+            var active = AccessTools.Field(typeof(CockpitWarningLights), "missileLightsOn")?.GetValue(lights) is bool on && on;
+            for (var i = 0; i < valid.Length; i++) valid[i].enabled = active;
+            Write(lights, "lightRenderers", valid);
         }
 
         static void Write(object target, string name, object value) =>

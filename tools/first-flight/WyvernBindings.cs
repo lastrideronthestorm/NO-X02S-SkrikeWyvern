@@ -75,20 +75,32 @@ namespace Wyvern
         internal const string Ac7SwpEml = "WyvernSwpEml";
         internal const string Ac7SwpAam = "WyvernSwpAam";
         internal const string Ac7SwpAgm = "WyvernSwpAgm";
+        internal const string AlarmLampsLeft = "WyvernAlarmLampsLeft";
+        internal const string AlarmBarRight = "WyvernAlarmBarRight";
         internal const string BurnerRing = "WyvernBurnerRing";
         internal const string BurnerPlume = "WyvernBurnerPlume";
         internal const string WingEffectAnchor = "WyvernWingEffect";
         internal const string EjectionOrigin = "WyvernEjectionOrigin";
         internal const string Strobe = "WyvernStrobe";
 
+        internal enum SurfaceRole
+        {
+            Elevon,
+            MainFlap,
+            SubFlap,
+            Canard,
+        }
+
         internal static readonly SurfaceBinding[] Surfaces =
         {
-            new SurfaceBinding("elevatorHinge_L", "PortElevon_52", true, 1f, 0),
-            new SurfaceBinding("elevatorHinge_R", "StarElevon_49", true, 1f, 0),
-            new SurfaceBinding("aileron_hinge_L", "PortFlapSub_32", false, 1f, -1),
-            new SurfaceBinding("aileron_hinge_R", "StarFlapSub_60", false, -1f, 1),
-            new SurfaceBinding("flap_hinge_L1", "PortFlapMain_34", false, 1f, -1),
-            new SurfaceBinding("flap_hinge_R1", "StarFlapMain_62", false, -1f, 1),
+            new SurfaceBinding("elevatorHinge_L", "PortElevon_52", true, 1f, -1, SurfaceRole.Elevon, 2.025f),
+            new SurfaceBinding("elevatorHinge_R", "StarElevon_49", true, 1f, 1, SurfaceRole.Elevon, 2.025f),
+            new SurfaceBinding("flap_hinge_L1", "PortFlapMain_34", false, 1f, -1, SurfaceRole.MainFlap, 0f),
+            new SurfaceBinding("flap_hinge_R1", "StarFlapMain_62", false, -1f, 1, SurfaceRole.MainFlap, 0f),
+            new SurfaceBinding("aileron_hinge_L", "PortFlapSub_32", false, 1f, -1, SurfaceRole.SubFlap, 0f),
+            new SurfaceBinding("aileron_hinge_R", "StarFlapSub_60", false, -1f, 1, SurfaceRole.SubFlap, 0f),
+            new SurfaceBinding(null, "PortCanardTip_54", true, 1f, -1, SurfaceRole.Canard, -1.112f),
+            new SurfaceBinding(null, "StarCanardTip_57", true, 1f, 1, SurfaceRole.Canard, -1.112f),
         };
 
         internal struct SurfaceBinding
@@ -98,15 +110,20 @@ namespace Wyvern
             internal readonly bool ComposesWithWings;
             internal readonly float AngleSign;
             internal readonly int WingSide;
+            internal readonly SurfaceRole Role;
+            internal readonly float SpindleLocalZ;
 
             internal SurfaceBinding(string flightHinge, string modelPivot, bool composesWithWings = false,
-                float angleSign = 1f, int wingSide = 0)
+                float angleSign = 1f, int wingSide = 0, SurfaceRole role = SurfaceRole.Elevon,
+                float spindleLocalZ = 0f)
             {
                 FlightHinge = flightHinge;
                 ModelPivot = modelPivot;
                 ComposesWithWings = composesWithWings;
                 AngleSign = angleSign;
                 WingSide = wingSide;
+                Role = role;
+                SpindleLocalZ = spindleLocalZ;
             }
         }
     }

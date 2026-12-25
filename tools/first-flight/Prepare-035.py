@@ -48,7 +48,7 @@ for obj in env.objects:
         asset = obj.read()
         manifest = json.loads(asset.m_Script)
         assert manifest['gameVersion'] == '0.34.6' and manifest['schemaVersion'] == 3
-        manifest.update(gameVersion='0.35.4', modVersion='0.9.46')
+        manifest.update(gameVersion='0.35.4', modVersion='0.9.47')
         # Older C11 exports predate the Annex deck tests.
         op, = [op for op in manifest['Ops'] if op['opId'] == 'OpAddAircraftToHangars']
         payload = json.loads(op['payloadJson'])

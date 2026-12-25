@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using HarmonyLib;
 using TMPro;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Wyvern
 {
@@ -39,6 +41,12 @@ namespace Wyvern
             new Color(0.92f, 0.85f, 0.72f, 1f),      // 3: Arid Strike
         };
 
+        private static Mesh alarmLampsLeftMesh;
+        private static Mesh alarmBarRightMesh;
+        private static Material alarmFallbackMaterial;
+        private static Material backlitCockpitMaterial;
+        private static Texture2D backlitCockpitEmission;
+        private static Material reflectiveScopeMaterial;
         private readonly Aircraft aircraft;
         private readonly Burner left;
         private readonly Burner right;
@@ -140,6 +148,7 @@ namespace Wyvern
                 {
                     hasScopeEmission = true;
                     scopeBaseEmission = scopeRenderer.sharedMaterial.GetColor(EmissiveColor);
+                    ApplyReflectiveScopeMaterial(board, scopeRenderer);
                     // The stock emission is 2.0; 1.25 yields 2.5 for day/dusk radar scope visibility.
                     scopeBlock.Clear();
                     scopeBlock.SetColor(EmissiveColor, scopeBaseEmission * RadarEmissionScale);
@@ -153,6 +162,8 @@ namespace Wyvern
                     swpAgm = swpRoot.Find(Bindings.Ac7SwpAgm)?.gameObject;
                 }
                 annunciator = CreateReadout(board.Find(Bindings.CockpitAnnunciator), "", 0.00072f);
+                AttachAlarmLamps(board, aircraft);
+                ApplyCockpitButtonBacklight(ac7Root);
                 var mfdRoot = board.Find(Bindings.IntegratedMfd);
                 if (mfdRoot != null)
                 {
@@ -600,6 +611,409 @@ namespace Wyvern
             }
         }
 
+        private static void EnsureAlarmMeshes()
+        {
+            var right = Vector3.right;
+            var up = Ac7PanelTilt * Vector3.up;
+            var normal = Ac7PanelTilt * Vector3.back;
+            const float proudOffset = 0.00035f;
+
+            if (alarmLampsLeftMesh == null)
+            {
+                var centers = new[]
+                {
+                    new Vector3(-0.18439f, 0.19084f, -0.05894f), // top-left
+                    new Vector3(-0.17060f, 0.19084f, -0.05894f), // top-right
+                    new Vector3(-0.19817f, 0.17452f, -0.06241f), // bottom-left
+                    new Vector3(-0.18439f, 0.17452f, -0.06241f), // bottom-mid
+                    new Vector3(-0.17060f, 0.17452f, -0.06241f), // bottom-right
+                };
+                const int segments = 24;
+                const float radius = 0.00315f;
+                var vertices = new List<Vector3>(centers.Length * (segments + 1));
+                var normals = new List<Vector3>(centers.Length * (segments + 1));
+                var triangles = new List<int>(centers.Length * segments * 3);
+
+                for (var c = 0; c < centers.Length; c++)
+                {
+                    var center = centers[c] + normal * proudOffset;
+                    var centerIdx = vertices.Count;
+                    vertices.Add(center);
+                    normals.Add(normal);
+                    for (var s = 0; s < segments; s++)
+                    {
+                        var angle = 2f * Mathf.PI * s / segments;
+                        vertices.Add(center + (right * Mathf.Cos(angle) + up * Mathf.Sin(angle)) * radius);
+                        normals.Add(normal);
+                    }
+                    for (var s = 0; s < segments; s++)
+                    {
+                        var currIdx = centerIdx + 1 + s;
+                        var nextIdx = centerIdx + 1 + ((s + 1) % segments);
+                        // Clockwise viewed from pilot so Cross(next - center, curr - center) faces +normal.
+                        triangles.Add(centerIdx);
+                        triangles.Add(nextIdx);
+                        triangles.Add(currIdx);
+                    }
+                }
+
+                alarmLampsLeftMesh = new Mesh { name = Bindings.AlarmLampsLeft, hideFlags = HideFlags.HideAndDontSave };
+                alarmLampsLeftMesh.SetVertices(vertices);
+                alarmLampsLeftMesh.SetNormals(normals);
+                alarmLampsLeftMesh.SetTriangles(triangles, 0);
+                alarmLampsLeftMesh.RecalculateBounds();
+            }
+
+            if (alarmBarRightMesh == null)
+            {
+                var center = new Vector3(0.189955f, 0.179365f, -0.058165f) + normal * proudOffset;
+                const float halfW = 0.011875f;
+                const float halfH = 0.00480f;
+                var vertices = new[]
+                {
+                    center - right * halfW - up * halfH, // bl
+                    center - right * halfW + up * halfH, // tl
+                    center + right * halfW + up * halfH, // tr
+                    center + right * halfW - up * halfH, // br
+                };
+                var normals = new[] { normal, normal, normal, normal };
+                // Clockwise viewed from pilot so Cross(tl - bl, tr - bl) faces +normal.
+                var triangles = new[] { 0, 1, 2, 0, 2, 3 };
+
+                alarmBarRightMesh = new Mesh { name = Bindings.AlarmBarRight, hideFlags = HideFlags.HideAndDontSave };
+                alarmBarRightMesh.SetVertices(vertices);
+                alarmBarRightMesh.SetNormals(normals);
+                alarmBarRightMesh.SetTriangles(triangles, 0);
+                alarmBarRightMesh.RecalculateBounds();
+            }
+        }
+
+        private static Material ResolveAlarmMaterial(Transform board, Aircraft aircraft)
+        {
+            var stock = WyvernAudio035.GetMissileWarningMaterial(aircraft);
+            if (stock != null)
+                return stock;
+            if (alarmFallbackMaterial != null)
+                return alarmFallbackMaterial;
+            var source = board.Find(Bindings.IntegratedMfd)?.Find("FuelBar")?.GetComponent<Renderer>()?.sharedMaterial;
+            if (source == null)
+                return null;
+            alarmFallbackMaterial = new Material(source)
+            {
+                name = "WyvernAlarmFallback",
+                hideFlags = HideFlags.HideAndDontSave,
+            };
+            alarmFallbackMaterial.SetColor("_BaseColor", new Color(0.28f, 0.02f, 0.01f, 1f));
+            alarmFallbackMaterial.SetColor(EmissiveColor, new Color(18f, 0.25f, 0.05f, 1f));
+            alarmFallbackMaterial.EnableKeyword("_EMISSION");
+            return alarmFallbackMaterial;
+        }
+
+        private static void AttachAlarmLamps(Transform board, Aircraft aircraft)
+        {
+            EnsureAlarmMeshes();
+            var material = ResolveAlarmMaterial(board, aircraft);
+
+            Renderer EnsureLamp(string name, Mesh mesh)
+            {
+                var node = board.Find(name);
+                if (node == null)
+                {
+                    var go = new GameObject(name) { layer = board.gameObject.layer };
+                    node = go.transform;
+                    node.SetParent(board, false);
+                }
+                else
+                {
+                    node.gameObject.layer = board.gameObject.layer;
+                }
+                node.localPosition = Vector3.zero;
+                node.localRotation = Quaternion.identity;
+                node.localScale = Vector3.one;
+
+                var filter = node.GetComponent<MeshFilter>() ?? node.gameObject.AddComponent<MeshFilter>();
+                filter.sharedMesh = mesh;
+                var renderer = node.GetComponent<MeshRenderer>() ?? node.gameObject.AddComponent<MeshRenderer>();
+                if (material != null)
+                    renderer.sharedMaterial = material;
+                renderer.shadowCastingMode = ShadowCastingMode.Off;
+                renderer.receiveShadows = false;
+                renderer.lightProbeUsage = LightProbeUsage.Off;
+                renderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
+                renderer.enabled = false;
+                return renderer;
+            }
+
+            var leftRenderer = EnsureLamp(Bindings.AlarmLampsLeft, alarmLampsLeftMesh);
+            var rightRenderer = EnsureLamp(Bindings.AlarmBarRight, alarmBarRightMesh);
+            WyvernAudio035.BindMissileWarningLamps(aircraft, leftRenderer, rightRenderer);
+        }
+
+        private static void ApplyReflectiveScopeMaterial(Transform board, Renderer scope)
+        {
+            var stockMat = scope.sharedMaterial;
+            if (stockMat == null)
+                return;
+            var emissionMap = stockMat.HasProperty(EmissionMapProp) ? stockMat.GetTexture(EmissionMapProp) : null;
+
+            if (reflectiveScopeMaterial == null ||
+                (emissionMap != null && reflectiveScopeMaterial.GetTexture(EmissionMapProp) != emissionMap))
+            {
+                // Pure additive emissive using the game's compiled transparent variant so
+                // WyvernMfdFace's continuous glass reflection shows seamlessly through the radar.
+                reflectiveScopeMaterial = new Material(stockMat)
+                {
+                    name = "WyvernReflectiveTacScreen",
+                    hideFlags = HideFlags.HideAndDontSave,
+                };
+                reflectiveScopeMaterial.SetColor("_BaseColor", new Color(0f, 0f, 0f, 0f));
+                reflectiveScopeMaterial.SetFloat("_Surface", 1f);
+                reflectiveScopeMaterial.SetFloat("_Blend", 2f);
+                reflectiveScopeMaterial.SetFloat("_SrcBlend", (float)BlendMode.One);
+                reflectiveScopeMaterial.SetFloat("_DstBlend", (float)BlendMode.One);
+                reflectiveScopeMaterial.SetFloat("_ZWrite", 0f);
+                reflectiveScopeMaterial.SetFloat("_Cull", (float)CullMode.Back);
+                reflectiveScopeMaterial.SetFloat("_SpecularHighlights", 0f);
+                reflectiveScopeMaterial.SetFloat("_EnvironmentReflections", 0f);
+                reflectiveScopeMaterial.SetOverrideTag("RenderType", "Transparent");
+                reflectiveScopeMaterial.renderQueue = (int)RenderQueue.Transparent + 4;
+                reflectiveScopeMaterial.EnableKeyword("_EMISSION");
+                reflectiveScopeMaterial.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                reflectiveScopeMaterial.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+                reflectiveScopeMaterial.EnableKeyword("_ENVIRONMENTREFLECTIONS_OFF");
+                reflectiveScopeMaterial.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+            }
+
+            scope.sharedMaterial = reflectiveScopeMaterial;
+            scope.shadowCastingMode = ShadowCastingMode.Off;
+            scope.receiveShadows = false;
+            scope.lightProbeUsage = LightProbeUsage.Off;
+            scope.reflectionProbeUsage = ReflectionProbeUsage.Off;
+        }
+
+        private static void ApplyCockpitButtonBacklight(Transform ac7Root)
+        {
+            var cockpitRenderer = ac7Root.GetComponent<Renderer>();
+            var cockpitFilter = ac7Root.GetComponent<MeshFilter>();
+            if (cockpitRenderer == null || cockpitFilter == null || cockpitFilter.sharedMesh == null ||
+                cockpitRenderer.sharedMaterial == null)
+                return;
+            var sourceMat = cockpitRenderer.sharedMaterial;
+            if (!sourceMat.HasProperty(EmissionMapProp))
+                return;
+            var srcTex = sourceMat.GetTexture(EmissionMapProp);
+            if (srcTex == null)
+                return;
+
+            if (backlitCockpitMaterial == null || backlitCockpitEmission == null)
+            {
+                var w = srcTex.width;
+                var h = srcTex.height;
+                var rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+                var prevRt = RenderTexture.active;
+                Color32[] srcPixels;
+                var readTex = new Texture2D(w, h, TextureFormat.RGBA32, false, false);
+                try
+                {
+                    Graphics.Blit(srcTex, rt);
+                    RenderTexture.active = rt;
+                    readTex.ReadPixels(new Rect(0, 0, w, h), 0, 0, false);
+                    srcPixels = readTex.GetPixels32();
+                }
+                finally
+                {
+                    RenderTexture.active = prevRt;
+                    RenderTexture.ReleaseTemporary(rt);
+                    UnityEngine.Object.Destroy(readTex);
+                }
+
+                // Auto-detect vertical orientation using the LOCK button center (1480, 380 in 4096 top-down coords).
+                var sx = Mathf.Clamp(Mathf.RoundToInt(1480f * w / 4096f), 8, w - 9);
+                var topDownY = Mathf.Clamp(Mathf.RoundToInt(380f * h / 4096f), 8, h - 9);
+                var bottomUpY = Mathf.Clamp(h - 1 - topDownY, 8, h - 9);
+                long topSum = 0;
+                long botSum = 0;
+                for (var dy = -8; dy < 8; dy++)
+                {
+                    for (var dx = -8; dx < 8; dx++)
+                    {
+                        topSum += srcPixels[(topDownY + dy) * w + (sx + dx)].g;
+                        botSum += srcPixels[(bottomUpY + dy) * w + (sx + dx)].g;
+                    }
+                }
+                var bottomUp = botSum >= topSum;
+
+                var outPixels = new Color32[w * h];
+                var rects = new List<RectInt>(53)
+                {
+                    // Center LOCK-FLIR (6)
+                    new RectInt(1450, 347, 1513 - 1450, 411 - 347),
+                    new RectInt(1560, 347, 1624 - 1560, 411 - 347),
+                    new RectInt(1667, 347, 1731 - 1667, 411 - 347),
+                    new RectInt(1776, 347, 1839 - 1776, 411 - 347),
+                    new RectInt(1883, 347, 1948 - 1883, 411 - 347),
+                    new RectInt(1994, 347, 2057 - 1994, 411 - 347),
+                };
+
+                // Upper glareshield HDG-CLM & A/S-DAS (10)
+                int[] glareX0 = { 1586, 1751, 1918, 2083, 2250 };
+                int[] glareX1 = { 1720, 1885, 2052, 2217, 2384 };
+                int[] glareY0 = { 792, 880 };
+                int[] glareY1 = { 848, 936 };
+                for (var r = 0; r < 2; r++)
+                    for (var c = 0; c < 5; c++)
+                        rects.Add(new RectInt(glareX0[c], glareY0[r], glareX1[c] - glareX0[c], glareY1[r] - glareY0[r]));
+
+                // Main 9x5 button grid (exact 122px pitch; widen left keypad col 0..3 to 96px for CLR/EXT).
+                for (var row = 0; row < 5; row++)
+                {
+                    for (var col = 0; col < 9; col++)
+                    {
+                        var isKeypad = col <= 3 && !(col == 1 && row == 4);
+                        var isChPwr = col >= 4 && row <= 1;
+                        var isRightStack = col >= 7 && row >= 2;
+                        if (!isKeypad && !isChPwr && !isRightStack)
+                            continue;
+                        var rx0 = (isKeypad ? 2351 : 2357) + col * 122;
+                        var width = isKeypad ? 96 : 84;
+                        var ry0 = 1038 + row * 122;
+                        rects.Add(new RectInt(rx0, ry0, width, 84));
+                    }
+                }
+
+                // Far-left FUEL NAV / SCAN AUTO indicator bars (2)
+                rects.Add(new RectInt(1951, 1752, 2164 - 1951, 1800 - 1752));
+                rects.Add(new RectInt(1951, 1810, 2164 - 1951, 1857 - 1810));
+
+                var scaleX = w / 4096f;
+                var scaleY = h / 4096f;
+                for (var i = 0; i < rects.Count; i++)
+                {
+                    var rect = rects[i];
+                    var px0 = Mathf.Clamp(Mathf.RoundToInt(rect.xMin * scaleX), 0, w - 1);
+                    var px1 = Mathf.Clamp(Mathf.RoundToInt(rect.xMax * scaleX), 0, w - 1);
+                    var ya = Mathf.RoundToInt(rect.yMin * scaleY);
+                    var yb = Mathf.RoundToInt(rect.yMax * scaleY);
+                    var py0 = Mathf.Clamp(bottomUp ? Mathf.Min(h - 1 - ya, h - 1 - yb) : Mathf.Min(ya, yb), 0, h - 1);
+                    var py1 = Mathf.Clamp(bottomUp ? Mathf.Max(h - 1 - ya, h - 1 - yb) : Mathf.Max(ya, yb), 0, h - 1);
+                    if (px1 <= px0 || py1 <= py0)
+                        continue;
+
+                    var cx = 0.5f * (px0 + px1);
+                    var cy = 0.5f * (py0 + py1);
+                    var halfW = Mathf.Max(1f, 0.5f * (px1 - px0));
+                    var halfH = Mathf.Max(1f, 0.5f * (py1 - py0));
+
+                    for (var y = py0; y <= py1; y++)
+                    {
+                        var ny = (y - cy) / halfH;
+                        var rowOffset = y * w;
+                        for (var x = px0; x <= px1; x++)
+                        {
+                            var nx = (x - cx) / halfW;
+                            var edge = Mathf.Max(Mathf.Abs(nx), Mathf.Abs(ny));
+                            var radial = Mathf.Clamp01(1f - 0.35f * (nx * nx + ny * ny));
+                            var borderFade = Mathf.SmoothStep(1f, 0f, Mathf.InverseLerp(0.72f, 1f, edge));
+                            var capGlow = radial * (0.55f + 0.45f * borderFade);
+
+                            var capR = 78f * capGlow;
+                            var capG = 118f * capGlow;
+                            var capB = 18f * capGlow;
+
+                            var idx = rowOffset + x;
+                            var srcPx = srcPixels[idx];
+                            var isWhite = srcPx.b > 70 && Mathf.Abs(srcPx.r - srcPx.g) < 25;
+                            float rr, gg, bb;
+                            if (isWhite)
+                            {
+                                var t = Mathf.Clamp01((srcPx.g - 15f) / 155f);
+                                rr = Mathf.Lerp(capR, 200f, t);
+                                gg = Mathf.Lerp(capG, 215f, t);
+                                bb = Mathf.Lerp(capB, 190f, t);
+                            }
+                            else
+                            {
+                                var t = Mathf.Clamp01((srcPx.g - 10f) / 105f);
+                                rr = Mathf.Lerp(capR, 175f, t);
+                                gg = Mathf.Lerp(capG, 240f, t);
+                                bb = Mathf.Lerp(capB, 48f, t);
+                            }
+
+                            outPixels[idx] = new Color32(
+                                (byte)Mathf.Clamp(Mathf.RoundToInt(rr), 0, 255),
+                                (byte)Mathf.Clamp(Mathf.RoundToInt(gg), 0, 255),
+                                (byte)Mathf.Clamp(Mathf.RoundToInt(bb), 0, 255),
+                                255);
+                        }
+                    }
+                }
+
+                var outTex = new Texture2D(w, h, TextureFormat.RGBA32, true, false)
+                {
+                    name = "WyvernAc7Cockpit_E_Backlit",
+                    hideFlags = HideFlags.HideAndDontSave,
+                    wrapMode = TextureWrapMode.Clamp,
+                    filterMode = FilterMode.Bilinear,
+                    anisoLevel = 8,
+                };
+                outTex.SetPixels32(outPixels);
+                outTex.Apply(true, true);
+                WyvernFlightPlugin.FlightLog.LogInfo($"[Wyvern backlight] w={w} h={h} bottomUp={bottomUp} topSum={topSum} botSum={botSum} rects={rects.Count}");
+                backlitCockpitEmission = outTex;
+
+                // Additive transparent emissive pass using Nuclear Option's compiled shader variant,
+                // leaving the opaque WyvernAc7Cockpit normal/metallic-smoothness material untouched.
+                backlitCockpitMaterial = new Material(sourceMat.shader)
+                {
+                    name = "WyvernAc7CockpitGlowMat",
+                    hideFlags = HideFlags.HideAndDontSave,
+                    renderQueue = (int)RenderQueue.Transparent + 2,
+                    globalIlluminationFlags = MaterialGlobalIlluminationFlags.None,
+                };
+                backlitCockpitMaterial.SetColor("_BaseColor", new Color(0f, 0f, 0f, 0f));
+                backlitCockpitMaterial.SetTexture(EmissionMapProp, outTex);
+                backlitCockpitMaterial.SetColor(EmissiveColor, new Color(1.6f, 1.6f, 1.6f, 1f));
+                backlitCockpitMaterial.SetFloat("_Surface", 1f);
+                backlitCockpitMaterial.SetFloat("_Blend", 2f);
+                backlitCockpitMaterial.SetFloat("_SrcBlend", (float)BlendMode.One);
+                backlitCockpitMaterial.SetFloat("_DstBlend", (float)BlendMode.One);
+                backlitCockpitMaterial.SetFloat("_ZWrite", 0f);
+                backlitCockpitMaterial.SetFloat("_Cull", (float)CullMode.Back);
+                backlitCockpitMaterial.SetFloat("_SpecularHighlights", 0f);
+                backlitCockpitMaterial.SetFloat("_EnvironmentReflections", 0f);
+                backlitCockpitMaterial.SetOverrideTag("RenderType", "Transparent");
+                backlitCockpitMaterial.EnableKeyword("_EMISSION");
+                backlitCockpitMaterial.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                backlitCockpitMaterial.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+                backlitCockpitMaterial.EnableKeyword("_ENVIRONMENTREFLECTIONS_OFF");
+            }
+
+            const string glowName = "WyvernAc7CockpitGlow";
+            var glowNode = ac7Root.Find(glowName);
+            if (glowNode == null)
+            {
+                var go = new GameObject(glowName) { layer = ac7Root.gameObject.layer };
+                glowNode = go.transform;
+                glowNode.SetParent(ac7Root, false);
+            }
+            else
+            {
+                glowNode.gameObject.layer = ac7Root.gameObject.layer;
+            }
+            glowNode.localPosition = Vector3.zero;
+            glowNode.localRotation = Quaternion.identity;
+            glowNode.localScale = Vector3.one;
+
+            var glowFilter = glowNode.GetComponent<MeshFilter>() ?? glowNode.gameObject.AddComponent<MeshFilter>();
+            glowFilter.sharedMesh = cockpitFilter.sharedMesh;
+            var glowRenderer = glowNode.GetComponent<MeshRenderer>() ?? glowNode.gameObject.AddComponent<MeshRenderer>();
+            glowRenderer.sharedMaterial = backlitCockpitMaterial;
+            glowRenderer.shadowCastingMode = ShadowCastingMode.Off;
+            glowRenderer.receiveShadows = false;
+            glowRenderer.lightProbeUsage = LightProbeUsage.Off;
+            glowRenderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
+        }
+
         private static TextMesh CreateReadout(Transform anchor, string value = "", float size = 0.00145f)
         {
             var text = anchor.gameObject.AddComponent<TextMesh>();
@@ -621,6 +1035,9 @@ namespace Wyvern
             private static readonly Color FanGlow = new Color(5.8f, 5.2f, 3.4f);
             private static readonly Color LinerGlow = new Color(2.8f, 2.4f, 1.6f);
             private static readonly Color PetalGlow = new Color(0.85f, 0.65f, 0.42f);
+            private static readonly Color DryFanGlow = new Color(0.45f, 0.22f, 0.08f);
+            private static readonly Color DryLinerGlow = new Color(0.18f, 0.085f, 0.03f);
+            private static readonly Color DryPetalGlow = new Color(0.02f, 0.008f, 0.003f);
             private readonly Turbojet engine;
             private readonly Renderer fan, liner, plume, nozzleRing;
             private readonly Renderer[] petals;
@@ -681,13 +1098,16 @@ namespace Wyvern
 
             private void ApplyHeat()
             {
+                var dryWeight = 1f - combustion;
+                var dryWallWeight = 1f - wallHeat;
+                var dryPetalWeight = 1f - petalHeat;
                 if (chamberLight != null)
                 {
-                    chamberLight.intensity = 16f * combustion + 3f * wallHeat;
+                    chamberLight.intensity = 16f * combustion + 3f * wallHeat + 0.45f * dryHeat * dryWeight;
                 }
-                Emit(fan, FanGlow * (combustion + dryHeat));
-                Emit(liner, LinerGlow * (wallHeat + dryHeat * 0.5f));
-                var color = PetalGlow * petalHeat;
+                Emit(fan, FanGlow * combustion + DryFanGlow * (dryHeat * dryWeight));
+                Emit(liner, LinerGlow * wallHeat + DryLinerGlow * (dryHeat * dryWallWeight));
+                var color = PetalGlow * petalHeat + DryPetalGlow * (dryHeat * dryPetalWeight);
                 foreach (var petal in petals) Emit(petal, color);
             }
 
@@ -704,8 +1124,12 @@ namespace Wyvern
                 combustion = Mathf.MoveTowards(combustion, target, dt * (target > combustion ? 2.8f : 1.8f));
                 wallHeat = Mathf.MoveTowards(wallHeat, combustion, dt * (combustion > wallHeat ? 1.65f : 0.95f));
                 petalHeat = Mathf.MoveTowards(petalHeat, wallHeat, dt * (wallHeat > petalHeat ? 1.1f : 0.65f));
-                var dryTarget = running ? 0.045f * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.55f, 1f, Rpm)) : 0f;
-                dryHeat = Mathf.MoveTowards(dryHeat, dryTarget, dt * 0.12f);
+                var rpm = Rpm;
+                var dryTarget = running && rpm > 0.05f
+                    ? Mathf.Lerp(0.38f, 1f, Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.18f, 0.88f, rpm)))
+                    : 0f;
+                var dryRate = running ? (dryTarget > dryHeat ? 0.55f : 0.40f) : 2.2f;
+                dryHeat = Mathf.MoveTowards(dryHeat, dryTarget, dt * dryRate);
                 if (forceApply || !previous.Equals(new Vector4(combustion, wallHeat, petalHeat, dryHeat)))
                     ApplyHeat();
                 if (chamberLight != null)

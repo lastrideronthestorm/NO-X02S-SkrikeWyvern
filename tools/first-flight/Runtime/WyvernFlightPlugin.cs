@@ -14,7 +14,7 @@ using UnityEngine;
 namespace Wyvern
 {
     [BepInDependency("com.nikkorap.blueprinter", "2.2.2")]
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.46")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.47")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -63,6 +63,22 @@ namespace Wyvern
                 prefix: new HarmonyMethod(typeof(WyvernMotion), nameof(WyvernMotion.AllowContactEffects)));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(ControlSurface), "UpdateJobFields"),
                 postfix: new HarmonyMethod(typeof(WyvernMotion), nameof(WyvernMotion.ApplyWingAuthority)));
+            var nozzleThrust = AccessTools.DeclaredMethod(typeof(JetNozzle), "Thrust",
+                new[] { typeof(float), typeof(float), typeof(float), typeof(float), typeof(bool) });
+            if (nozzleThrust != null)
+            {
+                harmony.Patch(nozzleThrust,
+                    prefix: new HarmonyMethod(typeof(WyvernMotion), nameof(WyvernMotion.ApplyThrustVectoring)));
+            }
+            var filterInputs = AccessTools.DeclaredMethod(typeof(Aircraft), nameof(Aircraft.FilterInputs));
+            if (filterInputs != null)
+            {
+                var rawPrefix = new HarmonyMethod(typeof(WyvernMotion), nameof(WyvernMotion.CaptureRawInputs))
+                {
+                    priority = Priority.Last,
+                };
+                harmony.Patch(filterInputs, prefix: rawPrefix);
+            }
             harmony.Patch(AccessTools.DeclaredMethod(typeof(Aircraft), "Awake"),
                 postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnAircraftAwake)));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(AircraftSelectionButton), "Initialize"),
@@ -668,6 +684,15 @@ namespace Wyvern
         private const float OpenWingDragBonus = 0.10f;
         private const float FoldedWingAreaReduction = 0.05f;
         private const float FoldedWingDragReduction = 0.15f;
+        private const float StealthTailVerticalAreaReduction = 0.65f;
+        private const float StealthAeroYawScale = 0.12f;
+        private const float StealthSplitYawScale = 0.0f;
+        private const float TvcPitchMaxDeg = 8.5f;
+        private const float TvcRollMaxDeg = 7.0f;
+        private const float TvcMaxVerticalDeg = 10.5f;
+        private const float TvcYawMaxDeg = 6.0f;
+        private const float TvcSlewDeg = 65f;
+        private const float StealthYawTvcRateDamping = 2.5f;
         private static readonly AccessTools.FieldRef<Aircraft, float> GearTransitionDuration =
             AccessTools.FieldRefAccess<Aircraft, float>("gearTransitionDuration");
         private static readonly AccessTools.FieldRef<LandingGear, float> GearCompression =
@@ -676,6 +701,14 @@ namespace Wyvern
             AccessTools.FieldRefAccess<LandingGear, float>("steeringAngle");
         private static readonly AccessTools.FieldRef<Turbojet, float> EngineThrustRatio =
             AccessTools.FieldRefAccess<Turbojet, float>("thrustRatio");
+        private static readonly AccessTools.FieldRef<JetNozzle, Aircraft> NozzleAircraft =
+            AccessTools.FieldRefAccess<JetNozzle, Aircraft>("aircraft");
+        private static readonly AccessTools.FieldRef<JetNozzle, Turbojet> NozzleTurbojet =
+            AccessTools.FieldRefAccess<JetNozzle, Turbojet>("turbojet");
+        private static readonly AccessTools.FieldRef<JetNozzle, Transform> NozzleThrustTransform =
+            AccessTools.FieldRefAccess<JetNozzle, Transform>("thrustTransform");
+        private static readonly AccessTools.FieldRef<Turbojet, Vector3> EngineNozzleAngles =
+            AccessTools.FieldRefAccess<Turbojet, Vector3>("nozzleAngles");
         private static readonly AccessTools.FieldRef<AeroPart, float> PartDragArea =
             AccessTools.FieldRefAccess<AeroPart, float>("dragArea");
         private static readonly AccessTools.FieldRef<AeroPart, PartJoint[]> AeroPartJoints =
@@ -725,6 +758,12 @@ namespace Wyvern
         private Surface[] surfaces;
         private Wheel[] wheels;
         private Turbojet[] engines;
+        private Turbojet leftEngine;
+        private Turbojet rightEngine;
+        private readonly float[] physicsPitchTvcDeg = new float[2];
+        private readonly float[] physicsYawTvcDeg = new float[2];
+        private NozzleGimbal nozzleGimbalL;
+        private NozzleGimbal nozzleGimbalR;
         private WyvernPresentation presentation;
         internal bool LeftFailed => presentation?.LeftFailed == true;
         internal bool RightFailed => presentation?.RightFailed == true;
@@ -788,6 +827,7 @@ namespace Wyvern
         internal float RailgunDeployProgress => Mathf.Clamp01(railgunAmount);
         private WingAeroEntry[] wingLiftEntries;
         private WingAeroEntry[] wingDragEntries;
+        private WingAeroEntry[] tailVerticalEntries;
         private UnitPart wingtipPartL;
         private UnitPart wingtipPartR;
         private Collider wingtipColliderL;
@@ -884,10 +924,22 @@ namespace Wyvern
             }
             leftPivot = Array.Find(model, t => t.name == "PortWingtip_41");
             rightPivot = Array.Find(model, t => t.name == "StarWingtip_74");
-            surfaces = Bindings.Surfaces.Select(binding => new Surface(Find(allNodes, binding.FlightHinge),
-                Find(model, binding.ModelPivot), binding.ComposesWithWings && wingLeft != null && wingRight != null,
-                binding.AngleSign, binding.WingSide)).ToArray();
+            surfaces = Bindings.Surfaces.Select(binding => new Surface(
+                string.IsNullOrEmpty(binding.FlightHinge) ? null : Find(allNodes, binding.FlightHinge),
+                Find(model, binding.ModelPivot),
+                binding.ComposesWithWings && wingLeft != null && wingRight != null,
+                binding.AngleSign, binding.WingSide, binding.Role, binding.SpindleLocalZ)).ToArray();
             engines = owner.GetComponentsInChildren<Turbojet>(true);
+            leftEngine = Array.Find(engines, e => e != null && e.name == "engine_L")
+                ?? Array.Find(engines, e => e != null && e.transform.localPosition.x < 0f);
+            rightEngine = Array.Find(engines, e => e != null && e.name == "engine_R")
+                ?? Array.Find(engines, e => e != null && e.transform.localPosition.x > 0f);
+            var portEngineGroup = Array.Find(model, t => t.name == "PortEngineGroup_139");
+            var starEngineGroup = Array.Find(model, t => t.name == "StarEngineGroup_191");
+            var portNozzleRing = Array.Find(model, t => t.name == "PortNozzleRing_136");
+            var starNozzleRing = Array.Find(model, t => t.name == "StarNozzleRing_188");
+            nozzleGimbalL = new NozzleGimbal(leftEngine, portEngineGroup, portNozzleRing, new Vector3(-0.9713f, 0.5757f, -7.547f));
+            nozzleGimbalR = new NozzleGimbal(rightEngine, starEngineGroup, starNozzleRing, new Vector3(0.9719f, 0.5757f, -7.547f));
             presentation = WyvernPresentation.Bind(owner, allNodes, engines);
             damageVisuals = WyvernDamageVisuals.Bind(owner, model);
 
@@ -937,6 +989,16 @@ namespace Wyvern
             {
                 var part = Array.Find(aeroParts, p => p.name == spec.Item1);
                 return part != null ? new WingAeroEntry(part, spec.Item2, PartDragArea(part)) : null;
+            }).Where(entry => entry != null).ToArray();
+
+            tailVerticalEntries = new[]
+            {
+                ("tail_L", true),
+                ("tail_R", false),
+            }.Select(spec =>
+            {
+                var part = Array.Find(aeroParts, p => p.name == spec.Item1);
+                return part != null ? new WingAeroEntry(part, spec.Item2, part.GetWingArea()) : null;
             }).Where(entry => entry != null).ToArray();
 
             var allBayDoors = owner.GetComponentsInChildren<BayDoor>(true);
@@ -1086,35 +1148,55 @@ namespace Wyvern
             foreach (var wheel in wheels)
                 wheel.Update(aircraft.transform.up, speed, compressionEnabled);
 
-            UpdateNozzles();
             UpdateHook();
             UpdateWeapons();
             UpdateCosmetics();
             damageVisuals?.Update();
             var wingState = CurrentWingState;
+            var controlInputs = ComputeVisualControlInputs();
+            UpdateNozzles();
             presentation?.Update(wingState, Mathf.Max(0f, lastHookAmount), damageVisuals);
             var largestDeflection = 0f;
             foreach (var surface in surfaces)
-                largestDeflection = Mathf.Max(largestDeflection, surface.Update(wingState.LeftPos, wingState.RightPos));
+                largestDeflection = Mathf.Max(largestDeflection,
+                    surface.Update(wingState.LeftPos, wingState.RightPos, controlInputs));
             RecordFlight(state, speed, largestDeflection);
         }
 
         private void UpdateNozzles()
         {
-            if (nozzleTrack == null || engines == null || engines.Length == 0)
-                return;
-            var sum = 0f;
-            var count = 0;
-            foreach (var engine in engines)
+            var sampled = false;
+            if (nozzleTrack != null && engines != null && engines.Length > 0)
             {
-                if (engine == null)
-                    continue;
-                sum += Mathf.Clamp01(EngineThrustRatio(engine));
-                count++;
+                var sum = 0f;
+                var count = 0;
+                foreach (var engine in engines)
+                {
+                    if (engine == null)
+                        continue;
+                    sum += Mathf.Clamp01(EngineThrustRatio(engine));
+                    count++;
+                }
+                var target = count > 0 ? sum / count : 0f;
+                nozzleOpen = Mathf.MoveTowards(nozzleOpen, target, Time.deltaTime * 2.5f);
+                nozzleTrack.SampleAnimation(visual, (1f - nozzleOpen) * nozzleTrack.length);
+                sampled = true;
             }
-            var target = count > 0 ? sum / count : 0f;
-            nozzleOpen = Mathf.MoveTowards(nozzleOpen, target, Time.deltaTime * 2.5f);
-            nozzleTrack.SampleAnimation(visual, (1f - nozzleOpen) * nozzleTrack.length);
+
+            UpdateNozzleGimbal(nozzleGimbalL, 0, sampled);
+            UpdateNozzleGimbal(nozzleGimbalR, 1, sampled);
+        }
+
+        private void UpdateNozzleGimbal(NozzleGimbal gimbal, int slot, bool sampled)
+        {
+            if (gimbal == null)
+                return;
+            var active = !IsPreviewAircraft() &&
+                gimbal.Engine != null && EngineOperable(gimbal.Engine);
+            gimbal.Update(
+                active ? physicsPitchTvcDeg[slot] : 0f,
+                active ? physicsYawTvcDeg[slot] : 0f,
+                sampled, Time.deltaTime);
         }
 
         private void BindExteriorGlass(Transform[] nodes)
@@ -1817,14 +1899,16 @@ namespace Wyvern
             return !internalContact;
         }
 
+        private float wingSpread = 1f;
         private float openWingAuthority;
         private float highAlphaResponse;
+        private float StealthYawBlend => Mathf.InverseLerp(0.85f, 0.15f, wingSpread);
 
         // The game caches the ranges when it allocates the surface job. Refresh them
         // from the original component values before scheduling each physics step.
         internal static void ApplyWingAuthority(Aircraft ___aircraft,
             ref PtrAllocation<ControlSurfaceFields> ___JobFields,
-            float ___pitchRange, float ___rollRange, float ___yawRange, float ___servoSpeed)
+            float ___pitchRange, float ___rollRange, float ___yawRange, float ___yawSplitFactor, float ___servoSpeed)
         {
             if (___aircraft == null || !___aircraft.TryGetComponent<WyvernMotion>(out var motion) ||
                 !motion.ready || !___JobFields.IsCreated)
@@ -1832,10 +1916,72 @@ namespace Wyvern
 
             ref var fields = ref ___JobFields.Ref();
             float open = motion.openWingAuthority;
+            float stealthBlend = motion.StealthYawBlend;
             fields.pitchRange = ___pitchRange * (1f + 0.15f * open);
             fields.rollRange = ___rollRange * (1f + 0.08f * open);
-            fields.yawRange = ___yawRange * (1f + 0.05f * open);
+            fields.yawRange = ___yawRange * Mathf.Lerp(1f + 0.05f * open, StealthAeroYawScale, stealthBlend);
+            fields.yawSplitFactor = ___yawSplitFactor * Mathf.Lerp(1f, StealthSplitYawScale, stealthBlend);
             fields.servoSpeed = ___servoSpeed * (1f + 0.12f * motion.highAlphaResponse);
+        }
+
+        internal static void ApplyThrustVectoring(JetNozzle __instance)
+        {
+            var owner = NozzleAircraft(__instance);
+            if (owner == null || !owner.TryGetComponent<WyvernMotion>(out var motion) || !motion.ready)
+                return;
+
+            var engine = NozzleTurbojet(__instance);
+            var thrustTr = NozzleThrustTransform(__instance);
+            if (engine == null || thrustTr == null)
+                return;
+
+            var slot = engine == motion.leftEngine ? 0 : engine == motion.rightEngine ? 1 : -1;
+            if (slot < 0)
+                return;
+
+            var inputs = owner.GetInputs();
+            var active = EngineOperable(engine) && inputs != null;
+            var targetPitch = 0f;
+            var targetYaw = 0f;
+            if (active)
+            {
+                var fbwPitch = Mathf.Clamp(inputs.pitch, -1f, 1f);
+                var fbwYaw = Mathf.Clamp(inputs.yaw, -1f, 1f);
+                var fbwRoll = Mathf.Clamp(inputs.roll, -1f, 1f);
+                var hasRaw = Time.time - motion.lastRawInputTime <= 0.15f;
+                var cmdPitch = hasRaw
+                    ? Mathf.Clamp(fbwPitch * 0.40f + motion.rawControlInputs.x * 0.85f, -1f, 1f)
+                    : fbwPitch;
+                var cmdRoll = hasRaw
+                    ? Mathf.Clamp(fbwRoll * 0.40f + motion.rawControlInputs.z * 0.85f, -1f, 1f)
+                    : fbwRoll;
+                var stealthBlend = motion.StealthYawBlend;
+                var cmdYaw = hasRaw
+                    ? Mathf.Lerp(Mathf.Clamp(fbwYaw * 0.40f + motion.rawControlInputs.y * 0.85f, -1f, 1f),
+                        motion.rawControlInputs.y, stealthBlend)
+                    : fbwYaw;
+                if (stealthBlend > 0.001f && owner.flightAssist && owner.rb != null)
+                {
+                    var yawRateRad = Vector3.Dot(owner.rb.angularVelocity, owner.transform.up);
+                    cmdYaw = Mathf.Clamp(cmdYaw - yawRateRad * StealthYawTvcRateDamping * stealthBlend, -1f, 1f);
+                }
+                var rollSign = slot == 0 ? 1f : -1f;
+                targetPitch = Mathf.Clamp(-cmdPitch * TvcPitchMaxDeg - rollSign * cmdRoll * TvcRollMaxDeg,
+                    -TvcMaxVerticalDeg, TvcMaxVerticalDeg);
+                // Keep yaw TVC suppressed below 3 m AGL so nosewheel steering doesn't wag nozzles.
+                targetYaw = owner.radarAlt >= 3f ? -cmdYaw * TvcYawMaxDeg : 0f;
+            }
+            var maxStep = TvcSlewDeg * Time.fixedDeltaTime;
+            var curPitch = Mathf.MoveTowards(motion.physicsPitchTvcDeg[slot], targetPitch, maxStep);
+            var curYaw = Mathf.MoveTowards(motion.physicsYawTvcDeg[slot], targetYaw, maxStep);
+            motion.physicsPitchTvcDeg[slot] = curPitch;
+            motion.physicsYawTvcDeg[slot] = curYaw;
+
+            ref var angles = ref EngineNozzleAngles(engine);
+            angles.x = curPitch;
+            angles.y = curYaw;
+            angles.z = 0f;
+            thrustTr.localEulerAngles = new Vector3(curPitch, curYaw, 0f);
         }
 
         private void ApplyFoldAeroAndStealth()
@@ -1848,9 +1994,8 @@ namespace Wyvern
             // Keep baseline handling through takeoff, landing and gear travel.
             // Fold penalties still follow the physical wings in every gear state.
             var gearUp = aircraft.gearState == LandingGear.GearState.LockedRetracted;
-            openWingAuthority = gearUp
-                ? 0.5f * ((leftDetached ? 0f : leftPos) + (rightDetached ? 0f : rightPos))
-                : 0f;
+            wingSpread = 0.5f * ((leftDetached ? 0f : leftPos) + (rightDetached ? 0f : rightPos));
+            openWingAuthority = gearUp ? wingSpread : 0f;
             highAlphaResponse = 0f;
             if (openWingAuthority > 0f && aircraft.rb != null)
             {
@@ -1885,6 +2030,24 @@ namespace Wyvern
                         continue;
                     var pos = entry.IsLeft ? leftPos : rightPos;
                     var desiredDelta = entry.Base * Mathf.Lerp(-FoldedWingAreaReduction, gearUp ? OpenWingAreaBonus : 0f, pos);
+                    var step = desiredDelta - entry.AppliedDelta;
+                    if (Mathf.Abs(step) > 1e-6f)
+                    {
+                        entry.Part.SetWingArea(entry.Part.GetWingArea() + step);
+                        entry.AppliedDelta = desiredDelta;
+                    }
+                }
+            }
+
+            if (tailVerticalEntries != null)
+            {
+                for (var index = 0; index < tailVerticalEntries.Length; index++)
+                {
+                    var entry = tailVerticalEntries[index];
+                    if (entry.Part == null || PartDetached(entry.Part))
+                        continue;
+                    var pos = entry.IsLeft ? leftPos : rightPos;
+                    var desiredDelta = entry.Base * Mathf.Lerp(-StealthTailVerticalAreaReduction, 0f, pos);
                     var step = desiredDelta - entry.AppliedDelta;
                     if (Mathf.Abs(step) > 1e-6f)
                     {
@@ -1967,6 +2130,12 @@ namespace Wyvern
             manualWingTarget = 1f;
             prevAxisDigitalActive = false;
             canopyOpenedBySystem = false;
+            physicsPitchTvcDeg[0] = 0f;
+            physicsPitchTvcDeg[1] = 0f;
+            physicsYawTvcDeg[0] = 0f;
+            physicsYawTvcDeg[1] = 0f;
+            nozzleGimbalL?.Reset();
+            nozzleGimbalR?.Reset();
             canopy.Reset(visual);
             wingLeft.Reset(visual);
             wingRight.Reset(visual);
@@ -2219,6 +2388,44 @@ namespace Wyvern
                 ", speed=" + aircraft.speed.ToString("F1") + " m/s, radar alt=" + aircraft.radarAlt.ToString("F1") + " m");
         }
 
+        private Vector3 rawControlInputs;
+        private float lastRawInputTime = float.NegativeInfinity;
+
+        internal static void CaptureRawInputs(Aircraft __instance)
+        {
+            if (__instance == null || !__instance.TryGetComponent<WyvernMotion>(out var motion) || !motion.ready)
+                return;
+            var inputs = __instance.GetInputs();
+            if (inputs == null)
+                return;
+            motion.rawControlInputs = new Vector3(
+                Mathf.Clamp(inputs.pitch, -1f, 1f),
+                Mathf.Clamp(inputs.yaw, -1f, 1f),
+                Mathf.Clamp(inputs.roll, -1f, 1f));
+            motion.lastRawInputTime = Time.time;
+        }
+
+        private Vector3 ComputeVisualControlInputs()
+        {
+            if (IsPreviewAircraft())
+                return Vector3.zero;
+            var inputs = aircraft.GetInputs();
+            if (inputs == null)
+                return Vector3.zero;
+            var fbw = new Vector3(
+                Mathf.Clamp(inputs.pitch, -1f, 1f),
+                Mathf.Clamp(inputs.yaw, -1f, 1f),
+                Mathf.Clamp(inputs.roll, -1f, 1f));
+            if (Time.time - lastRawInputTime <= 0.15f)
+            {
+                return new Vector3(
+                    Mathf.Clamp(fbw.x * 0.40f + rawControlInputs.x * 0.85f, -1f, 1f),
+                    Mathf.Clamp(fbw.y * 0.40f + rawControlInputs.y * 0.85f, -1f, 1f),
+                    Mathf.Clamp(fbw.z * 0.40f + rawControlInputs.z * 0.85f, -1f, 1f));
+            }
+            return fbw;
+        }
+
         private static LandingGear FindGear(IEnumerable<LandingGear> gear, string suffix)
         {
             return gear.Single(part => part.name == "gear_" + suffix + "_sprung");
@@ -2235,62 +2442,220 @@ namespace Wyvern
             private readonly Transform pivot;
             private readonly Quaternion reverseRest;
             private readonly Quaternion pivotRest;
+            private readonly Vector3 pivotPosRest;
             private readonly bool composesWithWings;
             private readonly float angleSign;
             private readonly int wingSide;
+            private readonly Bindings.SurfaceRole role;
+            private readonly float spindleLocalZ;
             private readonly float deadbandDeg;
             private readonly float smoothTime;
+            private readonly float maxSpeedDeg;
             private float filteredTarget;
             private float smoothedAngle;
             private float angleVelocity;
 
-            internal Surface(Transform hinge, Transform pivot, bool composesWithWings, float angleSign, int wingSide)
+            internal Surface(Transform hinge, Transform pivot, bool composesWithWings, float angleSign,
+                int wingSide, Bindings.SurfaceRole role, float spindleLocalZ)
             {
                 this.hinge = hinge;
                 this.pivot = pivot;
                 this.composesWithWings = composesWithWings;
                 this.angleSign = angleSign;
                 this.wingSide = wingSide;
-                // Wing-root/aft tailerons compose with wing fold and amplify 50 Hz FBW micro-reversals.
-                deadbandDeg = composesWithWings ? 0.35f : 0.15f;
-                smoothTime = composesWithWings ? 0.08f : 0.045f;
-                reverseRest = Quaternion.Inverse(hinge.localRotation);
+                this.role = role;
+                this.spindleLocalZ = spindleLocalZ;
+                deadbandDeg = 0.05f;
+                smoothTime = role == Bindings.SurfaceRole.Elevon ? 0.035f : 0.032f;
+                maxSpeedDeg = role == Bindings.SurfaceRole.Elevon ? 280f : 300f;
+                reverseRest = hinge != null ? Quaternion.Inverse(hinge.localRotation) : Quaternion.identity;
                 pivotRest = pivot.localRotation;
+                pivotPosRest = pivot.localPosition;
             }
 
-            internal float Update(float leftWingPos, float rightWingPos)
+            internal float Update(float leftWingPos, float rightWingPos, Vector3 controlInputs)
             {
-                if (hinge == null || pivot == null)
+                if (pivot == null)
                     return 0f;
-                var foldScale = wingSide == 0
-                    ? 1f
-                    : Mathf.InverseLerp(0.45f, 0.85f, wingSide < 0 ? leftWingPos : rightWingPos);
-                var deflection = reverseRest * hinge.localRotation;
-                var sign = deflection.w < 0f ? -1f : 1f;
-                var rawAngle = 2f * Mathf.Atan2(deflection.x * sign, deflection.w * sign) * Mathf.Rad2Deg * angleSign * foldScale;
+                var sidePos = wingSide < 0 ? leftWingPos :
+                    wingSide > 0 ? rightWingPos : 0.5f * (leftWingPos + rightWingPos);
+                var dogfightBlend = Mathf.InverseLerp(0.45f, 0.85f, sidePos);
+                float target;
+                switch (role)
+                {
+                    case Bindings.SurfaceRole.MainFlap:
+                    {
+                        var pitchCmd = -controlInputs.x;
+                        var upRange = Mathf.Lerp(20f, 30f, dogfightBlend);
+                        var downRange = Mathf.Lerp(20f, 24f, dogfightBlend);
+                        target = pitchCmd >= 0f ? pitchCmd * upRange : pitchCmd * downRange;
+                        break;
+                    }
+                    case Bindings.SurfaceRole.SubFlap:
+                    {
+                        var pitchCmd = -controlInputs.x;
+                        var mainTarget = (pitchCmd >= 0f ? pitchCmd * 30f : pitchCmd * 24f) * dogfightBlend;
+                        target = mainTarget >= 0f ? mainTarget * 0.75f : mainTarget * 0.45f;
+                        break;
+                    }
+                    case Bindings.SurfaceRole.Canard:
+                    {
+                        var canardSide = wingSide < 0 ? -1f : 1f;
+                        var canardDogfight = Mathf.Clamp(canardSide * (controlInputs.z * 22f + controlInputs.y * 22f), -26f, 26f);
+                        var canardStealth = Mathf.Clamp(canardSide * controlInputs.z * 20f, -26f, 26f);
+                        target = Mathf.Lerp(canardStealth, canardDogfight, dogfightBlend);
+                        break;
+                    }
+                    default:
+                        var sideSign = wingSide < 0 ? -1f : 1f;
+                        var dogfightAngle = Mathf.Clamp(
+                            sideSign * controlInputs.z * 22f - sideSign * controlInputs.y * 20f, -26f, 26f);
+                        var stealthAngle = Mathf.Clamp(
+                            -controlInputs.x * 24f + sideSign * controlInputs.z * 18f, -26f, 26f);
+                        target = Mathf.Lerp(stealthAngle, dogfightAngle, dogfightBlend);
+                        break;
+                }
+                var rawAngle = target * angleSign;
                 var dt = Time.deltaTime;
                 if (dt > 0f)
                 {
-                    if (wingSide != 0 && foldScale < 0.99f)
-                        filteredTarget = Mathf.Clamp(filteredTarget, -35f * foldScale, 35f * foldScale);
-                    if (rawAngle > filteredTarget + deadbandDeg)
-                        filteredTarget = rawAngle - deadbandDeg;
-                    else if (rawAngle < filteredTarget - deadbandDeg)
-                        filteredTarget = rawAngle + deadbandDeg;
                     if (Mathf.Abs(rawAngle) <= 0.05f)
-                        filteredTarget = Mathf.MoveTowards(filteredTarget, 0f,
-                            dt * (wingSide != 0 && foldScale < 0.99f ? 120f : 8f));
+                        filteredTarget = 0f;
+                    else if (Mathf.Abs(rawAngle - filteredTarget) > deadbandDeg)
+                        filteredTarget = rawAngle;
                     smoothedAngle = Mathf.SmoothDamp(smoothedAngle, filteredTarget, ref angleVelocity,
-                        smoothTime, Mathf.Infinity, dt);
-                    if (Mathf.Abs(smoothedAngle) < 0.005f && Mathf.Abs(filteredTarget) < 0.005f)
+                        smoothTime, maxSpeedDeg, dt);
+                    if (Mathf.Abs(smoothedAngle) < 0.005f && filteredTarget == 0f)
                     {
                         smoothedAngle = 0f;
                         angleVelocity = 0f;
                     }
                 }
-                var smoothDeflection = Quaternion.AngleAxis(smoothedAngle, Vector3.right);
-                pivot.localRotation = (composesWithWings ? pivot.localRotation : pivotRest) * smoothDeflection;
+                var qDefl = Quaternion.AngleAxis(smoothedAngle, Vector3.right);
+                if (composesWithWings)
+                {
+                    var qFold = pivot.localRotation;
+                    pivot.localRotation = qDefl * qFold;
+                    if (Mathf.Abs(spindleLocalZ) > 1e-4f)
+                    {
+                        var spParent = qFold * new Vector3(0f, 0f, spindleLocalZ);
+                        pivot.localPosition = pivotPosRest + (spParent - qDefl * spParent);
+                    }
+                }
+                else
+                {
+                    pivot.localRotation = pivotRest * qDefl;
+                }
                 return Mathf.Abs(smoothedAngle);
+            }
+        }
+
+        private sealed class NozzleGimbal
+        {
+            private readonly struct GroupEntry
+            {
+                internal readonly Transform Transform;
+                internal readonly Vector3 RestPos;
+                internal readonly Quaternion RestRot;
+
+                internal GroupEntry(Transform transform)
+                {
+                    Transform = transform;
+                    RestPos = transform.localPosition;
+                    RestRot = transform.localRotation;
+                }
+            }
+
+            private readonly Turbojet engine;
+            private readonly Transform ring;
+            private readonly Vector3 ringRestPos;
+            private readonly Quaternion ringRestRot;
+            private readonly Vector3 pivotLocal;
+            private readonly GroupEntry[] petalGroups;
+            private float currentPitchDeg;
+            private float pitchVelocity;
+            private float currentYawDeg;
+            private float yawVelocity;
+
+            internal NozzleGimbal(Turbojet engine, Transform engineGroup, Transform ring, Vector3 pivotLocal)
+            {
+                this.engine = engine;
+                this.ring = ring;
+                this.pivotLocal = pivotLocal;
+                ringRestPos = ring != null ? ring.localPosition : Vector3.zero;
+                ringRestRot = ring != null ? ring.localRotation : Quaternion.identity;
+                var entries = new List<GroupEntry>(24);
+                if (engineGroup != null)
+                {
+                    for (var i = 0; i < engineGroup.childCount; i++)
+                    {
+                        var child = engineGroup.GetChild(i);
+                        if (child != null && child.name.IndexOf("NozzleGroup", StringComparison.Ordinal) >= 0)
+                            entries.Add(new GroupEntry(child));
+                    }
+                }
+                petalGroups = entries.ToArray();
+            }
+
+            internal Turbojet Engine => engine;
+            internal float CurrentPitchDeg => currentPitchDeg;
+            internal float CurrentYawDeg => currentYawDeg;
+            internal float CurrentAngleDeg => currentYawDeg;
+
+            internal void Reset()
+            {
+                currentPitchDeg = 0f;
+                pitchVelocity = 0f;
+                currentYawDeg = 0f;
+                yawVelocity = 0f;
+                for (var i = 0; i < petalGroups.Length; i++)
+                {
+                    var entry = petalGroups[i];
+                    if (entry.Transform == null)
+                        continue;
+                    entry.Transform.localPosition = entry.RestPos;
+                    entry.Transform.localRotation = entry.RestRot;
+                }
+                if (ring != null)
+                {
+                    ring.localPosition = ringRestPos;
+                    ring.localRotation = ringRestRot;
+                }
+            }
+
+            internal void Update(float targetPitchDeg, float targetYawDeg, bool sampledNozzleTrack, float dt)
+            {
+                if (dt > 0f)
+                {
+                    currentPitchDeg = Mathf.SmoothDamp(currentPitchDeg, targetPitchDeg, ref pitchVelocity, 0.045f, 80f, dt);
+                    if (Mathf.Abs(currentPitchDeg) < 0.005f && targetPitchDeg == 0f)
+                    {
+                        currentPitchDeg = 0f;
+                        pitchVelocity = 0f;
+                    }
+                    currentYawDeg = Mathf.SmoothDamp(currentYawDeg, targetYawDeg, ref yawVelocity, 0.045f, 80f, dt);
+                    if (Mathf.Abs(currentYawDeg) < 0.005f && targetYawDeg == 0f)
+                    {
+                        currentYawDeg = 0f;
+                        yawVelocity = 0f;
+                    }
+                }
+
+                var qGimbal = Quaternion.Euler(currentPitchDeg, currentYawDeg, 0f);
+                for (var i = 0; i < petalGroups.Length; i++)
+                {
+                    var entry = petalGroups[i];
+                    if (entry.Transform == null)
+                        continue;
+                    entry.Transform.localPosition = pivotLocal + qGimbal * (entry.RestPos - pivotLocal);
+                    entry.Transform.localRotation = qGimbal * entry.RestRot;
+                }
+                if (ring != null)
+                {
+                    var baseRingPos = sampledNozzleTrack ? ring.localPosition : ringRestPos;
+                    ring.localPosition = pivotLocal + qGimbal * (baseRingPos - pivotLocal);
+                    ring.localRotation = qGimbal * ringRestRot;
+                }
             }
         }
 
