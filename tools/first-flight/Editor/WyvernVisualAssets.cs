@@ -38,6 +38,7 @@ public static partial class WyvernFirstFlight
             var source = sourceMeshes[index];
             var mesh = Object.Instantiate(source);
             mesh.name = "WyvernPart_" + index;
+            mesh.RecalculateTangents();
             if (index == 0)
                 AssetDatabase.CreateAsset(mesh, MeshAsset);
             else
@@ -119,8 +120,11 @@ public static partial class WyvernFirstFlight
                     !sourceTextures.TryGetValue(source.name + ".png", out png))
                     throw new InvalidOperationException($"Missing source texture {source.name} for {original.name}.");
                 var packed = urp == "_MetallicGlossMap";
+                var flipNormalY = urp == "_BumpMap" && source.name.IndexOf("_flipY", StringComparison.OrdinalIgnoreCase) >= 0;
                 var keepAlpha = packed || (urp == "_BaseMap" && alphaClip);
-                texture = ImportTexture(source, packed ? ConvertMetallicRoughness(png) : png, type, srgb, packed, keepAlpha);
+                var converted = packed ? ConvertMetallicRoughness(png)
+                    : (flipNormalY ? InvertNormalMapGreen(png) : png);
+                texture = ImportTexture(source, converted, type, srgb, packed, keepAlpha);
                 textures.Add(key, texture);
             }
             material.SetTexture(urp, texture);

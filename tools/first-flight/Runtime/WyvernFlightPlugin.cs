@@ -14,7 +14,7 @@ using UnityEngine;
 namespace Wyvern
 {
     [BepInDependency("com.nikkorap.blueprinter", "2.2.2")]
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.47")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.48")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
