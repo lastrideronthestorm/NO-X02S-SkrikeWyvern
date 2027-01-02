@@ -14,7 +14,7 @@ This mod adds the X-02S Strike Wyvern from *Ace Combat 7: Skies Unknown* as a pl
 
 1. Extract BepInEx into the game folder. Launch the game once, then close it so BepInEx can create its folders.
 2. Move older Blueprinter DLLs outside the plugins folder. Place [Blueprinter_2.2.2.dll](https://github.com/nikkorap/NOBlueprinter-Releases/releases/tag/2.2.2) in `BepInEx\plugins\`.
-3. Move any earlier Wyvern folder outside BepInEx. Extract the release ZIP into `BepInEx\plugins\` so the `X02S_Strike_Wyvern` folder sits directly inside it. Copy any personal music and liveries from your backup.
+3. Back up any older Wyvern folder outside BepInEx before replacing it. Extract the release ZIP into `BepInEx\plugins\` so the `X02S_Strike_Wyvern` folder sits directly inside it. Restore any personal liveries and follow the music instructions below.
 4. Check that `BepInEx\plugins\X02S_Strike_Wyvern\` contains `WyvernFlight.dll` and the `WyvernLiveries` folder. The aircraft bundle is embedded in the DLL. Launch the game through Steam.
 
 ## Installation with NOMM
@@ -24,7 +24,9 @@ This mod adds the X-02S Strike Wyvern from *Ace Combat 7: Skies Unknown* as a pl
 
 ## Custom music
 
-Custom music is optional and no soundtracks are included. Place local `.mp3`, `.ogg`, or `.wav` files in `BepInEx\plugins\X02S_Strike_Wyvern\WyvernMusic\` before launching the game:
+Custom music is optional and no soundtracks are included. Place local `.mp3`, `.ogg`, or `.wav` files in `BepInEx\config\X02S_Strike_Wyvern\WyvernMusic\`. The mod creates this folder and its subfolders on launch.
+
+**Upgrading from the old music layout?** Before replacing the plugin, copy your old `WyvernMusic` folder into `BepInEx\config\X02S_Strike_Wyvern\`. On first launch the mod also imports tracks still present beside the plugin DLL or one folder above it. Files already in config take priority. Later plugin updates leave this folder alone.
 
 - **Fallback playlist:** Drop tracks directly inside `WyvernMusic\` to play for any empty intensity band. A file named `soundtrack.mp3`, `soundtrack.ogg`, or `soundtrack.wav` plays first, followed by other filenames in alphabetical order.
 - **Takeoff cue:** Put optional takeoff tracks in `WyvernMusic\Takeoff\`. One is picked per Wyvern spawn and triggered at takeoff (controlled by the game's music slider).

@@ -14,6 +14,20 @@ using TMPro;
 
 namespace Wyvern
 {
+    internal sealed class ArcSweepWitness : MonoBehaviour, IDamageable
+    {
+        internal Unit unit;
+        internal float damage;
+        public void TakeDamage(float a, float b, float c, float d, float e, PersistentID id) => damage += a;
+        public void ApplyDamage(float a, float b, float c, float d) {}
+        public void TakeShockwave(Vector3 v, float a, float b) {}
+        public void Break(Vector3 a, Vector3 b) {}
+        public ArmorProperties GetArmorProperties() => default;
+        public Unit GetUnit() => unit;
+        public float GetMass() => 1f;
+        public Transform GetTransform() => transform;
+    }
+
     [BepInPlugin(PluginId, "X-02S single-player test", "0.1.0")]
     public sealed class WyvernSinglePlayerProbe : BaseUnityPlugin
     {
@@ -526,6 +540,7 @@ namespace Wyvern
             var gearDoorsOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_GEAR_DOORS"));
             var wingStress = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_WING_STRESS"));
             var surfacesOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_SURFACES"));
+            var kulbitOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_KULBIT"));
             var burnerGlowOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_BURNER_GLOW"));
             var alarmLightsOnly = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_ALARM_LIGHTS"));
             var damageAndLivery = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("X02S_PROBE_DAMAGE_AND_LIVERY"));
@@ -661,24 +676,287 @@ namespace Wyvern
             var breakup = Environment.GetEnvironmentVariable("X02S_PROBE_COCKPIT_LOSS");
             if (!string.IsNullOrEmpty(breakup))
             {
-                if (breakup != "cockpit" && breakup != "fuselage_F")
-                    throw new InvalidOperationException("Use cockpit or fuselage_F for the breakup probe.");
-                CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
-                yield return new WaitForSeconds(0.4f);
+                if (breakup != "cockpit" && breakup != "fuselage_F" && breakup != "demolish")
+                    throw new InvalidOperationException("Use cockpit, fuselage_F, or demolish for the breakup probe.");
                 var panel = FindNode(plane, Bindings.CockpitBoard);
+                var canopyGroup = FindNode(plane, "Canopy_18");
                 var seats = new[] { "acesSeatFrame2_mat_acesSeat_0", "acesSeatFrame3_mat_acesSeat_0" }
                     .Select(n => FindNode(plane, n).GetComponent<Renderer>()).ToArray();
+                var shellMeshes = new[] { "Cockpit_mat_Int1_0", "Canopy_mat_Wyvern_ext1_0", "CockpitGlassExt_mat_Wyvern_Glass_0" }
+                    .Select(n => FindNode(plane, n).GetComponent<Renderer>()).ToArray();
+                var splitFuselageF = FindNode(plane, "Split_fuselage_F").GetComponent<Renderer>();
+                var fuselageFPart = plane.partLookup.Single(p => p != null && p.name == "fuselage_F");
+                var nosePart = plane.partLookup.Single(p => p != null && p.name == "nose");
                 var crew = plane.pilots.Select(p => (SkinnedMeshRenderer)AccessTools.Field(typeof(Pilot),
                     "skinnedMeshRenderer").GetValue(p)).ToArray();
                 bool Visible(Renderer r) => r != null && r.enabled && !r.forceRenderingOff && r.gameObject.activeInHierarchy;
-                if (crew.Length != 2 || !crew.All(Visible) || !seats.All(Visible) || !panel.gameObject.activeSelf)
-                    throw new InvalidOperationException("Expected an intact, occupied cockpit before breakup.");
-                var forwardPart = plane.partLookup.Single(p => p != null && p.name == breakup);
-                forwardPart.Break(Vector3.zero, Vector3.zero);
-                yield return new WaitForSeconds(0.6f);
-                if (crew.Any(Visible) || seats.Any(Visible) || (panel != null && panel.gameObject.activeInHierarchy))
-                    throw new InvalidOperationException($"Orphaned cockpit after {breakup}: crew={crew.Count(Visible)}, seats={seats.Count(Visible)}, panel={panel?.gameObject.activeInHierarchy}.");
-                Logger.LogInfo($"Cockpit breakup verified: {breakup}, both seated pilots, seats and live panel cleared.");
+                CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+                yield return new WaitForSeconds(0.4f);
+                if (crew.Length != 2 || !crew.All(Visible) || !seats.All(Visible) || !shellMeshes.All(Visible) ||
+                    !panel.gameObject.activeInHierarchy || !panel.IsChildOf(plane.transform))
+                    throw new InvalidOperationException($"Expected an intact, occupied cockpit before breakup (crew={crew.Count(Visible)}, seats={seats.Count(Visible)}, shell={shellMeshes.Count(Visible)}, panelActive={panel.gameObject.activeInHierarchy}, panelOnPlane={panel.IsChildOf(plane.transform)}).");
+
+                var panelLocalInCockpit = plane.cockpit.transform.InverseTransformPoint(panel.position);
+                foreach (var step in ResetRollPose(plane, 160f))
+                    yield return step;
+                chaseCapture = Vector3.zero;
+                chaseTarget = Vector3.zero;
+                CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+                yield return new WaitForSeconds(0.4f);
+
+                if (breakup == "demolish")
+                {
+                    foreach (var partName in new[] { "wing1_L", "wing1_R", "gearbay_L", "gearbay_R", "engine_L", "engine_R", "tail", "fuselage_R", "fuselage_F" })
+                    {
+                        var part = plane.partLookup.FirstOrDefault(p => p != null && p.name == partName);
+                        if (part != null)
+                            part.Break(Vector3.zero, Vector3.zero);
+                    }
+                    if (fuselageFPart.rb != null)
+                        fuselageFPart.rb.linearVelocity += plane.transform.up * 6f + plane.transform.forward * 8f;
+                }
+                else
+                {
+                    var forwardPart = plane.partLookup.Single(p => p != null && p.name == breakup);
+                    forwardPart.Break(Vector3.zero, Vector3.zero);
+                }
+
+                yield return new WaitForSeconds(1.3f);
+
+                if (panel == null || panel.IsChildOf(plane.transform) || seats.Any(r => r != null && r.transform.IsChildOf(plane.transform)))
+                    throw new InvalidOperationException($"Orphaned cockpit left on main airframe after {breakup}.");
+                if (!panel.IsChildOf(plane.cockpit.transform) || !panel.gameObject.activeInHierarchy)
+                    throw new InvalidOperationException($"Cockpit panel missing or detached from plane.cockpit after {breakup}.");
+                if (!seats.All(r => Visible(r) && r.transform.IsChildOf(plane.cockpit.transform)))
+                    throw new InvalidOperationException($"Seats invisible or not under plane.cockpit after {breakup}.");
+                if (!crew.All(Visible))
+                    throw new InvalidOperationException($"Seated pilots invisible after {breakup}: visible={crew.Count(Visible)}.");
+                if (!shellMeshes.All(r => Visible(r) && r.transform.IsChildOf(plane.cockpit.transform)))
+                    throw new InvalidOperationException($"Cockpit shell invisible or not under plane.cockpit after {breakup}.");
+                var panelAfterLocal = plane.cockpit.transform.InverseTransformPoint(panel.position);
+                var panelDrift = Vector3.Distance(panelLocalInCockpit, panelAfterLocal);
+                if (panelDrift >= 0.05f)
+                    throw new InvalidOperationException($"Cockpit panel misaligned after {breakup}: drift={panelDrift:F3}m (expected <0.05m).");
+                if (CameraStateManager.i.followingRB != plane.cockpit.rb)
+                    throw new InvalidOperationException($"Chase camera not following plane.cockpit.rb after {breakup}: followingRB={CameraStateManager.i.followingRB}.");
+
+                if (breakup == "fuselage_F" || breakup == "demolish")
+                {
+                    if (!splitFuselageF.forceRenderingOff)
+                        throw new InvalidOperationException($"Split_fuselage_F stayed visible on main airframe after {breakup}.");
+                    var detachedFus = fuselageFPart.transform.Find("WyvernDetached_fuselage_F");
+                    var detachedNose = nosePart.transform.Find("WyvernDetached_nose");
+                    var fusVis = detachedFus != null ? detachedFus.GetComponentsInChildren<Renderer>(true).Count(Visible) : 0;
+                    var noseVis = detachedNose != null ? detachedNose.GetComponentsInChildren<Renderer>(true).Count(Visible) : 0;
+                    if (fusVis == 0 || noseVis == 0)
+                        throw new InvalidOperationException($"Expected attached forward visuals after {breakup}: fuselage_F={fusVis}, nose={noseVis}.");
+                }
+
+                Capture("cockpit-loss-" + breakup);
+                yield return new WaitForEndOfFrame();
+
+                if (breakup == "demolish")
+                {
+                    yield return new WaitForFixedUpdate();
+                    var blastPos = plane.cockpit.rb.position + plane.cockpit.transform.up * 2.5f;
+                    var pilotPos = plane.pilots[0].transform.position;
+                    DamageEffects.BlastFrag(40f, blastPos, PersistentID.None, PersistentID.None);
+                    yield return new WaitForSeconds(0.6f);
+                    if (!plane.pilots[0].dead || !plane.disabled || CameraStateManager.i.followingUnit != null)
+                    {
+                        var hp = AccessTools.Field(typeof(Pilot), "hitPoints")?.GetValue(plane.pilots[0]);
+                        var toPilot = pilotPos - blastPos;
+                        var hits = Physics.RaycastAll(blastPos, toPilot.normalized, toPilot.magnitude + 2f);
+                        var hitSummary = string.Join(", ", hits.OrderBy(h => h.distance).Select(h => $"{h.collider?.name}@{h.distance:F2}m"));
+                        throw new InvalidOperationException(
+                            $"Lethal blast on demolished cockpit failed: dead={plane.pilots[0].dead}, hp={hp}, cockpitHp={plane.cockpit.hitPoints:F1}, " +
+                            $"disabled={plane.disabled}, followingUnit={CameraStateManager.i.followingUnit}, rayHits=[{hitSummary}].");
+                    }
+                    Logger.LogInfo($"Cockpit breakup verified: demolish (pod drift={panelDrift:F3}m, lethal blast killed pilot & released camera).");
+                }
+                else
+                {
+                    plane.StartEjectionSequence();
+                    yield return new WaitForSeconds(0.8f);
+                    var jettisoned = GameObject.Find("WyvernJettisonedCanopy");
+                    if (jettisoned == null || (canopyGroup != null && canopyGroup.gameObject.activeInHierarchy))
+                        throw new InvalidOperationException($"Ejection from detached cockpit failed to jettison canopy: jettisoned={jettisoned}, canopyActive={canopyGroup?.gameObject.activeInHierarchy}.");
+                    Logger.LogInfo($"Cockpit breakup verified: {breakup} (pod drift={panelDrift:F3}m, camera on cockpit.rb, canopy jettisoned on eject).");
+                }
+                yield break;
+            }
+            if (Environment.GetEnvironmentVariable("X02S_PROBE_AUDIO") == "1")
+            {
+                bool GetBool(object obj, string name) => (bool)AccessTools.Field(obj.GetType(), name).GetValue(obj);
+                T GetObj<T>(object obj, string name) where T : UnityEngine.Object => AccessTools.Field(obj.GetType(), name).GetValue(obj) as T;
+                var rpmMethod = AccessTools.Method(typeof(Aircraft), "GetCombinedJetEngineRPMRatio");
+                var isWyvern = aircraftId == Bindings.AircraftId;
+                var priorDriven = driven;
+                driven = plane;
+                brake = 1f;
+                pitch = 0f;
+                roll = 0f;
+                yaw = 0f;
+                throttle = 0f;
+
+                CameraStateManager.i.SwitchState(CameraStateManager.i.cockpitState);
+                var canopyWait = Time.realtimeSinceStartup + 4f;
+                while (plane.MeanOpening > 0.01f && Time.realtimeSinceStartup < canopyWait)
+                    yield return null;
+                if (!plane.Ignition)
+                {
+                    write($"[AUDIO:{aircraftId}] Ignition was false on spawn; toggling Ignition=true for comparison.");
+                    plane.Ignition = true;
+                }
+                var idleDeadline = Time.realtimeSinceStartup + 12f;
+                while ((float)rpmMethod.Invoke(plane, null) < 0.2f && Time.realtimeSinceStartup < idleDeadline)
+                    yield return null;
+                yield return new WaitForSeconds(1.0f);
+
+                // Phase 1: Cockpit Idle
+                DumpAudioState("cockpit-idle", plane);
+                var airSrc = GetObj<AudioSource>(plane, "turbineAirAudio");
+                var intakeSrc = GetObj<AudioSource>(plane, "intakeAirAudio");
+                var intakeDistSrc = GetObj<AudioSource>(plane, "intakeAirDistantAudio");
+                var exhaustMinSrc = GetObj<AudioSource>(plane, "exhaustAirMinAudio");
+                var exhaustMaxSrc = GetObj<AudioSource>(plane, "exhaustAirMaxAudio");
+                var exhaustDistSrc = GetObj<AudioSource>(plane, "exhaustAirDistantAudio");
+                var nozzles = (JetNozzle[])AccessTools.Field(typeof(Aircraft), "nozzles").GetValue(plane);
+                var abField = AccessTools.Field(typeof(JetNozzle), "afterburners");
+
+                void AssertState(string phase, bool cond, string msg)
+                {
+                    if (!cond) throw new InvalidOperationException($"[Audio {aircraftId} {phase}] {msg}");
+                }
+                var airIntClip = GetObj<AudioClip>(plane, "turbineAirInteriorSound");
+                var airExtClip = GetObj<AudioClip>(plane, "turbineAirExteriorSound");
+                AssertState("cockpit-idle", GetBool(plane, "usingCockpitSounds"), "expected usingCockpitSounds=true");
+                AssertState("cockpit-idle", airSrc != null && airSrc.enabled && airSrc.isPlaying, $"turbineAirAudio not playing (enabled={airSrc?.enabled}, isPlaying={airSrc?.isPlaying})");
+                AssertState("cockpit-idle", airIntClip != null && airSrc.clip == airIntClip, $"unexpected turbineAirAudio clip: {airSrc.clip?.name} (expected {airIntClip?.name})");
+                AssertState("cockpit-idle", airSrc.volume > 0.01f, $"turbineAirAudio volume too low: {airSrc.volume:F3}");
+                AssertState("cockpit-idle", engines.Length > 0, "no Turbojet engines found");
+                foreach (var eng in engines)
+                {
+                    var spool = GetObj<AudioSource>(eng, "turbineSpoolAudio");
+                    var spoolInt = GetObj<AudioClip>(eng, "interiorSpoolSound");
+                    AssertState("cockpit-idle", spool != null && spool.enabled && spool.isPlaying, $"{eng.name} turbineSpoolAudio not playing (enabled={spool?.enabled}, isPlaying={spool?.isPlaying})");
+                    AssertState("cockpit-idle", spoolInt != null && spool.clip == spoolInt, $"{eng.name} unexpected spool clip: {spool.clip?.name} (expected {spoolInt?.name})");
+                    AssertState("cockpit-idle", spool.volume > 0.01f, $"{eng.name} spool volume too low: {spool.volume:F3}");
+                }
+                foreach (var ext in new[] { intakeSrc, intakeDistSrc, exhaustMinSrc, exhaustMaxSrc, exhaustDistSrc })
+                    AssertState("cockpit-idle", ext == null || !ext.enabled, $"exterior source {ext?.name} should be disabled in cockpit");
+
+                // Phase 2: Cockpit Dry Military
+                throttle = 0.85f;
+                var dryDeadline = Time.realtimeSinceStartup + 6f;
+                while ((float)rpmMethod.Invoke(plane, null) <= 0.85f && Time.realtimeSinceStartup < dryDeadline)
+                    yield return null;
+                yield return new WaitForSeconds(0.5f);
+                DumpAudioState("cockpit-dry-mil", plane);
+                AssertState("cockpit-dry-mil", airSrc.isPlaying && airSrc.volume > 0.7f, $"turbineAirAudio invalid: playing={airSrc.isPlaying}, vol={airSrc.volume:F3}");
+                foreach (var eng in engines)
+                {
+                    var spool = GetObj<AudioSource>(eng, "turbineSpoolAudio");
+                    AssertState("cockpit-dry-mil", spool.isPlaying && spool.volume > 0.05f, $"{eng.name} spool invalid: playing={spool.isPlaying}, vol={spool.volume:F3}");
+                }
+                foreach (var noz in nozzles)
+                {
+                    var stages = (Array)abField.GetValue(noz);
+                    if (stages != null && stages.Length > 0)
+                    {
+                        var abSrc = GetObj<AudioSource>(stages.GetValue(0), "source");
+                        AssertState("cockpit-dry-mil", abSrc == null || !abSrc.enabled, $"{noz.name} afterburner[0].source should be disabled at dry military");
+                    }
+                }
+
+                // Phase 3: Cockpit Full Afterburner
+                throttle = 1.0f;
+                yield return new WaitForSeconds(2.0f);
+                DumpAudioState("cockpit-full-ab", plane);
+                AssertState("cockpit-full-ab", airSrc.isPlaying && airSrc.volume > 0.85f, $"turbineAirAudio invalid: playing={airSrc.isPlaying}, vol={airSrc.volume:F3}");
+                foreach (var eng in engines)
+                {
+                    var spool = GetObj<AudioSource>(eng, "turbineSpoolAudio");
+                    AssertState("cockpit-full-ab", spool.isPlaying, $"{eng.name} spool not playing");
+                }
+                foreach (var noz in nozzles)
+                {
+                    var stages = (Array)abField.GetValue(noz);
+                    AssertState("cockpit-full-ab", stages != null && stages.Length > 0, $"{noz.name} has no afterburners");
+                    var st = stages.GetValue(0);
+                    var abSrc = GetObj<AudioSource>(st, "source");
+                    var abInt = GetObj<AudioClip>(st, "interiorSound");
+                    AssertState("cockpit-full-ab", abSrc != null && abSrc.enabled && abSrc.isPlaying, $"{noz.name} ab[0].source not playing (enabled={abSrc?.enabled}, playing={abSrc?.isPlaying})");
+                    AssertState("cockpit-full-ab", abInt != null && abSrc.clip == abInt, $"{noz.name} unexpected ab clip: {abSrc.clip?.name} (expected {abInt?.name})");
+                    AssertState("cockpit-full-ab", abSrc.volume > 0.5f, $"{noz.name} ab volume too low: {abSrc.volume:F3}");
+                }
+
+                // Phase 4: Chase View Full Afterburner
+                CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+                yield return new WaitForSeconds(1.0f);
+                DumpAudioState("chase-full-ab", plane);
+                AssertState("chase-full-ab", !GetBool(plane, "usingCockpitSounds"), "expected usingCockpitSounds=false");
+                AssertState("chase-full-ab", airSrc.isPlaying && airExtClip != null && airSrc.clip == airExtClip, $"turbineAirAudio exterior mismatch: playing={airSrc.isPlaying}, clip={airSrc.clip?.name} (expected {airExtClip?.name})");
+                foreach (var eng in engines)
+                {
+                    var spool = GetObj<AudioSource>(eng, "turbineSpoolAudio");
+                    var spoolExt = GetObj<AudioClip>(eng, "exteriorSpoolSound");
+                    AssertState("chase-full-ab", spool.isPlaying && spoolExt != null && spool.clip == spoolExt, $"{eng.name} spool exterior mismatch: playing={spool.isPlaying}, clip={spool.clip?.name} (expected {spoolExt?.name})");
+                }
+                foreach (var noz in nozzles)
+                {
+                    var stages = (Array)abField.GetValue(noz);
+                    var st = stages.GetValue(0);
+                    var abSrc = GetObj<AudioSource>(st, "source");
+                    var abExt = GetObj<AudioClip>(st, "exteriorSound");
+                    AssertState("chase-full-ab", abSrc != null && abSrc.isPlaying && abExt != null && abSrc.clip == abExt, $"{noz.name} ab exterior mismatch: playing={abSrc?.isPlaying}, clip={abSrc?.clip?.name} (expected {abExt?.name})");
+                }
+                AssertState("chase-full-ab", exhaustMaxSrc != null && exhaustMaxSrc.enabled && exhaustMaxSrc.isPlaying, $"exhaustAirMaxAudio not playing (enabled={exhaustMaxSrc?.enabled}, playing={exhaustMaxSrc?.isPlaying})");
+
+                // Phase 5: Return to Cockpit View ALREADY at Full Afterburner
+                CameraStateManager.i.SwitchState(CameraStateManager.i.cockpitState);
+                yield return new WaitForSeconds(1.0f);
+                DumpAudioState("cockpit-return-ab", plane);
+                AssertState("cockpit-return-ab", GetBool(plane, "usingCockpitSounds"), "expected usingCockpitSounds=true");
+                AssertState("cockpit-return-ab", airSrc.isPlaying && airIntClip != null && airSrc.clip == airIntClip && airSrc.volume > 0.01f, $"turbineAirAudio return mismatch: playing={airSrc.isPlaying}, clip={airSrc.clip?.name}, vol={airSrc.volume:F3}");
+                foreach (var eng in engines)
+                {
+                    var spool = GetObj<AudioSource>(eng, "turbineSpoolAudio");
+                    var spoolInt = GetObj<AudioClip>(eng, "interiorSpoolSound");
+                    AssertState("cockpit-return-ab", spool.isPlaying && spoolInt != null && spool.clip == spoolInt && spool.volume > 0.01f, $"{eng.name} spool return mismatch: playing={spool.isPlaying}, clip={spool.clip?.name}, vol={spool.volume:F3}");
+                }
+                foreach (var noz in nozzles)
+                {
+                    var stages = (Array)abField.GetValue(noz);
+                    var st = stages.GetValue(0);
+                    var abSrc = GetObj<AudioSource>(st, "source");
+                    var abInt = GetObj<AudioClip>(st, "interiorSound");
+                    AssertState("cockpit-return-ab", abSrc != null && abSrc.isPlaying && abInt != null && abSrc.clip == abInt && abSrc.volume > 0.01f, $"{noz.name} ab return mismatch: playing={abSrc?.isPlaying}, clip={abSrc?.clip?.name}, vol={abSrc?.volume:F3}");
+                }
+
+                // Phase 6: Check no orphaned active legacy AudioSource directly on nozzle_L / nozzle_R for X-02S
+                var usedNozzleSources = new HashSet<AudioSource>();
+                foreach (var noz in nozzles)
+                {
+                    var stages = (Array)abField.GetValue(noz);
+                    for (int i = 0; stages != null && i < stages.Length; i++)
+                    {
+                        var s = GetObj<AudioSource>(stages.GetValue(i), "source");
+                        var d = GetObj<AudioSource>(stages.GetValue(i), "distantSource");
+                        if (s != null) usedNozzleSources.Add(s);
+                        if (d != null) usedNozzleSources.Add(d);
+                    }
+                    foreach (var extra in noz.GetComponents<AudioSource>())
+                    {
+                        if (extra == null || usedNozzleSources.Contains(extra)) continue;
+                        Logger.LogInfo($"[Audio {aircraftId}] Unreferenced source on {noz.name}: enabled={extra.enabled}, isPlaying={extra.isPlaying}, playOnAwake={extra.playOnAwake}, vol={extra.volume:F3}, clip={extra.clip?.name}");
+                        if (isWyvern)
+                            AssertState("legacy-check", !extra.enabled && !extra.isPlaying, $"orphaned legacy AudioSource on {noz.name} is still active/playing");
+                    }
+                }
+
+                driven = priorDriven;
+                Logger.LogInfo("Audio parity verified for " + aircraftId);
                 yield break;
             }
             if (carrierTest)
@@ -990,6 +1268,12 @@ namespace Wyvern
             if (surfacesOnly)
             {
                 foreach (var step in CheckControlSurfaceAnimations(plane))
+                    yield return step;
+                yield break;
+            }
+            if (kulbitOnly)
+            {
+                foreach (var step in CheckKulbitManeuver(plane))
                     yield return step;
                 yield break;
             }
@@ -2335,12 +2619,54 @@ namespace Wyvern
                         chaseCapture = new Vector3(-4.5f, -2.2f, -6.5f);
                         SampleEmlChecks(false);
                         yield return null;
+                        // The first nonzero trajectory segment can arrive on the next physics tick.
+                        var traceDeadline = Time.time + .50f;
+                        while (GameObject.Find("Wyvern EML discharge") == null && Time.time < traceDeadline)
+                            yield return null;
                         var discharge = GameObject.Find("Wyvern EML discharge");
                         var dischargeCount = discharge == null ? 0 : discharge.GetComponentsInChildren<LineRenderer>(true).Length;
                         if (discharge == null || dischargeCount != 24)
                             throw new InvalidOperationException($"The EML shot did not create its electrical discharge (found={discharge != null}, count={dischargeCount}).");
+                        if (GameObject.Find("Wyvern EML pressure wave") == null)
+                            throw new InvalidOperationException("No EML pressure wave.");
+                        CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+                        chaseTarget = new Vector3(0f, -1f, 8f);
+                        chaseCapture = new Vector3(-10f, -4f, -12f);
+                        yield return new WaitForSeconds(.055f);
+                        var rings = FindObjectsOfType<LineRenderer>().Where(line =>
+                            line.name == "Wyvern EML pressure wave" && line.enabled).ToArray();
+                        if (rings.Length == 0) throw new InvalidOperationException("Pressure wave was not visible.");
+                        var near = rings.OrderBy(ring => Vector3.Distance(ring.transform.position, discharge.transform.position)).First();
+                        float PeakRadius(LineRenderer ring) => Enumerable.Range(0, ring.positionCount).Max(i => ring.GetPosition(i).magnitude);
+                        float initialRadius = PeakRadius(near);
+                        int aligned = 0;
+                        foreach (var ring in rings)
+                        {
+                            var lead = Vector3.Dot(ring.transform.position - discharge.transform.position, ring.transform.forward);
+                            var extent = PeakRadius(ring);
+                            if (lead < 35f)
+                            {
+                                float error = Vector3.Cross(ring.transform.position - discharge.transform.position, discharge.transform.forward).magnitude;
+                                if (error > .01f) throw new InvalidOperationException($"Off-axis pressure wave: {error:F4} m.");
+                                aligned++;
+                            }
+                            if (lead <= 0f || extent > 1.7f || (lead < 6.9f && extent > .25f))
+                                throw new InvalidOperationException($"Wave clearance failed: lead={lead:F2}, extent={extent:F2}.");
+                        }
+                        if (aligned == 0 || discharge.GetComponentsInChildren<LineRenderer>().Count(l => l.name == "Arc" && l.enabled) != 6)
+                            throw new InvalidOperationException("Missing near-field rings or discharge arcs.");
+                        Logger.LogInfo($"EML wave clearance verified for {rings.Length} rings, {aligned} near rings centered.");
                         Capture("eml-discharge");
                         yield return new WaitForEndOfFrame();
+                        chaseTarget = new Vector3(0f, -1f, 4f);
+                        chaseCapture = new Vector3(-7f, -3.4f, -15f);
+                        yield return new WaitForSeconds(.09f);
+                        var expanded = PeakRadius(near);
+                        if (expanded <= initialRadius) throw new InvalidOperationException("Wave failed to expand.");
+                        Logger.LogInfo($"EML wave radius {initialRadius:F2} to {expanded:F2} m.");
+                        Capture("eml-expansion");
+                        yield return new WaitForEndOfFrame();
+                        yield return null;
                     }
                     if (mode == "stock" && !sideBay)
                     {
@@ -2461,8 +2787,40 @@ namespace Wyvern
                             if (!physicalHud.gameObject.activeInHierarchy || !physicalText.text.Contains("READY"))
                                 throw new InvalidOperationException($"WyvernEmlPhysicalHud did not transition to READY (active={physicalHud.gameObject.activeInHierarchy}, text='{physicalText.text}').");
                             Logger.LogInfo($"EML HUD HMD ready transition verified: text='{physicalText.text}'.");
+                            var arcSight = GameObject.Find("Wyvern Arc Light sight");
+                            if (arcSight == null || Mathf.Abs(arcSight.GetComponent<RectTransform>().rect.width - .12f * Screen.height) > .5f)
+                                throw new InvalidOperationException("Unexpected Arc Light reticle diameter.");
+                            CheckArcSweep(plane, station.WeaponInfo);
+                            if (Environment.GetEnvironmentVariable("X02S_PROBE_NAVAL") == "1")
+                                CheckNavalImpact(plane, station.WeaponInfo);
                             Capture("eml-hud-hmd-ready");
                             yield return new WaitForEndOfFrame();
+                            if (Environment.GetEnvironmentVariable("X02S_PROBE_ARC_RANGES") == "1")
+                            {
+                                LogArcArmor();
+                                var marker = new GameObject("Arc range reference");
+                                marker.SetActive(false);
+                                var reference = marker.AddComponent<GroundVehicle>();
+                                reference.definition = Resources.FindObjectsOfTypeAll<UnitDefinition>()
+                                    .First(d => d.unitPrefab != null && d.unitPrefab.GetComponent<GroundVehicle>() != null);
+                                var list = plane.weaponManager.GetTargetList();
+                                if (list.Count != 0) throw new InvalidOperationException("Expected empty target list");
+                                try
+                                {
+                                    foreach (var meters in new[] { 250, 500, 1000, 2000 })
+                                    {
+                                        yield return null;
+                                        marker.transform.position = plane.transform.position + plane.transform.forward * meters;
+                                        list.Add(reference);
+                                        Capture("eml-range-" + meters);
+                                        yield return new WaitForEndOfFrame();
+                                        list.Remove(reference);
+                                        var graphic = arcSight.GetComponent<UnityEngine.UI.Graphic>();
+                                        Logger.LogInfo($"Arc selected {meters}m radius={AccessTools.Field(graphic.GetType(), "envelope").GetValue(graphic)}");
+                                    }
+                                }
+                                finally { list.Remove(reference); Destroy(marker); }
+                            }
 
                             // Corner / old Weapon UI mode: keep top-center canvas bar and hide Physical 3D HUD indicator.
                             PlayerSettings.hudWeapons = 1;
@@ -4727,6 +5085,196 @@ namespace Wyvern
             Logger.LogInfo($"Control surfaces verified: pitchUpMain=({puMainL:+0.000;-0.000;0.000},{puMainR:+0.000;-0.000;0.000}), pitchDownMain=({pdMainL:+0.000;-0.000;0.000},{pdMainR:+0.000;-0.000;0.000}), rollElTeDy=({rrPortTe.y:+0.000;-0.000;0.000},{rrStarTe.y:+0.000;-0.000;0.000}), yawElTeDy=({yrPortElTe.y:+0.000;-0.000;0.000},{yrStarElTe.y:+0.000;-0.000;0.000}), yawCnLeDy=({yrPortCnLe.y:+0.000;-0.000;0.000},{yrStarCnLe.y:+0.000;-0.000;0.000}), dogfightYawRate={dogfightYawRate:F2}, dogfightHeading={dogfightHeadingDelta:F2}, stealthYawRate={stealthYawRate:F2}, stealthHeading={stealthHeadingDelta:F2}, stealthGimbal=({syGimbalL:+0.00;-0.00;0.00},{syGimbalR:+0.00;-0.00;0.00}), stealthBurnerDx=({syBurnerLDx:+0.000;-0.000;0.000},{syBurnerRDx:+0.000;-0.000;0.000}), maxRootDx={maxRootDx:F4}m, maxSpindleDrift={maxSpindleDrift:F4}m, maxFoldedLockedDev={Mathf.Max(Mathf.Max(spuSubMax, srrSubMax), sySubMax):F2} deg.");
         }
 
+        private IEnumerable<object> CheckKulbitManeuver(Aircraft plane)
+        {
+            var pilot = plane.pilots[0];
+            pilot.SwitchState(pilot.playerState);
+            driven = plane;
+            brake = 0f;
+            pitch = 0f;
+            roll = 0f;
+            yaw = 0f;
+            throttle = 0.55f;
+
+            var motionType = AppDomain.CurrentDomain.GetAssemblies()
+                .Select(a => a.GetType("Wyvern.WyvernMotion", false))
+                .FirstOrDefault(t => t != null)
+                ?? throw new InvalidOperationException("Wyvern.WyvernMotion not found.");
+            var motion = plane.GetComponent(motionType)
+                ?? throw new InvalidOperationException("WyvernMotion component missing.");
+            var currentWingStateProp = AccessTools.Property(motionType, "CurrentWingState")
+                ?? throw new InvalidOperationException("WyvernMotion.CurrentWingState missing.");
+            float GetWingPos(string fieldName)
+            {
+                var state = currentWingStateProp.GetValue(motion);
+                return (float)AccessTools.Field(state.GetType(), fieldName).GetValue(state);
+            }
+            var gimbalL = AccessTools.Field(motionType, "nozzleGimbalL")?.GetValue(motion)
+                ?? throw new InvalidOperationException("WyvernMotion.nozzleGimbalL missing.");
+            var gimbalR = AccessTools.Field(motionType, "nozzleGimbalR")?.GetValue(motion)
+                ?? throw new InvalidOperationException("WyvernMotion.nozzleGimbalR missing.");
+            var gimbalPitchProp = AccessTools.Property(gimbalL.GetType(), "CurrentPitchDeg")
+                ?? throw new InvalidOperationException("NozzleGimbal.CurrentPitchDeg missing.");
+            var leftEng = (Turbojet)(AccessTools.Field(motionType, "leftEngine")?.GetValue(motion)
+                ?? throw new InvalidOperationException("WyvernMotion.leftEngine missing."));
+            var rightEng = (Turbojet)(AccessTools.Field(motionType, "rightEngine")?.GetValue(motion)
+                ?? throw new InvalidOperationException("WyvernMotion.rightEngine missing."));
+            var engineNozzleAnglesField = AccessTools.Field(typeof(Turbojet), "nozzleAngles")
+                ?? throw new InvalidOperationException("Turbojet.nozzleAngles missing.");
+            float GimbalPitch(object g) => (float)gimbalPitchProp.GetValue(g);
+            float PhysicsPitch(Turbojet e) => ((Vector3)engineNozzleAnglesField.GetValue(e)).x;
+
+            foreach (var step in ResetRollPose(plane, 150f))
+                yield return step;
+            plane.SetGear(false);
+            CameraStateManager.i.SwitchState(CameraStateManager.i.chaseState);
+
+            var setupDeadline = Time.realtimeSinceStartup + 20f;
+            while (plane.gearState != LandingGear.GearState.LockedRetracted ||
+                GetWingPos("LeftPos") < 0.99f || GetWingPos("RightPos") < 0.99f ||
+                engines.Any(e => e == null || e.GetRPMRatio() < 0.72f))
+            {
+                throttle = plane.speed > 170f ? 0.10f : (plane.speed < 135f ? 0.65f : 0.35f);
+                CheckDeadline(setupDeadline, $"Kulbit setup timeout: gear={plane.gearState}, L={GetWingPos("LeftPos"):F2}, R={GetWingPos("RightPos"):F2}, speed={plane.speed:F1}.");
+                DismissPause();
+                yield return null;
+            }
+
+            plane.SetFlightAssist(false);
+            if (plane.flightAssist)
+                throw new InvalidOperationException("Failed to disable Stability Assist for Kulbit probe.");
+
+            var allParts = plane.GetComponentsInChildren<UnitPart>(true);
+            var startAlt = plane.GlobalPosition().y;
+            var startTime = Time.time;
+            var cumPitchDeg = 0f;
+            var peakPitchRateDegS = 0f;
+            var peakAlphaDeg = 0f;
+            var peakPhysPitchTvc = 0f;
+            var peakVisPitchTvc = 0f;
+            var maxG = 0f;
+            var minSpeed = plane.speed;
+            var maxAltGain = 0f;
+            var captured = new HashSet<string>(StringComparer.Ordinal);
+            var nextLog = startTime + 0.5f;
+
+            IEnumerable<object> CaptureSide(string shotName, Vector3 target, Vector3 cam)
+            {
+                chaseTarget = target;
+                chaseCapture = cam;
+                yield return null;
+                var angVel = plane.transform.InverseTransformDirection(plane.rb.angularVelocity);
+                cumPitchDeg += -angVel.x * Time.deltaTime * Mathf.Rad2Deg;
+                yield return new WaitForEndOfFrame();
+                Capture(shotName);
+                yield return new WaitForEndOfFrame();
+                angVel = plane.transform.InverseTransformDirection(plane.rb.angularVelocity);
+                cumPitchDeg += -angVel.x * Time.deltaTime * Mathf.Rad2Deg;
+            }
+
+            Logger.LogInfo($"Kulbit start: speed={plane.speed:F1} m/s, alt={startAlt:F1} m, flightAssist={plane.flightAssist}, wings=({GetWingPos("LeftPos"):F2},{GetWingPos("RightPos"):F2}).");
+            pitch = -1f;
+            roll = 0f;
+            yaw = 0f;
+            throttle = 1.0f;
+
+            while (cumPitchDeg < 360f && Time.time - startTime < 7.5f)
+            {
+                var localVel = plane.transform.InverseTransformDirection(plane.rb.linearVelocity);
+                var alphaDeg = localVel.sqrMagnitude > 25f
+                    ? Mathf.Atan2(Mathf.Abs(localVel.y), localVel.z) * Mathf.Rad2Deg
+                    : 0f;
+                var localAngVel = plane.transform.InverseTransformDirection(plane.rb.angularVelocity);
+                var pitchRateDegS = -localAngVel.x * Mathf.Rad2Deg;
+                cumPitchDeg += pitchRateDegS * Time.deltaTime;
+                peakPitchRateDegS = Mathf.Max(peakPitchRateDegS, pitchRateDegS);
+                peakAlphaDeg = Mathf.Max(peakAlphaDeg, alphaDeg);
+                var physP = Mathf.Max(Mathf.Abs(PhysicsPitch(leftEng)), Mathf.Abs(PhysicsPitch(rightEng)));
+                var visP = Mathf.Max(Mathf.Abs(GimbalPitch(gimbalL)), Mathf.Abs(GimbalPitch(gimbalR)));
+                peakPhysPitchTvc = Mathf.Max(peakPhysPitchTvc, physP);
+                peakVisPitchTvc = Mathf.Max(peakVisPitchTvc, visP);
+                maxG = Mathf.Max(maxG, plane.gForce);
+                minSpeed = Mathf.Min(minSpeed, plane.speed);
+                maxAltGain = Mathf.Max(maxAltGain, plane.GlobalPosition().y - startAlt);
+
+                if (Time.time >= nextLog)
+                {
+                    Logger.LogInfo($"Kulbit t={Time.time - startTime:F2}s: cumPitch={cumPitchDeg:F1} deg, rate={pitchRateDegS:F1} deg/s, AoA={alphaDeg:F1} deg, speed={plane.speed:F1} m/s, dAlt={plane.GlobalPosition().y - startAlt:+0.0;-0.0;0.0} m, physTvc=({PhysicsPitch(leftEng):+0.0;-0.0;0.0},{PhysicsPitch(rightEng):+0.0;-0.0;0.0}) deg, visTvc=({GimbalPitch(gimbalL):+0.0;-0.0;0.0},{GimbalPitch(gimbalR):+0.0;-0.0;0.0}) deg.");
+                    nextLog += 0.5f;
+                }
+
+                if (cumPitchDeg >= 45f && captured.Add("entry"))
+                {
+                    foreach (var step in CaptureSide("kulbit-entry", new Vector3(0f, 0f, -1f), new Vector3(24f, 2f, -1f)))
+                        yield return step;
+                }
+                else if (cumPitchDeg >= 90f && captured.Add("vertical"))
+                {
+                    foreach (var step in CaptureSide("kulbit-vertical", new Vector3(0f, 0f, -1f), new Vector3(24f, 2f, -1f)))
+                        yield return step;
+                    foreach (var step in CaptureSide("kulbit-nozzles-max", new Vector3(0f, 0.55f, -7.2f), new Vector3(-4.5f, 1.5f, -11.8f)))
+                        yield return step;
+                }
+                else if (cumPitchDeg >= 180f && captured.Add("inverted"))
+                {
+                    foreach (var step in CaptureSide("kulbit-inverted", new Vector3(0f, 0f, -1f), new Vector3(24f, 2f, -1f)))
+                        yield return step;
+                }
+                else if (cumPitchDeg >= 270f && captured.Add("nosedown"))
+                {
+                    foreach (var step in CaptureSide("kulbit-nosedown", new Vector3(0f, 0f, -1f), new Vector3(24f, 2f, -1f)))
+                        yield return step;
+                }
+
+                DismissPause();
+                yield return null;
+            }
+            var elapsed = Time.time - startTime;
+
+            pitch = 0f;
+            roll = 0f;
+            yaw = 0f;
+            throttle = 0.85f;
+            var recoveryStart = Time.time;
+            var recoveryEnd = recoveryStart + 1.5f;
+            var nextRecLog = recoveryStart + 0.3f;
+            while (Time.time < recoveryEnd)
+            {
+                if (Time.time >= nextRecLog)
+                {
+                    var rRate = -plane.transform.InverseTransformDirection(plane.rb.angularVelocity).x * Mathf.Rad2Deg;
+                    Logger.LogInfo($"Kulbit recovery t={Time.time - recoveryStart:F2}s: pitchRate={rRate:+0.0;-0.0;0.0} deg/s, speed={plane.speed:F1} m/s, physTvc=({PhysicsPitch(leftEng):+0.0;-0.0;0.0},{PhysicsPitch(rightEng):+0.0;-0.0;0.0}) deg, fbwPitch={plane.GetInputs().pitch:+0.00;-0.00;0.00}.");
+                    nextRecLog += 0.3f;
+                }
+                DismissPause();
+                yield return null;
+            }
+            var recoveryPitchRate = Mathf.Abs(plane.transform.InverseTransformDirection(plane.rb.angularVelocity).x * Mathf.Rad2Deg);
+            foreach (var step in CaptureSide("kulbit-recovery", new Vector3(0f, 0f, -1f), new Vector3(24f, 2f, -1f)))
+                yield return step;
+
+            chaseCapture = Vector3.zero;
+            chaseTarget = Vector3.zero;
+            var detached = allParts.Count(p => p == null || p.IsDetached());
+
+            Logger.LogInfo($"Kulbit verified: cumPitch={cumPitchDeg:F1} deg in {elapsed:F2}s, peakPitchRate={peakPitchRateDegS:F1} deg/s, peakAoA={peakAlphaDeg:F1} deg, peakPhysTvc={peakPhysPitchTvc:F1} deg, peakVisTvc={peakVisPitchTvc:F1} deg, maxG={maxG:F1}, minSpeed={minSpeed:F1} m/s, maxAltGain={maxAltGain:F1} m, recoveryPitchRate={recoveryPitchRate:F1} deg/s, detached={detached}.");
+
+            if (cumPitchDeg < 360f)
+                throw new InvalidOperationException($"Kulbit did not complete 360 deg within 7.5s: cumPitch={cumPitchDeg:F1} deg, peakPitchRate={peakPitchRateDegS:F1}, peakAoA={peakAlphaDeg:F1}, peakPhysTvc={peakPhysPitchTvc:F1}.");
+            if (peakPitchRateDegS < 75f)
+                throw new InvalidOperationException($"Kulbit peak pitch rate too low: {peakPitchRateDegS:F1} deg/s.");
+            if (peakAlphaDeg < 70f)
+                throw new InvalidOperationException($"Kulbit peak AoA too low (conventional loop, not post-stall): {peakAlphaDeg:F1} deg.");
+            if (peakPhysPitchTvc < 20f)
+                throw new InvalidOperationException($"Kulbit peak physics TVC too low: {peakPhysPitchTvc:F1} deg.");
+            if (maxAltGain >= 450f)
+                throw new InvalidOperationException($"Kulbit altitude gain too large: {maxAltGain:F1} m.");
+            if (detached != 0)
+                throw new InvalidOperationException($"Kulbit detached {detached} aircraft part(s).");
+            if (recoveryPitchRate >= 40f)
+                throw new InvalidOperationException($"Kulbit recovery did not damp pitch rate below 40 deg/s: {recoveryPitchRate:F1} deg/s.");
+        }
+
         private static Bounds LocalColliderEnvelope(Aircraft plane, UnitPart[] parts)
         {
             var inv = plane.transform.worldToLocalMatrix;
@@ -4856,6 +5404,67 @@ namespace Wyvern
                 ? ((Collider)AccessTools.Field(typeof(LandingGear), "contactCollider").GetValue(wheel))?.name ?? "contact"
                 : "clear")));
 
+        private static void DumpAudioState(string phase, Aircraft plane)
+        {
+            var camPos = CameraStateManager.i.transform.position;
+            var useCockpit = (bool)AccessTools.Field(typeof(Aircraft), "usingCockpitSounds").GetValue(plane);
+            var useDir = (bool)AccessTools.Field(typeof(Aircraft), "useDirectionalAudio").GetValue(plane);
+            var flightVol = (float)AccessTools.Field(typeof(Aircraft), "flightSoundVolume").GetValue(plane);
+            var rpm = (float)AccessTools.Method(typeof(Aircraft), "GetCombinedJetEngineRPMRatio").Invoke(plane, null);
+            var detail = (float)AccessTools.Field(typeof(Unit), "displayDetail").GetValue(plane);
+            write($"[AUDIO:{aircraftId}:{phase}] usingCockpit={useCockpit} ign={plane.Ignition} dir={useDir} flightVol={flightVol:F2} meanOpen={plane.MeanOpening:F3} glassDmg={plane.GlassDamage:F3} detail={detail:F2} rpm={rpm:F3} throttle={plane.GetInputs().throttle:F2} camPos={camPos}");
+
+            void LogSrc(string label, AudioSource s)
+            {
+                if (s == null) { write($"  {label}: <null>"); return; }
+                var dist = Vector3.Distance(camPos, s.transform.position);
+                var rolloffEval = "n/a";
+                if (s.rolloffMode == AudioRolloffMode.Custom)
+                {
+                    var curve = s.GetCustomCurve(AudioSourceCurveType.CustomRolloff);
+                    if (curve != null && curve.length > 0)
+                    {
+                        var lastT = curve[curve.length - 1].time;
+                        var t = lastT <= 1.01f && s.maxDistance > 0f ? Mathf.Clamp01(dist / s.maxDistance) : dist;
+                        rolloffEval = $"{curve.Evaluate(t):F3}(t={t:F4},last={lastT:F2})";
+                    }
+                }
+                write($"  {label} ({s.gameObject.name}): en={s.enabled} play={s.isPlaying} poa={s.playOnAwake} clip={s.clip?.name ?? "null"} vol={s.volume:F3} pitch={s.pitch:F3} sp={s.spatialBlend:F2} minD={s.minDistance:F1} maxD={s.maxDistance:F1} mode={s.rolloffMode} dist={dist:F2}m rolloff={rolloffEval} mixer={s.outputAudioMixerGroup?.name ?? "null"} bypE={s.bypassEffects} bypL={s.bypassListenerEffects}");
+            }
+
+            foreach (var f in new[] { "turbineAirAudio", "intakeAirAudio", "intakeAirDistantAudio", "exhaustAirMinAudio", "exhaustAirMaxAudio", "exhaustAirDistantAudio" })
+                LogSrc(f, AccessTools.Field(typeof(Aircraft), f).GetValue(plane) as AudioSource);
+
+            for (var i = 0; i < engines.Length; i++)
+            {
+                var eng = engines[i];
+                if (eng == null) continue;
+                var tVol = (float)AccessTools.Field(typeof(Turbojet), "turbineAudioVolume").GetValue(eng);
+                LogSrc($"engine[{i}:{eng.name}].spool(tVol={tVol:F2})", AccessTools.Field(typeof(Turbojet), "turbineSpoolAudio").GetValue(eng) as AudioSource);
+                LogSrc($"engine[{i}:{eng.name}].intake", AccessTools.Field(typeof(Turbojet), "turbineIntakeAudio").GetValue(eng) as AudioSource);
+            }
+
+            var nozzles = AccessTools.Field(typeof(Aircraft), "nozzles").GetValue(plane) as JetNozzle[];
+            var abField = AccessTools.Field(typeof(JetNozzle), "afterburners");
+            if (nozzles != null)
+            {
+                for (var i = 0; i < nozzles.Length; i++)
+                {
+                    var noz = nozzles[i];
+                    if (noz == null) continue;
+                    var stages = abField.GetValue(noz) as Array;
+                    for (var j = 0; stages != null && j < stages.Length; j++)
+                    {
+                        var st = stages.GetValue(j);
+                        var abVol = (float)AccessTools.Field(st.GetType(), "afterburnerVolume").GetValue(st);
+                        var abAmt = (float)AccessTools.Field(st.GetType(), "afterburnerAmount").GetValue(st);
+                        LogSrc($"nozzle[{i}:{noz.name}].ab[{j}].src(abVol={abVol:F2},amt={abAmt:F2})", AccessTools.Field(st.GetType(), "source").GetValue(st) as AudioSource);
+                        LogSrc($"nozzle[{i}:{noz.name}].ab[{j}].dist", AccessTools.Field(st.GetType(), "distantSource").GetValue(st) as AudioSource);
+                    }
+                }
+            }
+        }
+
         private static void TraceAwake(Aircraft __instance)
         {
             if (observed != null || __instance.definition == null || __instance.definition.jsonKey != aircraftId)
@@ -4924,8 +5533,15 @@ namespace Wyvern
                 $"point={contact.point:F2}, impulse={__0.impulse.magnitude:F0} N*s, relative speed={__0.relativeVelocity.magnitude:F1} m/s.");
         }
 
+        private static UnitPart navalTarget;
+        private static float navalPierce;
         private static void TracePartDamage(UnitPart __instance, float pierceDamage, float blastDamage, float fireDamage, float impactDamage)
         {
+            if (navalTarget != null && navalTarget == __instance && pierceDamage > 0f)
+            {
+                write($"Naval contact {__instance.name} pierce={pierceDamage:F1} blast={blastDamage:F1}");
+                if (navalPierce == 0f) navalPierce = pierceDamage;
+            }
             if (BelongsToSpawn(__instance) && (pierceDamage > 0f || blastDamage > 0f || fireDamage > 0f || impactDamage > 0f))
                 write($"Part damage at {Time.time:F3}: {__instance.name}, pierce={pierceDamage:F2}, " +
                     $"blast={blastDamage:F2}, fire={fireDamage:F2}, impact={impactDamage:F2}.");
@@ -4988,6 +5604,114 @@ namespace Wyvern
             var prefix = Environment.GetEnvironmentVariable("X02S_FIRST_FLIGHT_EVIDENCE");
             if (!string.IsNullOrEmpty(prefix))
                 ScreenCapture.CaptureScreenshot(Path.GetFullPath(prefix + "-" + view + ".png"));
+        }
+
+        private void CheckNavalImpact(Aircraft owner, WeaponInfo info)
+        {
+            var defs = Resources.FindObjectsOfTypeAll<UnitDefinition>();
+            var ships = new[] { "PatrolBoat1", "Corvette1", "Frigate1", "Destroyer1", "FleetCarrier1",
+                "SmallCarrier1", "AssaultCarrier1", "LandingCraft1" };
+            int passed = 0;
+            foreach (var key in ships)
+            {
+                var def = defs.First(d => d.jsonKey == key && d.unitPrefab != null);
+                var location = owner.transform.position + Vector3.right * (500 + 500 * Array.IndexOf(ships, key));
+                location.y = 0;
+                var ship = Spawner.i.SpawnShip(def.unitPrefab, location.ToGlobalPosition(), Quaternion.identity,
+                    owner.NetworkHQ, "Arc test " + key, .5f, true);
+                Physics.SyncTransforms();
+                var parts = ship.GetComponentsInChildren<ShipPart>();
+                var hp = parts.ToDictionary(p => p, p => p.hitPoints);
+                Logger.LogInfo($"Naval {key} compartments={parts.Length} names={string.Join(",", parts.Select(p => p.name))}");
+                foreach (var part in parts.OrderByDescending(p => p.GetArmorProperties().pierceTolerance))
+                {
+                    var collider = part.GetComponent<Collider>();
+                    if (collider == null || !collider.enabled) continue;
+                    if (!collider.Raycast(new Ray(collider.bounds.center + Vector3.right * 200f, Vector3.left),
+                        out var hit, 400f)) continue;
+                    var origin = hit.point + hit.normal * .05f;
+                    if (!Physics.Raycast(origin, -hit.normal, out var first, .1f, ~PhysicsLayers.ExclusionZonesMask) ||
+                        first.collider != collider) continue;
+                    navalTarget = part;
+                    navalPierce = 0f;
+                    try { owner.RegisterHit(ship, ship.transform.InverseTransformPoint(origin), -hit.normal * info.muzzleVelocity, info); }
+                    finally { navalTarget = null; }
+                    var losses = parts.Where(p => p != null && hp[p] > p.hitPoints)
+                        .Select(p => $"{p.name}={hp[p]-p.hitPoints:F2}");
+                    Logger.LogInfo($"Naval impact {key} {part.name}: {string.Join(",", losses)}");
+                    var armor = part.GetArmorProperties();
+                    float expected = key == "LandingCraft1" ? (info.pierceDamage - armor.pierceArmor) / armor.pierceTolerance :
+                        key == "PatrolBoat1" ? 100f : key == "Corvette1" ? 85f : key == "Frigate1" ? 50f :
+                        key == "Destroyer1" ? 38f : 20f;
+                    float direct = (navalPierce - armor.pierceArmor) / armor.pierceTolerance;
+                    if (Mathf.Abs(direct - expected) < .2f && hp[part] - part.hitPoints >= expected - .2f) passed++;
+                    break;
+                }
+            }
+            if (passed != ships.Length) throw new InvalidOperationException($"Naval checks passed {passed}/{ships.Length}");
+            Logger.LogInfo($"Naval checks passed {passed}/{ships.Length}");
+        }
+
+        private void LogArcArmor()
+        {
+            var critical = AccessTools.Field(typeof(UnitPart), "criticalPart");
+            foreach (var def in Resources.FindObjectsOfTypeAll<UnitDefinition>())
+            {
+                var prefab = def.unitPrefab;
+                if (prefab == null || !prefab.TryGetComponent<Unit>(out var unit) ||
+                    !(unit is Aircraft || unit is Ship || unit is Building || unit is GroundVehicle)) continue;
+                var parts = prefab.GetComponentsInChildren<UnitPart>(true)
+                    .Where(p => p.GetComponent<Collider>() != null && p.GetArmorProperties() != null);
+                var values = parts.Select(p => {
+                    var a = p.GetArmorProperties();
+                    return $"{p.name}:{a.pierceArmor}:{a.pierceTolerance}:{(bool)critical.GetValue(p)}";
+                });
+                Logger.LogInfo($"Arc armor|{unit.GetType().Name}|{def.jsonKey}|{def.unitName}|{string.Join("|", values)}");
+            }
+        }
+
+        private void CheckArcSweep(Aircraft owner, WeaponInfo info)
+        {
+            var camera = Camera.main;
+            var project = AccessTools.Method(AccessTools.TypeByName("Wyvern.WyvernArcSight"), "ProjectRadius");
+            foreach (float depth in new[] { 500f, 1000f, 2000f })
+            {
+                var aim = camera.transform.position + camera.transform.forward * depth;
+                float pixels = (float)project.Invoke(null, new object[] { camera, aim });
+                float expectedPixels = 4f * camera.pixelHeight * camera.projectionMatrix.m11 / depth;
+                Logger.LogInfo($"Arc envelope depth={depth} radius={pixels:F2}px expected={expectedPixels:F2}px");
+                if (!(Mathf.Abs(pixels - expectedPixels) < .1f))
+                    throw new InvalidOperationException("Incorrect range ring scale.");
+            }
+            var type = AccessTools.TypeByName("Wyvern.WyvernArcWave+Shot");
+            var sweep = AccessTools.Method(type, "Sweep");
+            var target = new GameObject("EML isolated sweep target");
+            try
+            {
+                target.layer = owner.cockpit.gameObject.layer;
+                target.AddComponent<SphereCollider>().radius = .5f;
+                var witness = target.AddComponent<ArcSweepWitness>();
+                witness.unit = FindObjectsOfType<Unit>().First(u => u != null && u != owner);
+                var origin = owner.transform.position + Vector3.up * 500f;
+                var gaps = new[] { -.5f, .5f, 2f, 2.1f, 4f, 4.1f, 6f, 7f, 8f, 8.1f };
+                var fractions = new[] { 0f, .6f, .6f, .3f, .3f, .1f, .1f, .05f, 0f, 0f };
+                for (int sample = 0; sample < gaps.Length; sample++)
+                {
+                    var gap = gaps[sample];
+                    witness.damage = 0f;
+                    target.transform.position = origin + Vector3.forward * 20f + Vector3.right * (.5f + gap);
+                    Physics.SyncTransforms();
+                    var shot = Activator.CreateInstance(type);
+                    AccessTools.Field(type, "start").SetValue(shot, origin);
+                    for (int i = 0; i < 2; i++)
+                        sweep.Invoke(shot, new object[] { owner, info, origin + Vector3.forward * 40f, Vector3.forward, 40f });
+                    float expected = info.pierceDamage * fractions[sample];
+                    Logger.LogInfo($"Arc sweep gap={gap:F1} damage={witness.damage:F2} expected={expected:F2}");
+                    if (Mathf.Abs(witness.damage - expected) > .2f)
+                        throw new InvalidOperationException("Arc sweep damage outside tolerance.");
+                }
+            }
+            finally { Destroy(target); }
         }
 
         private static void CheckDeadline(float deadline, string failure)

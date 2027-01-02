@@ -14,7 +14,7 @@ using UnityEngine;
 namespace Wyvern
 {
     [BepInDependency("com.nikkorap.blueprinter", "2.2.2")]
-    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.48")]
+    [BepInPlugin(PluginId, "X-02S Wyvern flight visuals", "0.9.49")]
     public sealed class WyvernFlightPlugin : BaseUnityPlugin
     {
         private const string PluginId = "local.x02s.wyvern.flight";
@@ -39,7 +39,7 @@ namespace Wyvern
                 postfix: new HarmonyMethod(typeof(WyvernFlightPlugin),nameof(FinishHudStartup)));
             WyvernLiveryLoader.Initialize();
             MusicEnabled = Config.Bind("Music", "Enabled", true,
-                "Play custom audio tracks placed in WyvernMusic while flying the X-02S Strike Wyvern.");
+                "Play tracks from BepInEx/config/X02S_Strike_Wyvern/WyvernMusic while flying the X-02S Strike Wyvern.");
             MusicVolume = Config.Bind("Music", "Volume", 1.0f,
                 new ConfigDescription("Custom track volume within the game music mixer.", new AcceptableValueRange<float>(0f, 1f)));
             MusicStartOn = Config.Bind("Music", "StartOn", "Spawn",
@@ -48,6 +48,7 @@ namespace Wyvern
                 "Loop the custom soundtrack or repeat the WyvernMusic playlist.");
             WyvernMusicController.Initialize(gameObject, harmony);
             WyvernEmlHud.Initialize(gameObject);
+            WyvernArcWave.Install(harmony);
 
             harmony.Patch(AccessTools.DeclaredMethod(typeof(AeroPart), "Awake"),
                 prefix: new HarmonyMethod(typeof(WyvernMotion), nameof(WyvernMotion.ReinforceAeroPartAwake)));
@@ -77,7 +78,8 @@ namespace Wyvern
                 {
                     priority = Priority.Last,
                 };
-                harmony.Patch(filterInputs, prefix: rawPrefix);
+                var psmPostfix = new HarmonyMethod(typeof(WyvernMotion), nameof(WyvernMotion.ApplyPostStallControls));
+                harmony.Patch(filterInputs, prefix: rawPrefix, postfix: psmPostfix);
             }
             harmony.Patch(AccessTools.DeclaredMethod(typeof(Aircraft), "Awake"),
                 postfix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(OnAircraftAwake)));
@@ -92,8 +94,6 @@ namespace Wyvern
                 harmony.Patch(loadDefaults,
                     prefix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(MigrateSavedLoadout)));
             }
-            harmony.Patch(AccessTools.DeclaredMethod(typeof(Gun), "SpawnBullet"),
-                postfix: new HarmonyMethod(typeof(WyvernRailgunEffects), nameof(WyvernRailgunEffects.OnShot)));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(WeaponStation), "Fire"),
                 prefix: new HarmonyMethod(typeof(WyvernFlightPlugin), nameof(WaitForWeaponDeployment)));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(WeaponStation), "LaunchMount"),
@@ -234,14 +234,21 @@ namespace Wyvern
             return method == null ? null : AccessTools.MethodDelegate<Action<NuclearOption.PhysicalHUD.PhysicalHUDBoresightState>>(method);
         }
 
-        private static Vector3 GetRailgunBoresightDirection(Aircraft aircraft, WeaponStation station, WyvernMotion motion)
+        internal static Vector3 GetRailgunBoresightDirection(Aircraft aircraft, WeaponStation station, WyvernMotion motion)
+            => GetRailgunBoresightDirection(aircraft, station, motion, out _);
+
+        internal static Vector3 GetRailgunBoresightDirection(Aircraft aircraft, WeaponStation station, WyvernMotion motion, out Vector3 origin)
         {
+            origin = aircraft.transform.position;
             if (motion != null && motion.IsRailgunDeployed &&
                 station.Weapons != null && station.Weapons.Count > 0 && station.Weapons[0] is Gun railGun)
             {
                 var muzzles = GunMuzzles(railGun);
                 if (muzzles != null && muzzles.Length > 0 && muzzles[0] != null)
+                {
+                    origin = muzzles[0].position;
                     return aircraft.transform.InverseTransformDirection(muzzles[0].forward).normalized;
+                }
             }
             return Vector3.forward;
         }
@@ -687,11 +694,24 @@ namespace Wyvern
         private const float StealthTailVerticalAreaReduction = 0.65f;
         private const float StealthAeroYawScale = 0.12f;
         private const float StealthSplitYawScale = 0.0f;
-        private const float TvcPitchMaxDeg = 8.5f;
-        private const float TvcRollMaxDeg = 7.0f;
-        private const float TvcMaxVerticalDeg = 10.5f;
-        private const float TvcYawMaxDeg = 6.0f;
-        private const float TvcSlewDeg = 65f;
+        private const float TvcPitchMaxDeg = 10.5f;
+        private const float TvcRollMaxDeg = 7.5f;
+        private const float TvcMaxVerticalDeg = 13.0f;
+        private const float TvcYawMaxDeg = 6.5f;
+        private const float TvcSlewDeg = 85f;
+        private const float TvcPsmPitchMaxDeg = 25.0f;
+        private const float TvcPsmRollMaxDeg = 15.0f;
+        private const float TvcPsmMaxVerticalDeg = 27.0f;
+        private const float TvcPsmYawMaxDeg = 15.0f;
+        private const float TvcPsmSlewDeg = 200f;
+        private const float NozzleVisualMaxVerticalDeg = 22.0f;
+        private const float NozzleVisualMaxYawDeg = 14.0f;
+        private const float PostStallMaxPitchRateRad = 2.35f;
+        private const float PostStallMaxYawRateRad = 1.60f;
+        private const float PostStallMaxRollRateRad = 4.20f;
+        private const float PostStallPitchDamping = 1.45f;
+        private const float PostStallYawDamping = 0.45f;
+        private const float PostStallRollDamping = 0.25f;
         private const float StealthYawTvcRateDamping = 2.5f;
         private static readonly AccessTools.FieldRef<Aircraft, float> GearTransitionDuration =
             AccessTools.FieldRefAccess<Aircraft, float>("gearTransitionDuration");
@@ -1194,8 +1214,8 @@ namespace Wyvern
             var active = !IsPreviewAircraft() &&
                 gimbal.Engine != null && EngineOperable(gimbal.Engine);
             gimbal.Update(
-                active ? physicsPitchTvcDeg[slot] : 0f,
-                active ? physicsYawTvcDeg[slot] : 0f,
+                active ? Mathf.Clamp(physicsPitchTvcDeg[slot], -NozzleVisualMaxVerticalDeg, NozzleVisualMaxVerticalDeg) : 0f,
+                active ? Mathf.Clamp(physicsYawTvcDeg[slot], -NozzleVisualMaxYawDeg, NozzleVisualMaxYawDeg) : 0f,
                 sampled, Time.deltaTime);
         }
 
@@ -1904,6 +1924,15 @@ namespace Wyvern
         private float highAlphaResponse;
         private float StealthYawBlend => Mathf.InverseLerp(0.85f, 0.15f, wingSpread);
 
+        private float PostStallBlend(Aircraft owner)
+        {
+            if (owner == null || owner.flightAssist || owner.radarAlt < 3f || owner.gearDeployed)
+                return 0f;
+            var wingFactor = Mathf.Clamp01((wingSpread - 0.35f) / 0.50f);
+            var speedFactor = Mathf.InverseLerp(235f, 185f, owner.speed);
+            return wingFactor * speedFactor;
+        }
+
         // The game caches the ranges when it allocates the surface job. Refresh them
         // from the original component values before scheduling each physics step.
         internal static void ApplyWingAuthority(Aircraft ___aircraft,
@@ -1917,11 +1946,12 @@ namespace Wyvern
             ref var fields = ref ___JobFields.Ref();
             float open = motion.openWingAuthority;
             float stealthBlend = motion.StealthYawBlend;
-            fields.pitchRange = ___pitchRange * (1f + 0.15f * open);
+            float psm = motion.PostStallBlend(___aircraft);
+            fields.pitchRange = ___pitchRange * (1f + 0.15f * open + 0.15f * psm);
             fields.rollRange = ___rollRange * (1f + 0.08f * open);
             fields.yawRange = ___yawRange * Mathf.Lerp(1f + 0.05f * open, StealthAeroYawScale, stealthBlend);
             fields.yawSplitFactor = ___yawSplitFactor * Mathf.Lerp(1f, StealthSplitYawScale, stealthBlend);
-            fields.servoSpeed = ___servoSpeed * (1f + 0.12f * motion.highAlphaResponse);
+            fields.servoSpeed = ___servoSpeed * (1f + 0.12f * motion.highAlphaResponse + 0.25f * psm);
         }
 
         internal static void ApplyThrustVectoring(JetNozzle __instance)
@@ -1941,6 +1971,8 @@ namespace Wyvern
 
             var inputs = owner.GetInputs();
             var active = EngineOperable(engine) && inputs != null;
+            var psm = motion.PostStallBlend(owner);
+            var slewDeg = Mathf.Lerp(TvcSlewDeg, TvcPsmSlewDeg, psm);
             var targetPitch = 0f;
             var targetYaw = 0f;
             if (active)
@@ -1949,29 +1981,36 @@ namespace Wyvern
                 var fbwYaw = Mathf.Clamp(inputs.yaw, -1f, 1f);
                 var fbwRoll = Mathf.Clamp(inputs.roll, -1f, 1f);
                 var hasRaw = Time.time - motion.lastRawInputTime <= 0.15f;
-                var cmdPitch = hasRaw
+                var normPitch = hasRaw
                     ? Mathf.Clamp(fbwPitch * 0.40f + motion.rawControlInputs.x * 0.85f, -1f, 1f)
                     : fbwPitch;
-                var cmdRoll = hasRaw
+                var normRoll = hasRaw
                     ? Mathf.Clamp(fbwRoll * 0.40f + motion.rawControlInputs.z * 0.85f, -1f, 1f)
                     : fbwRoll;
                 var stealthBlend = motion.StealthYawBlend;
-                var cmdYaw = hasRaw
+                var normYaw = hasRaw
                     ? Mathf.Lerp(Mathf.Clamp(fbwYaw * 0.40f + motion.rawControlInputs.y * 0.85f, -1f, 1f),
                         motion.rawControlInputs.y, stealthBlend)
                     : fbwYaw;
                 if (stealthBlend > 0.001f && owner.flightAssist && owner.rb != null)
                 {
                     var yawRateRad = Vector3.Dot(owner.rb.angularVelocity, owner.transform.up);
-                    cmdYaw = Mathf.Clamp(cmdYaw - yawRateRad * StealthYawTvcRateDamping * stealthBlend, -1f, 1f);
+                    normYaw = Mathf.Clamp(normYaw - yawRateRad * StealthYawTvcRateDamping * stealthBlend, -1f, 1f);
                 }
+                var cmdPitch = Mathf.Lerp(normPitch, fbwPitch, psm);
+                var cmdRoll = Mathf.Lerp(normRoll, fbwRoll, psm);
+                var cmdYaw = Mathf.Lerp(normYaw, fbwYaw, psm);
+                var pitchMax = Mathf.Lerp(TvcPitchMaxDeg, TvcPsmPitchMaxDeg, psm);
+                var rollMax = Mathf.Lerp(TvcRollMaxDeg, TvcPsmRollMaxDeg, psm);
+                var maxVertical = Mathf.Lerp(TvcMaxVerticalDeg, TvcPsmMaxVerticalDeg, psm);
+                var yawMax = Mathf.Lerp(TvcYawMaxDeg, TvcPsmYawMaxDeg, psm);
                 var rollSign = slot == 0 ? 1f : -1f;
-                targetPitch = Mathf.Clamp(-cmdPitch * TvcPitchMaxDeg - rollSign * cmdRoll * TvcRollMaxDeg,
-                    -TvcMaxVerticalDeg, TvcMaxVerticalDeg);
+                targetPitch = Mathf.Clamp(-cmdPitch * pitchMax - rollSign * cmdRoll * rollMax,
+                    -maxVertical, maxVertical);
                 // Keep yaw TVC suppressed below 3 m AGL so nosewheel steering doesn't wag nozzles.
-                targetYaw = owner.radarAlt >= 3f ? -cmdYaw * TvcYawMaxDeg : 0f;
+                targetYaw = owner.radarAlt >= 3f ? -cmdYaw * yawMax : 0f;
             }
-            var maxStep = TvcSlewDeg * Time.fixedDeltaTime;
+            var maxStep = slewDeg * Time.fixedDeltaTime;
             var curPitch = Mathf.MoveTowards(motion.physicsPitchTvcDeg[slot], targetPitch, maxStep);
             var curYaw = Mathf.MoveTowards(motion.physicsYawTvcDeg[slot], targetYaw, maxStep);
             motion.physicsPitchTvcDeg[slot] = curPitch;
@@ -2000,7 +2039,7 @@ namespace Wyvern
             if (openWingAuthority > 0f && aircraft.rb != null)
             {
                 var velocity = aircraft.transform.InverseTransformDirection(aircraft.rb.linearVelocity);
-                if (velocity.z > 0f)
+                if (velocity.sqrMagnitude > 25f)
                 {
                     float alpha = Mathf.Atan2(Mathf.Abs(velocity.y), velocity.z) * Mathf.Rad2Deg;
                     highAlphaResponse = openWingAuthority * Mathf.InverseLerp(12f, 22f, alpha);
@@ -2115,7 +2154,7 @@ namespace Wyvern
             UpdateAutoWingGeometry();
             if (local)
                 UpdateCustomAxisWingControl();
-            var canopyIntact = damageVisuals == null || !damageVisuals.CanopyHidden;
+            var canopyIntact = damageVisuals == null || (!damageVisuals.CanopyHidden && !damageVisuals.CockpitDetached);
             if (canopyIntact)
                 canopy.Advance(visual, Time.deltaTime, Log);
             wingLeft.AdvanceAndSample(visual, Time.deltaTime, Log);
@@ -2405,6 +2444,37 @@ namespace Wyvern
             motion.lastRawInputTime = Time.time;
         }
 
+        internal static void ApplyPostStallControls(Aircraft __instance)
+        {
+            if (__instance == null || !__instance.TryGetComponent<WyvernMotion>(out var motion) || !motion.ready)
+                return;
+            var psm = motion.PostStallBlend(__instance);
+            if (psm <= 0.001f || Time.time - motion.lastRawInputTime > 0.15f || __instance.rb == null)
+                return;
+            var inputs = __instance.GetInputs();
+            if (inputs == null)
+                return;
+
+            var raw = motion.rawControlInputs;
+            var localAngVel = __instance.transform.InverseTransformDirection(__instance.rb.angularVelocity);
+
+            var targetPitchRate = raw.x * PostStallMaxPitchRateRad;
+            var pitchRateErr = localAngVel.x - targetPitchRate;
+            var psmPitch = Mathf.Clamp(raw.x - pitchRateErr * PostStallPitchDamping, -1f, 1f);
+
+            var targetYawRate = raw.y * PostStallMaxYawRateRad;
+            var yawRateErr = localAngVel.y - targetYawRate;
+            var psmYaw = Mathf.Clamp(raw.y - yawRateErr * PostStallYawDamping, -1f, 1f);
+
+            var targetRollRate = -raw.z * PostStallMaxRollRateRad;
+            var rollRateErr = localAngVel.z - targetRollRate;
+            var psmRoll = Mathf.Clamp(raw.z + rollRateErr * PostStallRollDamping, -1f, 1f);
+
+            inputs.pitch = Mathf.Lerp(inputs.pitch, psmPitch, psm);
+            inputs.yaw = Mathf.Lerp(inputs.yaw, psmYaw, psm);
+            inputs.roll = Mathf.Lerp(inputs.roll, psmRoll, psm);
+        }
+
         private Vector3 ComputeVisualControlInputs()
         {
             if (IsPreviewAircraft())
@@ -2627,13 +2697,13 @@ namespace Wyvern
             {
                 if (dt > 0f)
                 {
-                    currentPitchDeg = Mathf.SmoothDamp(currentPitchDeg, targetPitchDeg, ref pitchVelocity, 0.045f, 80f, dt);
+                    currentPitchDeg = Mathf.SmoothDamp(currentPitchDeg, targetPitchDeg, ref pitchVelocity, 0.04f, 220f, dt);
                     if (Mathf.Abs(currentPitchDeg) < 0.005f && targetPitchDeg == 0f)
                     {
                         currentPitchDeg = 0f;
                         pitchVelocity = 0f;
                     }
-                    currentYawDeg = Mathf.SmoothDamp(currentYawDeg, targetYawDeg, ref yawVelocity, 0.045f, 80f, dt);
+                    currentYawDeg = Mathf.SmoothDamp(currentYawDeg, targetYawDeg, ref yawVelocity, 0.04f, 220f, dt);
                     if (Mathf.Abs(currentYawDeg) < 0.005f && targetYawDeg == 0f)
                     {
                         currentYawDeg = 0f;

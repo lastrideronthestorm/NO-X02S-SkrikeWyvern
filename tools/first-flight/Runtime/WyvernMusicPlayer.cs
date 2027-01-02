@@ -112,34 +112,87 @@ namespace Wyvern
             if (discoveredFiles.Count > 0) StartCoroutine(LoadDiscoveredTracks());
         }
 
+        private static IEnumerable<string> MusicFolders()
+        {
+            yield return "";
+            yield return "Takeoff";
+            foreach (var band in Bands) yield return band;
+        }
+
+        private static IEnumerable<string> LegacyRoots()
+        {
+            var plugin = Path.GetDirectoryName(typeof(WyvernFlightPlugin).Assembly.Location);
+            if (string.IsNullOrEmpty(plugin)) yield break;
+            yield return Path.Combine(plugin, "WyvernMusic");
+            var parent = Directory.GetParent(plugin);
+            if (parent != null) yield return Path.Combine(parent.FullName, "WyvernMusic");
+        }
+
+        private static void PrepareMusic(string root)
+        {
+            foreach (var band in MusicFolders())
+                Directory.CreateDirectory(Path.Combine(root, band));
+
+            // Import once so removing a track from config stays effective on restart.
+            var marker = Path.Combine(root, ".legacy-imported");
+            if (File.Exists(marker)) return;
+            int copied = 0;
+            foreach (var legacy in LegacyRoots())
+            foreach (var band in MusicFolders())
+            {
+                var folder = Path.Combine(legacy, band);
+                if (!Directory.Exists(folder)) continue;
+                foreach (var file in Directory.GetFiles(folder))
+                {
+                    if (!TryAudioType(Path.GetExtension(file), out _)) continue;
+                    var target = Path.Combine(root, band, Path.GetFileName(file));
+                    if (File.Exists(target)) continue;
+                    var temp = Path.Combine(root, Path.GetRandomFileName() + ".importing");
+                    try
+                    {
+                        File.Copy(file, temp);
+                        File.Move(temp, target);
+                    }
+                    finally { if (File.Exists(temp)) File.Delete(temp); }
+                    copied++;
+                }
+            }
+            if (copied > 0)
+                WyvernFlightPlugin.FlightLog?.LogInfo($"Copied {copied} music tracks to {root}.");
+            File.WriteAllText(marker, "Legacy music import complete.");
+        }
+
         private void DiscoverTracks()
         {
             discoveredFiles.Clear();
-            var pluginDir = Path.GetDirectoryName(typeof(WyvernFlightPlugin).Assembly.Location);
-            if (string.IsNullOrEmpty(pluginDir))
-                return;
-
-            var candidates = new List<string> { Path.Combine(pluginDir, "WyvernMusic") };
-            var parentDir = Directory.GetParent(pluginDir)?.FullName;
-            if (!string.IsNullOrEmpty(parentDir))
+            var root = Path.Combine(BepInEx.Paths.ConfigPath, "X02S_Strike_Wyvern", "WyvernMusic");
+            var candidates = new List<string> { root };
+            try { PrepareMusic(root); }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
             {
-                var parentMusic = Path.Combine(parentDir, "WyvernMusic");
-                if (!string.Equals(parentMusic, candidates[0], StringComparison.OrdinalIgnoreCase))
-                    candidates.Add(parentMusic);
+                WyvernFlightPlugin.FlightLog?.LogWarning($"Could not prepare {root}, checking legacy tracks too. {e.Message}");
+                candidates.AddRange(LegacyRoots());
             }
 
             var collected = new List<(string Path, AudioType Type)>();
+            var tracks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var dir in candidates)
             {
-                if (!Directory.Exists(dir))
-                    continue;
-                foreach (var folder in new[] { Path.Combine(dir,"Takeoff"), dir }.Concat(Bands.Select(name => Path.Combine(dir,name))))
+                foreach (var band in MusicFolders())
                 {
+                    var folder = Path.Combine(dir, band);
                     if (!Directory.Exists(folder)) continue;
-                    foreach (var file in Directory.GetFiles(folder))
+                    string[] files;
+                    try { files = Directory.GetFiles(folder); }
+                    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                    {
+                        WyvernFlightPlugin.FlightLog?.LogWarning($"Skipping music folder {folder}. {e.Message}");
+                        continue;
+                    }
+                    foreach (var file in files)
                     {
                         var ext = Path.GetExtension(file);
-                        if (TryAudioType(ext, out var type))
+                        if (TryAudioType(ext, out var type) && tracks.Add(Path.Combine(band, Path.GetFileName(file))))
                             collected.Add((file, type));
                     }
                 }

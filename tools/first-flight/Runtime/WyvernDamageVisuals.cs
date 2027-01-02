@@ -25,7 +25,6 @@ namespace Wyvern
                 "B1 | AESA \u2022 stepped receiver housing",
                 "B1 | Avionics \u2022 line replaceable units and looms",
                 "B1 | Gimbal \u2022 trunnions and braces",
-                "B1 | Radome \u2022 chamfer and composite liner",
                 "C2 | Dorsal rack forward",
                 "C2 | fuselage_F Avionics racks L",
                 "C2 | fuselage_F Avionics racks R",
@@ -33,15 +32,6 @@ namespace Wyvern
                 "C2 | fuselage_F Systems and root fittings R",
                 "C2 | fuselage_F open service frame",
                 "C5 | fuselage_F layered skin",
-                "CanopyCylinder_mat_Wyvern_ext1_0",
-                "CanopyGlassExt_mat_Wyvern_Glass_0",
-                "CanopyGlassInt_mat_Wyvern_Glass_0",
-                "CanopyHydraulic_mat_Int1_0",
-                "CanopyLockingLatch_mat_Int1_0",
-                "Canopy_mat_Wyvern_ext1_0",
-                "CockpitGlassExt_mat_Wyvern_Glass_0",
-                "CockpitGlassInt_mat_Wyvern_Glass_0",
-                "Cockpit_mat_Int1_0",
                 "EOTSGlass_mat_Wyvern_Glass_0",
                 "EOTS_mat_Wyvern_ext2_0",
                 "GunHatch_mat_Wyvern_ext2_0",
@@ -60,16 +50,9 @@ namespace Wyvern
                 "NoseSuspensionArm2_mat_Wyvern_ext2_0",
                 "PortNoseGearDoor_mat_Wyvern_ext2_0",
                 "Split_fuselage_F",
-                "Split_nose",
                 "StarNoseGearDoor_mat_Wyvern_ext2_0",
                 "StrobeLightGlass_mat_Wyvern_Glass_0",
                 "XR | Cockpit sills and nose well",
-                "acesSeatFrame2_mat_acesSeat_0",
-                "acesSeatFrame3_mat_acesSeat_0",
-                "dash.002_mat_sevtf_int_0",
-                "dash.003_mat_sevtf_int_0",
-                "pasted__pasted__acesSeat1_mat_acesSeat_0",
-                "pasted__pasted__acesSeat2_mat_acesSeat_0",
             }, "FWD FUSE DMG"),
             ("fuselage_R", new[]
             {
@@ -517,27 +500,38 @@ namespace Wyvern
         private readonly GearBinding[] gearBindings;
         private readonly Dictionary<Renderer, int> hideCounts;
         private readonly GameObject canopyGroup;
-        private readonly GameObject cockpitBoard;
-        private readonly Renderer[] seatedCrew;
-        private int cockpitLosses;
-        private bool boardWasActive;
+        private readonly UnitPart cockpitPart;
+        private readonly UnitPart fuselageFPart;
+        private readonly Matrix4x4 intactCockpitFromAircraft;
+        private readonly Quaternion intactCockpitRotFromAircraft;
+        private readonly PodNode[] cockpitPodNodes;
+        private GameObject cockpitPodRoot;
+        private bool cockpitDetached;
         private bool canopyHidden;
         private bool gearBroken;
 
         private WyvernDamageVisuals(Aircraft aircraft, PartBinding[] partBindings, GearBinding[] gearBindings,
-            Dictionary<Renderer, int> hideCounts, GameObject canopyGroup, GameObject cockpitBoard)
+            Dictionary<Renderer, int> hideCounts, GameObject canopyGroup, UnitPart cockpitPart, UnitPart fuselageFPart,
+            PodNode[] cockpitPodNodes)
         {
             this.aircraft = aircraft;
             this.partBindings = partBindings;
             this.gearBindings = gearBindings;
             this.hideCounts = hideCounts;
             this.canopyGroup = canopyGroup;
-            this.cockpitBoard = cockpitBoard;
-            // Cache only the seated models before physics separates the pilot bodies.
-            // Ejection spawns its own actors, which must remain under game control.
-            seatedCrew = (aircraft.pilots ?? Array.Empty<Pilot>()).Where(p => p != null)
-                .SelectMany(p => p.GetComponentsInChildren<SkinnedMeshRenderer>(true))
-                .Distinct().Cast<Renderer>().ToArray();
+            this.cockpitPart = cockpitPart;
+            this.fuselageFPart = fuselageFPart;
+            this.cockpitPodNodes = cockpitPodNodes;
+            if (cockpitPart != null)
+            {
+                intactCockpitFromAircraft = cockpitPart.transform.worldToLocalMatrix * aircraft.transform.localToWorldMatrix;
+                intactCockpitRotFromAircraft = Quaternion.Inverse(cockpitPart.transform.rotation) * aircraft.transform.rotation;
+            }
+            else
+            {
+                intactCockpitFromAircraft = Matrix4x4.identity;
+                intactCockpitRotFromAircraft = Quaternion.identity;
+            }
         }
 
         internal static WyvernDamageVisuals Bind(Aircraft owner, Transform[] visualNodes)
@@ -608,7 +602,7 @@ namespace Wyvern
                 }
                 if (resolved.Count == 0)
                     continue;
-                var binding = new PartBinding(part, resolved.ToArray(), mapping.Caution);
+                var binding = new PartBinding(part, resolved.ToArray(), mapping.Caution, owner.transform);
                 bindings.Add(binding);
             }
 
@@ -637,20 +631,16 @@ namespace Wyvern
             var canopy = FindGroup("Canopy_18");
             var tub = FindGroup("Cockpit_26");
             var glass = FindGroup("CockpitGlassExt_29");
-            var forward = bindings.FirstOrDefault(b => b.Part.name == "fuselage_F");
             var cockpit = parts.FirstOrDefault(p => p.name == "cockpit");
-            // The cockpit can break away independently. Share its structural renderers
-            // with the forward section so either failure takes the seats with it.
-            if (cockpit != null && forward != null)
-            {
-                var shell = forward.Renderers.Where(r =>
-                    (tub != null && r.transform.IsChildOf(tub.transform)) ||
-                    (glass != null && r.transform.IsChildOf(glass.transform)) ||
-                    (canopy != null && r.transform.IsChildOf(canopy.transform))).ToArray();
-                bindings.Add(new PartBinding(cockpit, shell, "COCKPIT DMG"));
-            }
+            var fuselageF = parts.FirstOrDefault(p => p.name == "fuselage_F");
+            var podNodes = new[] { tub, canopy, glass }
+                .Where(g => g != null)
+                .Select(g => new PodNode(g.transform))
+                .ToArray();
             var damage = new WyvernDamageVisuals(owner, bindings.ToArray(), gBindings.ToArray(), hideCounts,
-                canopy, FindGroup(Bindings.CockpitBoard));
+                canopy, cockpit, fuselageF, podNodes);
+            if (cockpit != null)
+                cockpit.OnDetach += _ => damage.DetachCockpitPod();
             foreach (var binding in damage.partBindings)
                 binding.Part.OnDetach += _ => damage.HidePart(binding, true);
             foreach (var gb in damage.gearBindings)
@@ -678,20 +668,63 @@ namespace Wyvern
         }
 
         internal bool CanopyHidden => canopyHidden;
+        internal bool CockpitDetached => cockpitDetached;
 
-        // Live instruments and pilots are not meshes to bake into a debris snapshot.
-        private void SetCockpitLost(bool lost)
+        private static Vector3 DivideScale(Vector3 a, Vector3 b) => new Vector3(
+            Mathf.Abs(b.x) > 1e-6f ? a.x / b.x : a.x,
+            Mathf.Abs(b.y) > 1e-6f ? a.y / b.y : a.y,
+            Mathf.Abs(b.z) > 1e-6f ? a.z / b.z : a.z);
+
+        // Move the live cockpit shell, canopy, and instrument board onto the physics cockpit pod
+        // using the intact transform mapping cached at Bind() time so drift before CheckAttachment
+        // does not offset the visual pod from the seated pilots or camera pivot.
+        private void DetachCockpitPod()
         {
-            cockpitLosses += lost ? 1 : -1;
-            if (cockpitLosses != (lost ? 1 : 0))
+            if (cockpitDetached || cockpitPart == null || aircraft == null)
                 return;
-            if (cockpitBoard != null)
+            cockpitDetached = true;
+            WyvernStores.LoseMounts(aircraft, cockpitPart);
+            cockpitPodRoot = new GameObject("WyvernCockpitPod");
+            cockpitPodRoot.transform.SetParent(cockpitPart.transform, false);
+            cockpitPodRoot.transform.localPosition = Vector3.zero;
+            cockpitPodRoot.transform.localRotation = Quaternion.identity;
+            cockpitPodRoot.transform.localScale = Vector3.one;
+            var rootLossy = cockpitPodRoot.transform.lossyScale;
+            for (var i = 0; i < cockpitPodNodes.Length; i++)
             {
-                if (lost) boardWasActive = cockpitBoard.activeSelf;
-                cockpitBoard.SetActive(!lost && boardWasActive);
+                var node = cockpitPodNodes[i];
+                if (node.Transform == null)
+                    continue;
+                var posInAc = aircraft.transform.InverseTransformPoint(node.Transform.position);
+                var rotInAc = Quaternion.Inverse(aircraft.transform.rotation) * node.Transform.rotation;
+                var lossy = node.Transform.lossyScale;
+                node.Transform.SetParent(cockpitPodRoot.transform, false);
+                node.Transform.localPosition = intactCockpitFromAircraft.MultiplyPoint3x4(posInAc);
+                node.Transform.localRotation = intactCockpitRotFromAircraft * rotInAc;
+                node.Transform.localScale = DivideScale(lossy, rootLossy);
             }
-            foreach (var skin in seatedCrew)
-                if (skin != null) skin.forceRenderingOff = lost;
+        }
+
+        private void RestoreCockpitPod()
+        {
+            if (!cockpitDetached)
+                return;
+            for (var i = 0; i < cockpitPodNodes.Length; i++)
+            {
+                var node = cockpitPodNodes[i];
+                if (node.Transform == null)
+                    continue;
+                node.Transform.SetParent(node.OrigParent, false);
+                node.Transform.localPosition = node.OrigLocalPos;
+                node.Transform.localRotation = node.OrigLocalRot;
+                node.Transform.localScale = node.OrigLocalScale;
+            }
+            if (cockpitPodRoot != null)
+            {
+                UnityEngine.Object.Destroy(cockpitPodRoot);
+                cockpitPodRoot = null;
+            }
+            cockpitDetached = false;
         }
 
         private void HidePart(PartBinding binding, bool spawnDebris)
@@ -699,10 +732,18 @@ namespace Wyvern
             if (binding.Hidden)
                 return;
             if (spawnDebris)
-                SpawnPartDebris(binding);
+            {
+                var forwardDetached = (cockpitPart != null && PartDetached(cockpitPart)) ||
+                    (fuselageFPart != null && PartDetached(fuselageFPart));
+                var attachToPart = binding.Part != null &&
+                    (binding.Part.name == "fuselage_F" || (binding.Part.name == "nose" && forwardDetached));
+                if (attachToPart)
+                    AttachPartVisual(binding);
+                else
+                    SpawnPartDebris(binding);
+            }
             binding.Hidden = true;
             WyvernStores.LoseMounts(aircraft, binding.Part);
-            if (binding.SupportsCrew) SetCockpitLost(true);
             for (var i = 0; i < binding.Renderers.Length; i++)
             {
                 var r = binding.Renderers[i];
@@ -719,7 +760,11 @@ namespace Wyvern
             if (!binding.Hidden)
                 return;
             binding.Hidden = false;
-            if (binding.SupportsCrew) SetCockpitLost(false);
+            if (binding.AttachedVisual != null)
+            {
+                UnityEngine.Object.Destroy(binding.AttachedVisual);
+                binding.AttachedVisual = null;
+            }
             for (var i = 0; i < binding.Renderers.Length; i++)
             {
                 var r = binding.Renderers[i];
@@ -763,13 +808,11 @@ namespace Wyvern
             }
         }
 
-        private void SpawnPartDebris(PartBinding binding)
+        private List<Renderer> CollectVisibleRenderers(PartBinding binding, out Bounds bounds, out bool hasBounds)
         {
-            if (aircraft == null || !aircraft.gameObject.activeInHierarchy)
-                return;
             var visible = new List<Renderer>(binding.Renderers.Length);
-            var bounds = default(Bounds);
-            var hasBounds = false;
+            bounds = default(Bounds);
+            hasBounds = false;
             for (var i = 0; i < binding.Renderers.Length; i++)
             {
                 var r = binding.Renderers[i];
@@ -786,6 +829,88 @@ namespace Wyvern
                     bounds.Encapsulate(r.bounds);
                 }
             }
+            return visible;
+        }
+
+        private static GameObject CloneRenderer(Renderer src, Transform parent, MaterialPropertyBlock propBlock, List<Mesh> bakedMeshes)
+        {
+            Mesh mesh = null;
+            if (src is MeshRenderer)
+            {
+                var filter = src.GetComponent<MeshFilter>();
+                mesh = filter != null ? filter.sharedMesh : null;
+            }
+            else if (src is SkinnedMeshRenderer smr && smr.sharedMesh != null)
+            {
+                mesh = new Mesh { name = "WyvernDebrisBaked_" + src.name };
+                smr.BakeMesh(mesh, false);
+                bakedMeshes.Add(mesh);
+            }
+            if (mesh == null)
+                return null;
+
+            var child = new GameObject(src.name);
+            child.layer = src.gameObject.layer;
+            child.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var dst = child.AddComponent<MeshRenderer>();
+            dst.sharedMaterials = src.sharedMaterials;
+            dst.shadowCastingMode = src.shadowCastingMode;
+            dst.receiveShadows = src.receiveShadows;
+            propBlock.Clear();
+            src.GetPropertyBlock(propBlock);
+            if (!propBlock.isEmpty)
+                dst.SetPropertyBlock(propBlock);
+            return child;
+        }
+
+        private void AttachPartVisual(PartBinding binding)
+        {
+            if (aircraft == null || binding.Part == null || !aircraft.gameObject.activeInHierarchy)
+                return;
+            var visible = CollectVisibleRenderers(binding, out _, out _);
+            if (visible.Count == 0)
+                return;
+
+            if (binding.AttachedVisual != null)
+                UnityEngine.Object.Destroy(binding.AttachedVisual);
+
+            var attachedRoot = new GameObject("WyvernDetached_" + binding.Part.name);
+            attachedRoot.transform.SetParent(binding.Part.transform, false);
+            attachedRoot.transform.localPosition = Vector3.zero;
+            attachedRoot.transform.localRotation = Quaternion.identity;
+            attachedRoot.transform.localScale = Vector3.one;
+            var rootLossy = attachedRoot.transform.lossyScale;
+            var bakedMeshes = new List<Mesh>();
+            var propBlock = new MaterialPropertyBlock();
+
+            for (var i = 0; i < visible.Count; i++)
+            {
+                var src = visible[i];
+                var child = CloneRenderer(src, attachedRoot.transform, propBlock, bakedMeshes);
+                if (child == null)
+                    continue;
+                var posInAc = aircraft.transform.InverseTransformPoint(src.transform.position);
+                var rotInAc = Quaternion.Inverse(aircraft.transform.rotation) * src.transform.rotation;
+                child.transform.SetParent(attachedRoot.transform, false);
+                child.transform.localPosition = binding.IntactPartFromAircraft.MultiplyPoint3x4(posInAc);
+                child.transform.localRotation = binding.IntactPartRotFromAircraft * rotInAc;
+                child.transform.localScale = DivideScale(src.transform.lossyScale, rootLossy);
+            }
+
+            if (bakedMeshes.Count > 0)
+            {
+                var cleanup = attachedRoot.AddComponent<DebrisMeshCleanup>();
+                cleanup.Meshes = bakedMeshes.ToArray();
+            }
+
+            binding.AttachedVisual = attachedRoot;
+        }
+
+        private void SpawnPartDebris(PartBinding binding)
+        {
+            if (aircraft == null || !aircraft.gameObject.activeInHierarchy)
+                return;
+            var visible = CollectVisibleRenderers(binding, out var bounds, out var hasBounds);
             if (visible.Count == 0)
                 return;
 
@@ -798,36 +923,12 @@ namespace Wyvern
             for (var i = 0; i < visible.Count; i++)
             {
                 var src = visible[i];
-                Mesh mesh = null;
-                if (src is MeshRenderer)
-                {
-                    var filter = src.GetComponent<MeshFilter>();
-                    mesh = filter != null ? filter.sharedMesh : null;
-                }
-                else if (src is SkinnedMeshRenderer smr && smr.sharedMesh != null)
-                {
-                    mesh = new Mesh { name = "WyvernDebrisBaked_" + src.name };
-                    smr.BakeMesh(mesh, false);
-                    bakedMeshes.Add(mesh);
-                }
-                if (mesh == null)
+                var child = CloneRenderer(src, debrisRoot.transform, propBlock, bakedMeshes);
+                if (child == null)
                     continue;
-
-                var child = new GameObject(src.name);
-                child.layer = src.gameObject.layer;
                 child.transform.SetPositionAndRotation(src.transform.position, src.transform.rotation);
                 child.transform.localScale = src.transform.lossyScale;
                 child.transform.SetParent(debrisRoot.transform, true);
-
-                child.AddComponent<MeshFilter>().sharedMesh = mesh;
-                var dst = child.AddComponent<MeshRenderer>();
-                dst.sharedMaterials = src.sharedMaterials;
-                dst.shadowCastingMode = src.shadowCastingMode;
-                dst.receiveShadows = src.receiveShadows;
-                propBlock.Clear();
-                src.GetPropertyBlock(propBlock);
-                if (!propBlock.isEmpty)
-                    dst.SetPropertyBlock(propBlock);
             }
 
             if (bakedMeshes.Count > 0)
@@ -853,6 +954,8 @@ namespace Wyvern
         {
             if (part == null)
                 return;
+            if (cockpitDetached && cockpitPart != null && !PartDetached(cockpitPart))
+                RestoreCockpitPod();
             for (var index = 0; index < partBindings.Length; index++)
             {
                 var binding = partBindings[index];
@@ -875,7 +978,7 @@ namespace Wyvern
 
         internal void JettisonCanopy()
         {
-            if (canopyHidden || canopyGroup == null || cockpitLosses > 0)
+            if (canopyHidden || canopyGroup == null)
                 return;
             canopyHidden = true;
 
@@ -894,8 +997,9 @@ namespace Wyvern
             var baseVel = aircraft.cockpit != null && aircraft.cockpit.rb != null
                 ? aircraft.cockpit.rb.GetPointVelocity(debris.transform.position)
                 : (aircraft.rb != null ? aircraft.rb.linearVelocity : Vector3.zero);
-            rb.linearVelocity = baseVel + aircraft.transform.up * 16f - aircraft.transform.forward * 6f;
-            rb.angularVelocity = aircraft.transform.right * -3.5f;
+            var frame = (cockpitDetached && cockpitPart != null) ? cockpitPart.transform : aircraft.transform;
+            rb.linearVelocity = baseVel + frame.up * 16f - frame.forward * 6f;
+            rb.angularVelocity = frame.right * -3.5f;
             UnityEngine.Object.Destroy(debris, 10f);
 
             canopyGroup.SetActive(false);
@@ -903,6 +1007,8 @@ namespace Wyvern
 
         internal void Update()
         {
+            if (!cockpitDetached && cockpitPart != null && PartDetached(cockpitPart))
+                DetachCockpitPod();
             for (var index = 0; index < partBindings.Length; index++)
             {
                 var binding = partBindings[index];
@@ -921,6 +1027,8 @@ namespace Wyvern
                 return "ENG L FAIL";
             if (!rightEngineOperable)
                 return "ENG R FAIL";
+            if (cockpitDetached)
+                return "COCKPIT DMG";
             for (var index = 0; index < partBindings.Length; index++)
             {
                 if (partBindings[index].Hidden)
@@ -953,20 +1061,41 @@ namespace Wyvern
             }
         }
 
+        private readonly struct PodNode
+        {
+            internal readonly Transform Transform;
+            internal readonly Transform OrigParent;
+            internal readonly Vector3 OrigLocalPos;
+            internal readonly Quaternion OrigLocalRot;
+            internal readonly Vector3 OrigLocalScale;
+
+            internal PodNode(Transform transform)
+            {
+                Transform = transform;
+                OrigParent = transform.parent;
+                OrigLocalPos = transform.localPosition;
+                OrigLocalRot = transform.localRotation;
+                OrigLocalScale = transform.localScale;
+            }
+        }
+
         private sealed class PartBinding
         {
             internal readonly UnitPart Part;
             internal readonly Renderer[] Renderers;
             internal readonly string Caution;
-            internal readonly bool SupportsCrew;
+            internal readonly Matrix4x4 IntactPartFromAircraft;
+            internal readonly Quaternion IntactPartRotFromAircraft;
+            internal GameObject AttachedVisual;
             internal bool Hidden;
 
-            internal PartBinding(UnitPart part, Renderer[] renderers, string caution)
+            internal PartBinding(UnitPart part, Renderer[] renderers, string caution, Transform aircraftTransform)
             {
                 Part = part;
                 Renderers = renderers;
                 Caution = caution;
-                SupportsCrew = part.name == "cockpit" || part.name == "fuselage_F";
+                IntactPartFromAircraft = part.transform.worldToLocalMatrix * aircraftTransform.localToWorldMatrix;
+                IntactPartRotFromAircraft = Quaternion.Inverse(part.transform.rotation) * aircraftTransform.rotation;
             }
         }
 

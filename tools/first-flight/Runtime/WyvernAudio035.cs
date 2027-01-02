@@ -171,7 +171,10 @@ namespace Wyvern
                 source.panStereo = reference.panStereo;
                 source.reverbZoneMix = reference.reverbZoneMix;
                 source.bypassEffects = reference.bypassEffects;
+                source.bypassListenerEffects = reference.bypassListenerEffects;
                 source.bypassReverbZones = reference.bypassReverbZones;
+                source.spatialize = reference.spatialize;
+                source.spatializePostEffects = reference.spatializePostEffects;
                 source.priority = reference.priority;
                 source.spatialBlend = reference.spatialBlend;
                 source.dopplerLevel = reference.dopplerLevel;
@@ -183,6 +186,12 @@ namespace Wyvern
                     source.SetCustomCurve(AudioSourceCurveType.CustomRolloff, reference.GetCustomCurve(AudioSourceCurveType.CustomRolloff));
             }
             Write(target, field, source);
+            if (source.isActiveAndEnabled && source.playOnAwake && source.clip != null && !source.isPlaying)
+            {
+                if (source.clip.length > 0f)
+                    source.time = UnityEngine.Random.Range(0f, source.clip.length);
+                source.Play();
+            }
             return source;
         }
 
@@ -288,16 +297,29 @@ namespace Wyvern
             var field = AccessTools.Field(typeof(JetNozzle),"afterburners");
             var stages = (Array)field.GetValue(nozzle);
             var originals = donor == null ? null : (Array)field.GetValue(donor);
+            var used = new HashSet<AudioSource>();
             for (int i=0; stages != null && i<stages.Length; i++)
             {
                 var stage = stages.GetValue(i);
                 var stock = originals != null && i<originals.Length ? originals.GetValue(i) : null;
                 var local = Read<AudioSource>(stage,"source");
                 var main = Source(stage,stock,"source",nozzle,"Jet_Common_Afterburner",local,local);
-                Source(stage,stock,"distantSource",nozzle,"Jet_Common_Afterburner_Distant",main);
+                var distant = Source(stage,stock,"distantSource",nozzle,"Jet_Common_Afterburner_Distant",main);
+                if (main != null) used.Add(main);
+                if (distant != null) used.Add(distant);
                 Write(stage,"interiorSound",Clip(Read<AudioClip>(stock,"interiorSound"),"Jet_Common_Afterburner_Cockpit",main.clip));
                 Write(stage,"exteriorSound",Clip(Read<AudioClip>(stock,"exteriorSound"),"Jet_Common_Afterburner",main.clip));
                 Tune(stage,stock,"afterburnerVolume",1f);
+            }
+            var doppler = AccessTools.Field(typeof(Unit), "dopplerSounds").GetValue(owner) as List<AudioSource>;
+            foreach (var extra in nozzle.GetComponents<AudioSource>())
+            {
+                if (extra == null || used.Contains(extra)) continue;
+                extra.Stop();
+                extra.playOnAwake = false;
+                extra.enabled = false;
+                extra.volume = 0f;
+                doppler?.Remove(extra);
             }
         }
     }

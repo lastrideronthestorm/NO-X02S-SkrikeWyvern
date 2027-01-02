@@ -1,6 +1,10 @@
 X-02S Strike Wyvern | Dynamic music
 
-Place local MP3, OGG Vorbis or WAV tracks here before launching the game.
+Place local MP3, OGG Vorbis or WAV tracks in
+BepInEx\config\X02S_Strike_Wyvern\WyvernMusic\
+The mod creates these folders on launch. On first launch it also copies
+tracks from the old plugin music folders if they still exist. Existing
+files in config take priority. Keep a backup before your first update.
 Music is optional. No soundtracks are included.
 
 Takeoff

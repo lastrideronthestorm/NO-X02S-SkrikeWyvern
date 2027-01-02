@@ -352,9 +352,10 @@ namespace Wyvern
 
         private void UpdateAc7Instruments()
         {
-            var pitchDeg = Mathf.Asin(Mathf.Clamp(aircraft.transform.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
-            var bankDeg = Mathf.Atan2(-aircraft.transform.right.y, aircraft.transform.up.y) * Mathf.Rad2Deg;
-            var headingDeg = Mathf.Repeat(aircraft.transform.eulerAngles.y, 360f);
+            var attitude = (aircraft.cockpit != null && aircraft.cockpit.IsDetached()) ? aircraft.cockpit.transform : aircraft.transform;
+            var pitchDeg = Mathf.Asin(Mathf.Clamp(attitude.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
+            var bankDeg = Mathf.Atan2(-attitude.right.y, attitude.up.y) * Mathf.Rad2Deg;
+            var headingDeg = Mathf.Repeat(attitude.eulerAngles.y, 360f);
 
             var adiRot = Ac7PanelTilt * Quaternion.Euler(0f, 0f, bankDeg);
             if (adiMain != null) adiMain.localRotation = adiRot;

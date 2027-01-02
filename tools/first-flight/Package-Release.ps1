@@ -16,7 +16,7 @@ try {
         foreach ($item in $inputZip.Entries) {
             $name = $item.FullName.Replace('\','/')
             if (!$name.StartsWith($prefix) -or $name.Contains('..') -or
-                $name.Substring($prefix.Length) -notmatch '^(WyvernFlight\.dll|NOTICE\.txt|LICENSE\.md|WyvernMusic/(README\.txt|[A-Za-z]+/)|WyvernLiveries/[A-Za-z0-9_-]+/(ext[123]\.png\.sealed|livery\.json))$') {
+                $name.Substring($prefix.Length) -notmatch '^(WyvernFlight\.dll|NOTICE\.txt|LICENSE\.md|WyvernMusic-README\.txt|WyvernLiveries/[A-Za-z0-9_-]+/(ext[123]\.png\.sealed|livery\.json))$') {
                 throw "Unexpected archive entry $name"
             }
             $entry = $outputZip.CreateEntry($name.Substring('BepInEx/plugins/'.Length))

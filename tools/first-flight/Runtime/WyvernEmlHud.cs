@@ -76,6 +76,7 @@ namespace Wyvern
         private HudState lastPhysicalState = HudState.None;
         private int lastPhysicalTenths = -1;
 
+        private WyvernArcSight sight;
         private Aircraft trackedAircraft;
         private WeaponStation trackedStation;
         private bool wasRecharging;
@@ -90,6 +91,7 @@ namespace Wyvern
 
         private void OnDestroy()
         {
+            if (sight != null) Destroy(sight.transform.parent.gameObject);
             if (panelRoot != null)
                 Destroy(panelRoot);
             if (physicalRoot != null)
@@ -186,6 +188,36 @@ namespace Wyvern
                 fill = 1f;
             }
 
+            var camera = Camera.main;
+            if (isSelected && camera != null)
+            {
+                var local = WyvernFlightPlugin.GetRailgunBoresightDirection(aircraft, emlStation, motion, out var origin);
+                var axis = aircraft.transform.TransformDirection(local);
+                var targets = aircraft.weaponManager.GetTargetList();
+                float range = 0f;
+                float bestAlignment = 0f;
+                if (targets != null)
+                {
+                    foreach (var target in targets)
+                    {
+                        if (target == null || target == aircraft) continue;
+                        var delta = target.transform.position - origin;
+                        var alignment = Vector3.Dot(axis, delta.normalized);
+                        if (alignment <= bestAlignment) continue;
+                        bestAlignment = alignment;
+                        range = delta.magnitude;
+                    }
+                }
+                var aim = origin + axis * (range > 0f ? range : 5000f);
+                var point = camera.WorldToScreenPoint(aim);
+                float radius = range > 0f ? WyvernArcSight.ProjectRadius(camera, aim) : 0f;
+                if (sight == null) sight = WyvernArcSight.Create();
+                sight.gameObject.SetActive(point.z > 0f);
+                sight.Show(point, accentColor, state == HudState.Recharging ? fill : 1f,
+                    state == HudState.Deploying, state == HudState.Empty, hasFired ? elapsed : 1f, radius);
+            }
+            else if (sight != null) sight.gameObject.SetActive(false);
+
             PhysicalWeaponIndicator pwi = null;
             var usePhysicalHmd =
                 PlayerSettings.hudWeapons == 0 &&
@@ -225,6 +257,7 @@ namespace Wyvern
 
         private void HideAll()
         {
+            if (sight != null) sight.gameObject.SetActive(false);
             HideCanvas();
             HidePhysical();
         }
